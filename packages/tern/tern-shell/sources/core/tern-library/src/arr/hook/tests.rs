@@ -441,6 +441,101 @@ fn an_entry_that_reads_back_otherwise_is_deleted_again() {
     assert!(inst.entries.is_empty());
 }
 
+/// An update the instance took (`2xx`) stands though its read-back fails: the install says
+/// so with what it made (the box keeps the new secret) and deletes nothing; one whose answer
+/// was lost says so with nothing made; a refused one is a refusal.
+#[test]
+fn an_update_the_instance_took_is_kept_though_its_read_back_fails() {
+    /// The instance, its answers to the `PUT` and to the reads after it changed.
+    struct Flaky {
+        inst: Inst,
+        lose_put: bool,
+        put_status: Option<u16>,
+        put_done: bool,
+    }
+    impl ArrTransport for Flaky {
+        fn send(&mut self, req: &ArrRequest) -> Result<Response, NetError> {
+            let put = req.method == super::super::http::Method::Put;
+            if put && let Some(status) = self.put_status {
+                return ok(status, r#"[{"errorMessage":"No"}]"#);
+            }
+            if self.put_done && req.method == super::super::http::Method::Get {
+                return ok(500, "");
+            }
+            let r = self.inst.send(req);
+            if put {
+                self.put_done = true;
+                if self.lose_put {
+                    return Err(NetError::Timeout);
+                }
+            }
+            r
+        }
+        fn authority(&self) -> String {
+            self.inst.authority()
+        }
+        fn local_ip(&mut self) -> Option<IpAddr> {
+            self.inst.local_ip()
+        }
+    }
+    let flaky = |lose_put, put_status| {
+        let mut inst = Inst::new(Service::Radarr);
+        install(&mut inst, Service::Radarr, &setup(), &mut listener()).expect("made");
+        inst.calls.clear();
+        Flaky {
+            inst,
+            lose_put,
+            put_status,
+            put_done: false,
+        }
+    };
+    let mut s = setup();
+    s.entry = Some(7);
+    s.secret = "ab".repeat(32);
+    let password = |t: &Flaky| {
+        field(&t.inst.entries[0], "password")
+            .and_then(Value::as_str)
+            .map(String::from)
+    };
+    // taken, read back with a failure
+    let mut t = flaky(false, None);
+    let got = install(&mut t, Service::Radarr, &s, &mut listener());
+    assert_eq!(
+        got,
+        Err(HookFail::UpdateUnconfirmed(Some(Installed {
+            entry: 7,
+            sender: SENDER,
+            url: format!("http://{LAN}:8376/tern/{BOX_ID}/radarr"),
+        })))
+    );
+    assert_eq!(password(&t).as_deref(), Some(s.secret.as_str()));
+    assert!(!t.inst.writes().iter().any(|w| w.starts_with("DELETE")));
+    assert_eq!(t.inst.entries.len(), 1, "nothing deleted");
+    assert_eq!(
+        format!("{:?}", got.expect_err("failed")),
+        "UpdateUnconfirmed(applied: true)",
+        "no secret or URL in its Debug"
+    );
+    // its answer lost
+    let mut t = flaky(true, None);
+    assert_eq!(
+        install(&mut t, Service::Radarr, &s, &mut listener()),
+        Err(HookFail::UpdateUnconfirmed(None))
+    );
+    // refused, or gone: not taken
+    let mut t = flaky(false, Some(400));
+    assert_eq!(
+        install(&mut t, Service::Radarr, &s, &mut listener()),
+        Err(HookFail::Refused("No".into()))
+    );
+    assert_eq!(password(&t).as_deref(), Some(SECRET));
+    let mut t = flaky(false, Some(404));
+    assert_eq!(
+        install(&mut t, Service::Radarr, &s, &mut listener()),
+        Err(HookFail::Unreachable)
+    );
+}
+
 #[test]
 fn a_refused_save_gives_its_first_message() {
     struct Refusing(Inst);

@@ -33,6 +33,11 @@ struct Inst {
     calls: Vec<String>,
     /// Its test says done without calling the URL.
     fake_test: bool,
+    /// After an update, reading an entry by its id fails (`500`).
+    put_breaks_reads: bool,
+    /// An update is made but its answer never sent.
+    put_unanswered: bool,
+    put_done: bool,
 }
 
 /// A Radarr on 127.0.0.1.
@@ -159,6 +164,10 @@ impl Radarr {
                 let target = parts.next().unwrap_or_default().to_string();
                 let path = target.split('?').next().unwrap_or_default().to_string();
                 let (status, out) = answer(&state, &method, &path, &body);
+                if status == 0 {
+                    // the answer lost
+                    continue;
+                }
                 let _ = s.write_all(
                     format!(
                         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{out}",
@@ -209,10 +218,14 @@ impl Drop for Radarr {
 /// The stand-in's answer.
 fn answer(state: &Mutex<Inst>, method: &str, path: &str, body: &[u8]) -> (u16, String) {
     let parsed = json::parse(body).unwrap_or(Value::Null);
-    let (fake_test, entries) = {
+    let (fake_test, entries, reads_fail) = {
         let mut i = state.lock().expect("inst");
         i.calls.push(format!("{method} {path}"));
-        (i.fake_test, i.entries.clone())
+        (
+            i.fake_test,
+            i.entries.clone(),
+            i.put_breaks_reads && i.put_done,
+        )
     };
     let by_id = path
         .strip_prefix("/api/v3/notification/")
@@ -250,6 +263,27 @@ fn answer(state: &Mutex<Inst>, method: &str, path: &str, body: &[u8]) -> (u16, S
             i.entries.push(e.clone());
             (201, e.to_text())
         }
+        ("PUT", _, Some(id)) => {
+            if !tested(&parsed) {
+                return (400, "[]".into());
+            }
+            let mut i = state.lock().expect("inst");
+            let Some(e) = i
+                .entries
+                .iter_mut()
+                .find(|e| e.get("id").and_then(Value::as_i64) == Some(id))
+            else {
+                return (404, String::new());
+            };
+            *e = parsed;
+            let text = e.to_text();
+            i.put_done = true;
+            if i.put_unanswered {
+                return (0, String::new());
+            }
+            (202, text)
+        }
+        ("GET", _, Some(_)) if reads_fail => (500, String::new()),
         ("GET", _, Some(id)) => entries
             .iter()
             .find(|e| e.get("id").and_then(Value::as_i64) == Some(id))
@@ -284,6 +318,7 @@ fn kept(scratch: &Scratch, sender: &str) {
             entry: Some(7),
             sender: sender.parse().ok(),
             url: format!("http://127.0.0.1/tern/{BOX_ID}/radarr"),
+            unconfirmed: false,
         },
     );
     save(&scratch.0.join("arr-hooks.conf"), &d).expect("kept");
@@ -498,6 +533,97 @@ fn an_entry_is_installed_at_the_user_s_word_and_its_calls_reach_the_library() {
         ]
     );
     nothing_private_said(&secret);
+}
+
+/// An update the instance took but the box couldn't read back: the new secret kept (the
+/// instance's calls still come in), the entry said to need updating; one whose answer was
+/// lost: the entry said to need updating too; a good update clears it.
+#[test]
+fn an_update_taken_but_not_read_back_keeps_the_new_secret_and_needs_updating() {
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[]);
+    let radarr = Radarr::start();
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.host.set_arr(radarr.prefs());
+    let install = |r: &mut Rig| {
+        let id = r.id();
+        done(&r.hook(LibraryRequest::ArrHookInstall {
+            id,
+            app: ArrApp::Radarr,
+        }))
+    };
+    let secret = || {
+        let e = radarr.entries();
+        field(&e[0], "password").expect("its password").to_string()
+    };
+    let kept_at = scratch.0.join("arr-hooks.conf");
+    let kept_text = || std::fs::read_to_string(&kept_at).expect("kept");
+    assert_eq!(install(&mut r), Ok(()));
+    let first = secret();
+    let addr = {
+        let e = radarr.entries();
+        let url = field(&e[0], "url").expect("its URL").to_string();
+        url.strip_prefix("http://")
+            .and_then(|u| u.split_once('/'))
+            .and_then(|(a, _)| a.parse::<SocketAddr>().ok())
+            .expect("an address")
+    };
+    let grab = r#"{"eventType":"Grab","movie":{"id":1,"folderPath":"/data/movies/X","tmdbId":5}}"#;
+    let call = |secret: &str| {
+        let auth = crate::library::hook::basic_for("tern", secret);
+        post(
+            addr,
+            &format!("/tern/{}/radarr", box_id(&kept_text())),
+            Some(&auth),
+            grab,
+        )
+    };
+    // taken, not read back
+    radarr.inst.lock().expect("inst").put_breaks_reads = true;
+    assert_eq!(install(&mut r), Err(HookFailure::ReadBackDiffers));
+    let second = secret();
+    assert_ne!(first, second, "the instance has the new secret");
+    assert_eq!(radarr.entries().len(), 1, "nothing deleted");
+    assert!(kept_text().contains(&format!("radarr.secret={second}")));
+    assert!(kept_text().contains("radarr.unconfirmed=1"));
+    assert_eq!(
+        r.radarr_hook(),
+        Some(HookState::NeedsUpdate(HookChange::EntryAltered))
+    );
+    assert_eq!(
+        call(&second),
+        Some(200),
+        "the instance's calls still come in"
+    );
+    assert_eq!(call(&first), Some(401));
+    // a good update: installed again
+    {
+        let mut i = radarr.inst.lock().expect("inst");
+        i.put_breaks_reads = false;
+        i.put_done = false;
+    }
+    assert_eq!(install(&mut r), Ok(()));
+    assert!(!kept_text().contains("unconfirmed"));
+    assert_eq!(r.radarr_hook(), Some(HookState::Installed));
+    // the update's answer lost: the instance may hold either; the entry needs updating
+    let third = secret();
+    radarr.inst.lock().expect("inst").put_unanswered = true;
+    assert_eq!(install(&mut r), Err(HookFailure::Unreachable));
+    assert!(kept_text().contains(&format!("radarr.secret={third}")));
+    assert!(kept_text().contains("radarr.unconfirmed=1"));
+    assert_eq!(
+        r.radarr_hook(),
+        Some(HookState::NeedsUpdate(HookChange::EntryAltered))
+    );
+    nothing_private_said(&second);
+}
+
+/// The box's id in the kept file's text.
+fn box_id(text: &str) -> String {
+    text.lines()
+        .find_map(|l| l.strip_prefix("box_id="))
+        .expect("the box's id")
+        .to_string()
 }
 
 #[test]

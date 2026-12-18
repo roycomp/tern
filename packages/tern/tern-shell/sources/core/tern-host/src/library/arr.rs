@@ -761,7 +761,7 @@ impl ArrThread {
         service: Service,
         l: &Listening,
     ) -> Option<HookState> {
-        let (setup, wrong_sender) = {
+        let (setup, wrong_sender, unconfirmed) = {
             let d = self.hooks.lock();
             let Some(box_id) = d.box_id.clone() else {
                 // no id yet: no entry of the box's anywhere
@@ -771,12 +771,16 @@ impl ArrThread {
             (
                 self.setup(box_id, &app, l),
                 d.wrong_sender.contains(&service),
+                app.unconfirmed,
             )
         };
         let standing = hook::state(t, service, &setup)?;
         Some(match standing {
             Standing::NotInstalled => HookState::NotInstalled,
             Standing::Installed if wrong_sender => HookState::NeedsUpdate(HookChange::Sender),
+            // the password can't be read back: an update not seen through may have left the
+            // instance with another
+            Standing::Installed if unconfirmed => HookState::NeedsUpdate(HookChange::EntryAltered),
             Standing::Installed => HookState::Installed,
             Standing::BoxAddressChanged => HookState::NeedsUpdate(HookChange::BoxAddress),
             Standing::Altered => HookState::NeedsUpdate(HookChange::EntryAltered),
@@ -845,7 +849,22 @@ impl ArrThread {
         let done = hook::install(t, service, &setup, &mut BoxSide(&self.hooks));
         let mut d = self.hooks.lock();
         d.pending_end();
-        let made = done.map_err(failure)?;
+        let (made, unconfirmed) = match done {
+            Ok(made) => (made, false),
+            // the instance took the update (its entry has the new secret): kept, though
+            // the read-back failed, and said to need updating
+            Err(HookFail::UpdateUnconfirmed(Some(made))) => (made, true),
+            // its answer lost: the instance may hold either secret; the old one kept, the
+            // entry said to need updating
+            Err(HookFail::UpdateUnconfirmed(None)) => {
+                if let Some(app) = d.apps.get_mut(&service) {
+                    app.unconfirmed = true;
+                }
+                keep_hooks(&self.hook.state, &d);
+                return Err(HookFailure::Unreachable);
+            }
+            Err(f) => return Err(failure(f)),
+        };
         d.apps.insert(
             service,
             AppHook {
@@ -853,12 +872,13 @@ impl ArrThread {
                 entry: Some(made.entry),
                 sender: Some(made.sender),
                 url: made.url,
+                unconfirmed,
             },
         );
         d.wrong_sender.remove(&service);
-        if let Err(e) = super::hook::save(&self.hook.state, &d) {
-            // the entry works until the box restarts; asked again then, it is updated
-            say!("hooks: the entries can't be kept: {}", e.kind());
+        keep_hooks(&self.hook.state, &d);
+        if unconfirmed {
+            return Err(HookFailure::ReadBackDiffers);
         }
         Ok(())
     }
@@ -992,8 +1012,19 @@ fn failure(f: HookFail) -> HookFailure {
         HookFail::NotInstalled => HookFailure::NotInstalled,
         HookFail::TestFailed => HookFailure::TestFailed,
         HookFail::TestNotReceived => HookFailure::TestNotReceived,
-        HookFail::ReadBackDiffers => HookFailure::ReadBackDiffers,
+        HookFail::ReadBackDiffers | HookFail::UpdateUnconfirmed(Some(_)) => {
+            HookFailure::ReadBackDiffers
+        }
+        HookFail::UpdateUnconfirmed(None) => HookFailure::Unreachable,
         HookFail::Refused(m) => HookFailure::Refused(m),
+    }
+}
+
+/// The entries kept on the box (a failure said: the entry works until the box restarts;
+/// asked again then, it is updated).
+fn keep_hooks(path: &std::path::Path, d: &super::hook::HookData) {
+    if let Err(e) = super::hook::save(path, d) {
+        say!("hooks: the entries can't be kept: {}", e.kind());
     }
 }
 

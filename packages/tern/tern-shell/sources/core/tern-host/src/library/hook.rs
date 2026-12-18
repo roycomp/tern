@@ -9,7 +9,7 @@
 //! mode `0600`; the core's, not a setting): the box's id (random, made once: the marker in
 //! each entry's URL), and for each instance its secret (32 random bytes, hex: the entry's
 //! HTTP Basic password), the id of Tern's entry there, the address its confirmed `Test` came
-//! from and the URL installed. The secrets are never shown, said or sent anywhere but in the
+//! from, the URL installed, and whether an update's outcome is unknown. The secrets are never shown, said or sent anywhere but in the
 //! entry made at the user's word.
 //!
 //! **The listener** (`library-hook`, its own thread) runs only while an entry is installed
@@ -109,6 +109,10 @@ pub(crate) struct AppHook {
     pub(crate) entry: Option<i64>,
     pub(crate) sender: Option<IpAddr>,
     pub(crate) url: String,
+    /// An update the instance may have taken without the box seeing it read back
+    /// (`HookFail::UpdateUnconfirmed`): the entry is said to need updating until the next
+    /// install.
+    pub(crate) unconfirmed: bool,
 }
 
 impl std::fmt::Debug for AppHook {
@@ -248,6 +252,7 @@ pub(crate) fn load(path: &Path) -> HookData {
                     .get(&format!("{p}.sender"))
                     .and_then(|v| v.parse::<IpAddr>().ok()),
                 url: s.get(&format!("{p}.url")).unwrap_or_default().to_string(),
+                unconfirmed: s.get(&format!("{p}.unconfirmed")) == Some("1"),
             },
         );
     }
@@ -273,6 +278,9 @@ pub(crate) fn save(path: &Path, data: &HookData) -> io::Result<()> {
             s.set(&format!("{p}.sender"), &ip.to_string());
         }
         s.set(&format!("{p}.url"), &a.url);
+        if a.unconfirmed {
+            s.set(&format!("{p}.unconfirmed"), "1");
+        }
     }
     store::save_with_mode(path, s.to_text().as_bytes(), HOOKS_MODE)
 }
@@ -659,6 +667,7 @@ mod tests {
                 entry: Some(4),
                 sender: "fd00::9".parse().ok(),
                 url: "http://[fd00::2]:8376/tern/x/sonarr".into(),
+                unconfirmed: true,
             },
         );
         save(&path, &d).expect("saved");

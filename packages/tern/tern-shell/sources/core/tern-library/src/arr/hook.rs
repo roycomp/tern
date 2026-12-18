@@ -22,7 +22,10 @@
 //!   5. `POST /notification/test`: a `2xx`, **and** the box received that authenticated
 //!      `Test` ([`HookBox`]);
 //!   6. `POST /notification` (or `PUT /notification/<id>` for Tern's own), read back by its
-//!      id and compared ([`same`]); an entry just made that differs is deleted again;
+//!      id and compared ([`same`]); an entry just made that differs is deleted again; an
+//!      update the instance answered `2xx` stands whatever its read-back (it has the new
+//!      secret), and one whose answer was lost may: both [`HookFail::UpdateUnconfirmed`],
+//!      the entry then to be updated again;
 //! - [`remove`]: Tern's entry read by its id, deleted only when its URL carries the marker;
 //! - [`state`]: how the entry stands (read-only), for a settings page.
 //!
@@ -99,6 +102,11 @@ pub enum HookFail {
     TestNotReceived,
     ReadBackDiffers,
     Refused(String),
+    /// An update of Tern's own entry the instance may hold: `Some` when it answered the
+    /// `PUT` `2xx` (it has the new entry, its secret with it: the box keeps that, though the
+    /// read-back failed or differed), none when its answer was lost (it may or may not have
+    /// it). Either way the entry needs updating again.
+    UpdateUnconfirmed(Option<Installed>),
 }
 
 impl std::fmt::Debug for HookFail {
@@ -118,6 +126,9 @@ impl std::fmt::Debug for HookFail {
             HookFail::TestFailed => f.write_str("TestFailed"),
             HookFail::TestNotReceived => f.write_str("TestNotReceived"),
             HookFail::ReadBackDiffers => f.write_str("ReadBackDiffers"),
+            HookFail::UpdateUnconfirmed(applied) => {
+                write!(f, "UpdateUnconfirmed(applied: {})", applied.is_some())
+            }
         }
     }
 }
@@ -557,17 +568,32 @@ pub fn install(
         return Err(HookFail::TestNotReceived);
     };
     // 6: made or updated (the instance tests it again), read back
-    let resp = match update {
-        Some(id) => call(
-            t,
-            &ArrRequest::put(format!("/api/v3/notification/{id}"), body),
-        )?,
-        None => call(t, &ArrRequest::post("/api/v3/notification", body))?,
-    };
-    let made = written(&resp)?;
     let id = match update {
-        Some(id) => id,
-        None => made.as_ref().and_then(id_of).ok_or(HookFail::Unreachable)?,
+        Some(id) => {
+            let put = ArrRequest::put(format!("/api/v3/notification/{id}"), body);
+            match t.send(&put) {
+                Ok(r) if (200..300).contains(&r.status) => {}
+                Ok(r) if matches!(r.status, 401 | 403) => return Err(HookFail::KeyRefused),
+                // gone meanwhile: nothing taken
+                Ok(r) if r.status == 404 => return Err(HookFail::Unreachable),
+                Ok(r) if matches!(r.status, 400 | 409 | 422) => {
+                    return Err(HookFail::Refused(first_message(&r)));
+                }
+                // no answer, or one that doesn't say whether it was taken
+                Ok(_) | Err(_) => return Err(HookFail::UpdateUnconfirmed(None)),
+            }
+            id
+        }
+        None => {
+            let resp = call(t, &ArrRequest::post("/api/v3/notification", body))?;
+            let made = written(&resp)?;
+            made.as_ref().and_then(id_of).ok_or(HookFail::Unreachable)?
+        }
+    };
+    let installed = Installed {
+        entry: id,
+        sender: sender.to_canonical(),
+        url: url.clone(),
     };
     let back =
         call(t, &ArrRequest::get(format!("/api/v3/notification/{id}"))).and_then(|r| json_of(&r));
@@ -575,19 +601,17 @@ pub fn install(
         id_of(b) == Some(id) && is_ours(b, &setup.box_id, service) && same(b, service, &name, &url)
     });
     if !ok {
-        if update.is_none() {
-            // only the entry just made, and only when it is still Tern's
-            if back.is_ok_and(|b| is_ours(&b, &setup.box_id, service)) {
-                let _ = call(t, &ArrRequest::delete(format!("/api/v3/notification/{id}")));
-            }
+        if update.is_some() {
+            // the instance took the update: its entry has the new secret, which the box keeps
+            return Err(HookFail::UpdateUnconfirmed(Some(installed)));
+        }
+        // only the entry just made, and only when it is still Tern's
+        if back.is_ok_and(|b| is_ours(&b, &setup.box_id, service)) {
+            let _ = call(t, &ArrRequest::delete(format!("/api/v3/notification/{id}")));
         }
         return Err(HookFail::ReadBackDiffers);
     }
-    Ok(Installed {
-        entry: id,
-        sender: sender.to_canonical(),
-        url,
-    })
+    Ok(installed)
 }
 
 /// Removes Tern's entry: the one the box knows (else the one with its marker), read by its
