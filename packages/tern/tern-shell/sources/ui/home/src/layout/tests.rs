@@ -9,6 +9,7 @@ use super::*;
 use crate::home::{Home, ROW_TILES, VISIBLE};
 use crate::layout::settings_pane::{SLIDER_ADJUST_KNOB, SLIDER_ADJUST_TRACK, SLIDER_TRACK};
 use crate::testing::{films, stock};
+use crate::view::Morph;
 
 const NOW: Duration = Duration::from_secs(30);
 
@@ -484,8 +485,8 @@ fn the_power_menu_and_settings_are_layers_over_home() {
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert_eq!(
         s.layers.len(),
-        base + 2,
-        "the page faded out; a scrim, the pane and its rows"
+        base + 1,
+        "the page and its hero faded out; a scrim, the pane and its rows"
     );
     h.key(Key::Back, false, NOW);
     // the page under the bar now Explore's (passed on the way), with its chooser's layer
@@ -1632,7 +1633,11 @@ fn the_hero_s_words_have_a_soft_haze_under_them_that_fades_with_them() {
     let f = fonts();
     let h = home(10);
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    let page = s.layers.first().expect("the page");
+    let page = s
+        .layers
+        .iter()
+        .find(|l| l.hold == HERO_HOLD)
+        .expect("the hero's layer");
     let hazes: Vec<(usize, &Shape)> = page
         .shapes
         .iter()
@@ -2069,4 +2074,182 @@ fn the_wizard_never_draws_a_password_and_the_summary_warns_while_the_default_sta
             .iter()
             .any(|w| w == "On, with Tern's default password")
     );
+}
+
+/// The hero's cluster's layer, held through the change to its film's screen.
+fn held(s: &Scene) -> Layer {
+    let mut it = s.layers.iter().filter(|l| l.hold == HERO_HOLD);
+    let l = it.next().cloned().expect("the hero's cluster");
+    assert!(it.next().is_none(), "one");
+    l
+}
+
+/// The second button's glass (Details or Options) in `l`'s button row.
+fn second_button(l: &Layer) -> Shape {
+    let row = HERO_BUTTONS + ROWS_PEEK;
+    *l.shapes
+        .iter()
+        .filter(|x| x.kind == Kind::Glass && x.y > row - 10.0)
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("two buttons")
+}
+
+/// Home with its hero's Details focused, and the film's screen it opens.
+fn hero_and_screen() -> (Home, Home) {
+    let at_details = || {
+        // films with all the hero shows: facts, genres, a long overview
+        let mut films = long(5000, 10);
+        for i in &mut films {
+            i.details = Some(Box::new(tern_api::library::Details {
+                title: "A rather long stand-in title".to_string(),
+                year: Some(2024),
+                overview: Some("A made-up overview that runs over more than two lines. ".repeat(6)),
+                runtime: Some(Duration::from_secs(118 * 60)),
+                genres: vec!["Drama".into(), "Mystery".into(), "Romance".into()],
+                certification: Some("12".into()),
+                ..tern_api::library::Details::default()
+            }));
+        }
+        let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+        stock(&mut h, Shelf::Films, Vec::new(), films, None);
+        h.key(Key::Right, false, NOW);
+        assert_eq!(h.focus, Focus::Hero(crate::home::HeroButton::Details));
+        h
+    };
+    let card = at_details();
+    let mut h = at_details();
+    assert_eq!(card.hero().map(|i| i.id), h.hero().map(|i| i.id));
+    h.key(Key::Select, false, NOW);
+    let d = h.detail.as_ref().expect("the film's screen");
+    assert!(d.from_hero);
+    assert_eq!(d.button, crate::detail::Button::Options, "the focus kept");
+    (card, h)
+}
+
+#[test]
+fn the_hero_s_card_and_its_film_s_screen_put_what_they_share_in_the_same_place() {
+    let f = fonts();
+    let (card, screen) = hero_and_screen();
+    let a = held(&scene(&card, &settled(&card), &f, NOW, Transfer::Sdr));
+    let b = held(&scene(&screen, &settled(&screen), &f, NOW, Transfer::Sdr));
+    let row = HERO_BUTTONS + ROWS_PEEK;
+    let (sa, sb) = (second_button(&a), second_button(&b));
+    // the second button starts where it did, the same height; only its width is its word's
+    let grow = 1.05;
+    // its left edge before the focus grows it about its middle
+    let left = |x: &Shape| x.x + x.w * (1.0 - 1.0 / grow) * 0.5;
+    assert!((left(&sa) - left(&sb)).abs() < 0.01);
+    assert_eq!((sa.y, sa.h), (sb.y, sb.h));
+    let wide = |w: &str| (30.0 + f.measure(Face::Label, w) + 30.0) * grow;
+    assert!((sa.w - wide(DETAILS)).abs() < 0.01 && (sb.w - wide(OPTIONS)).abs() < 0.01);
+    // everything else alike, to the pixel: the logo or title, the facts and ratings, the
+    // overview's lines and breaks, the haze, Play's capsule and word
+    let ours = |l: &Layer| -> (Vec<Shape>, Vec<GlyphQuad>) {
+        let shapes = l
+            .shapes
+            .iter()
+            .filter(|x| x.opacity > 0.0 && x.x < sa.x - 30.0)
+            .copied()
+            .collect();
+        let glyphs = l
+            .glyphs
+            .iter()
+            .filter(|g| g.y < row || g.x < sa.x)
+            .copied()
+            .collect();
+        (shapes, glyphs)
+    };
+    let (ka, ga) = ours(&a);
+    let (kb, gb) = ours(&b);
+    assert!(ga.len() > 150, "the words: {}", ga.len());
+    assert_eq!(ka, kb);
+    assert_eq!(ga, gb);
+    // at 2160p each place is twice its 1080p one: alike there as well
+    for (x, y) in ga.iter().zip(&gb) {
+        assert_eq!((x.x * 2.0, x.y * 2.0), (y.x * 2.0, y.y * 2.0));
+    }
+}
+
+#[test]
+fn details_morphs_into_options_over_the_change_and_back() {
+    let f = fonts();
+    let (card, mut h) = hero_and_screen();
+    let mut v = settled(&card);
+    v.step(NOW);
+    let shown = scene(&card, &v, &f, NOW, Transfer::Sdr);
+    v.sync(&h, NOW);
+    assert_eq!(v.morph_way, Some(Morph::ToDetail));
+    assert!(v.leaving());
+    v.leave(Some(shown));
+    let grow = 1.05;
+    let wide = |w: &str| 30.0 + f.measure(Face::Label, w) + 30.0;
+    let (wd, wo) = (wide(DETAILS), wide(OPTIONS));
+    let mut was = wd;
+    let mut mid = 0;
+    for ms in [0u64, 30, 60, 90, 120, 160, 220, 300, 2000] {
+        let t = NOW + Duration::from_millis(ms);
+        v.step(t);
+        let s = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
+        // held: the hero's shown once, at full opacity, from the first frame on
+        let l = held(&s);
+        assert_eq!(l.alpha, 1.0);
+        let w = second_button(&l).w / grow;
+        let p = v.morphing(Morph::ToDetail);
+        assert!((w - (wd + (wo - wd) * p)).abs() < 0.01, "{ms} ms: {w}");
+        // the width moves one way only, eased
+        assert!((w - was) * (wo - wd) >= -0.001, "{ms} ms: {was} then {w}");
+        was = w;
+        if p > 0.2 && p < 0.8 {
+            mid += 1;
+            // the shared letters (t, i, s) slide; nothing is drawn twice at full ink
+            assert!(!l.glyphs.is_empty());
+        }
+    }
+    assert!(mid >= 2, "frames part way: {mid}");
+    assert!((was - wo).abs() < 0.01, "Options at the end");
+    // Back: Options becomes Details again, the card's cluster held
+    let t = NOW + Duration::from_secs(3);
+    v.step(t);
+    let shown = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
+    h.key(Key::Back, false, t);
+    assert!(h.detail.is_none());
+    assert_eq!(h.focus, Focus::Hero(crate::home::HeroButton::Details));
+    v.sync(&h, t);
+    assert_eq!(v.morph_way, Some(Morph::ToHero));
+    v.leave(Some(shown));
+    v.step(t + Duration::from_millis(60));
+    let s = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
+    let w = second_button(&held(&s)).w / grow;
+    assert!(
+        w > wd.min(wo) + 0.01 && w < wd.max(wo) - 0.01,
+        "part way: {w}"
+    );
+    v.step(t + Duration::from_secs(3));
+    let s = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
+    assert!((second_button(&held(&s)).w / grow - wd).abs() < 0.01);
+}
+
+#[test]
+fn a_film_s_screen_opened_from_a_tile_holds_nothing_of_the_hero() {
+    let f = fonts();
+    let mut h = home(10);
+    h.key(Key::Down, false, NOW);
+    h.key(Key::Down, false, NOW);
+    h.key(Key::Select, false, NOW);
+    if let Some(d) = h.detail.as_ref() {
+        assert!(!d.from_hero);
+        let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+        assert!(s.layers.iter().all(|l| l.hold != HERO_HOLD));
+    }
+}
+
+#[test]
+fn kept_letters_pair_the_shared_letters_in_order() {
+    let c = |s: &str| s.chars().collect::<Vec<char>>();
+    // D e t a i l s / O p t i o n s: t, i, s
+    assert_eq!(
+        kept_letters(&c(DETAILS), &c(OPTIONS)),
+        vec![(2, 2), (4, 3), (6, 6)]
+    );
+    assert!(kept_letters(&c("abc"), &c("xyz")).is_empty());
 }

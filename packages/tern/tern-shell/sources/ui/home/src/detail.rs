@@ -57,6 +57,9 @@ pub struct DetailView {
     pub menu: Option<Options>,
     /// The artwork to choose from, over the screen.
     pub art: Option<ArtView>,
+    /// Opened by the hero's Details: the hero's cluster stays where it was and its Details
+    /// button becomes Options, which keeps the focus (`crate::view::Morph`).
+    pub from_hero: bool,
 }
 
 /// What there is to choose from.
@@ -180,6 +183,16 @@ impl DetailView {
             button: Button::Play,
             menu: None,
             art: None,
+            from_hero: false,
+        }
+    }
+
+    /// Opened by the hero's Details: the focus stays on the button it morphs into.
+    pub fn from_hero(item: Item) -> DetailView {
+        DetailView {
+            button: Button::Options,
+            from_hero: true,
+            ..DetailView::open(item)
         }
     }
 

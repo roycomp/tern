@@ -1579,3 +1579,120 @@ fn a_shows_item_played_names_the_episode_the_core_chose() {
     );
     assert_eq!(heading.name, "Harbour Lights", "the series' name");
 }
+
+/// Episode `n` of season 1 of the made-up show `show`, its id `id`.
+fn episode(id: u64, show: u64, n: u16) -> lib::Item {
+    let mut i = films(id, 1).remove(0);
+    i.title = lib::Title::Episode {
+        show: format!("Show {show}"),
+        season: Some(1),
+        episodes: vec![n],
+        hint: None,
+        aired: None,
+    };
+    i.show = Some(lib::ShowId(show));
+    i
+}
+
+/// The item a key played, whatever else it asked.
+fn played_item(actions: &[Action]) -> Option<ItemId> {
+    actions.iter().find_map(|a| {
+        if let Action::Library(LibraryRequest::Play { item, .. }) = a {
+            Some(*item)
+        } else {
+            None
+        }
+    })
+}
+
+/// Home on TV, its one recently added `newest` (the hero), the core's Continue `next`.
+fn tv_hero(next: Vec<lib::Item>, newest: lib::Item) -> Home {
+    let mut h = home_with(0, 0);
+    stock(&mut h, Kind::Shows, next, vec![newest], None);
+    h.tab = Tab::Tv;
+    h.focus = Focus::Hero(HeroButton::Play);
+    h
+}
+
+#[test]
+fn the_hero_s_play_says_resume_for_a_film_in_progress_and_plays_it() {
+    let mut h = home_with(0, 0);
+    stock(
+        &mut h,
+        Kind::Films,
+        Vec::new(),
+        started(films(1, 1), 20),
+        None,
+    );
+    h.focus = Focus::Hero(HeroButton::Play);
+    assert_eq!(
+        h.hero_play().map(|(w, i)| (w, i.id)),
+        Some((RESUME, ItemId(1)))
+    );
+    assert_eq!(played_item(&press(&mut h, &[Key::Select])), Some(ItemId(1)));
+    // not started: Play
+    let mut h = home_with(1, 0);
+    h.focus = Focus::Hero(HeroButton::Play);
+    assert_eq!(h.hero_play().map(|(w, _)| w), Some(PLAY));
+}
+
+#[test]
+fn a_series_with_an_episode_in_progress_resumes_that_episode() {
+    // the newest is episode 5; the core's Continue says episode 2 stopped part way
+    let mut mid = episode(502, 7, 2);
+    mid.state.resume = Some(Duration::from_secs(600));
+    let mut h = tv_hero(vec![episode(900, 8, 1), mid], episode(505, 7, 5));
+    assert_eq!(h.hero().map(|i| i.id), Some(ItemId(505)));
+    assert_eq!(
+        h.hero_play().map(|(w, i)| (w, i.id)),
+        Some((RESUME, ItemId(502)))
+    );
+    assert_eq!(
+        played_item(&press(&mut h, &[Key::Select])),
+        Some(ItemId(502))
+    );
+}
+
+#[test]
+fn a_series_part_watched_continues_with_the_next_episode() {
+    // episode 3 is the one after the one watched last, not started
+    let mut h = tv_hero(vec![episode(503, 7, 3)], episode(505, 7, 5));
+    assert_eq!(
+        h.hero_play().map(|(w, i)| (w, i.id)),
+        Some((CONTINUE, ItemId(503)))
+    );
+    assert_eq!(
+        played_item(&press(&mut h, &[Key::Select])),
+        Some(ItemId(503))
+    );
+    // Play from Details plays the same
+    let mut h = tv_hero(vec![episode(503, 7, 3)], episode(505, 7, 5));
+    h.focus = Focus::Hero(HeroButton::Details);
+    let out: Vec<Action> = h.key(Key::Play, false, NOW);
+    assert_eq!(played_item(&out), Some(ItemId(503)));
+}
+
+#[test]
+fn a_series_not_played_says_play_and_plays_its_hero() {
+    // the core's Continue has another show only
+    let mut h = tv_hero(vec![episode(900, 8, 1)], episode(505, 7, 5));
+    assert_eq!(
+        h.hero_play().map(|(w, i)| (w, i.id)),
+        Some((PLAY, ItemId(505)))
+    );
+    assert_eq!(
+        played_item(&press(&mut h, &[Key::Select])),
+        Some(ItemId(505))
+    );
+    // the word follows the core's state: played, Continue comes with the next one
+    h.playing = None;
+    h.rows_answered(
+        Kind::Shows,
+        lib::Row::Continue,
+        Ok(vec![episode(506, 7, 6)]),
+    );
+    assert_eq!(
+        h.hero_play().map(|(w, i)| (w, i.id)),
+        Some((CONTINUE, ItemId(506)))
+    );
+}

@@ -165,7 +165,11 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   with the words in a change of hero; a film's screen and an Explore title's screen,
   which share the cluster, have it too. One soft quad (the shadow kind) over about 1.3 x
   0.5 kpx at 1080p, a third of the frame at most (x4 at 2160p). Its first button reads **Resume** for
-  an item in progress, else **Play**; Details says it comes later. The hero's motion (its
+  an item in progress, else **Play**; on TV, by the core's Continue row (one item per
+  series played: its episode in progress, else the next after the one watched last),
+  **Resume** for a series with an episode in progress (that episode, from its place) and
+  **Continue** for one part watched (the next episode, from its start); else **Play** (the
+  user, 2026-12-18). Details opens the title's own screen (below). The hero's motion (its
   cross-fade, its cluster rising and lowering with the rows, its buttons lighting), on Home
   and Explore, takes 1.5 times as long as the rest's (`motion::speed::HERO_SLOWER`, the
   user, 2026-12-17); the rotation's time and the frame rate are unchanged.
@@ -833,6 +837,26 @@ pictures come premultiplied and are drawn so.
   first order, goes back to the top bar.
 
 ## A film's own screen (the user, 2026-12-16)
+
+**The hero's card and the film's screen share their places** (the user, 2026-12-18). The
+film's screen draws the hero's cluster exactly where the card has it with the focus on the
+hero (the rows dropped to peek: `ROWS_PEEK` below the hero's place, `layout::detail::DOWN`):
+logo or title, facts and ratings, the overview's two lines and breaks, the haze, and the
+button row. Going from the card to the screen moves nothing both show: the bars and the rows
+fade out, nothing else changes but the second button. A test asserts it from the layout
+(`the_hero_s_card_and_its_film_s_screen_put_what_they_share_in_the_same_place`), and the
+1080p and 2160p frames of the two differ only in that button.
+
+**Details becomes Options** by a morph, not a cross-fade: one capsule whose width goes from
+Details' to Options' along the hero's spring (`View::morph`, `speed::HERO_MOVE`, about 0.5 s),
+the focus staying on it (the screen opened from Details starts on Options; opened from a
+tile, on Play). In it the letters both words share (t, i, s: their longest common run, in
+order) slide from their place in the one word to their place in the other; the others ride
+the word's stretch, Details' fading out over the first 60 % and Options' in over the last
+60 %. Back runs it the other way. The cluster is one held layer on both screens
+(`HERO_HOLD`), so the change draws it once, at full opacity, with no full-screen pass added;
+a background that shows the same picture doesn't cross-fade either (a picture asked ahead,
+unseen, no longer counts). Explore's hero and a show's screen still cross-fade.
 
 - Selecting a film opens its own screen, not playback: the hero's look (logo, facts,
   overview) at the bottom left over its fanart, with Play and Options. A film in progress

@@ -15,17 +15,21 @@ use crate::scene::{Fit, VIEW_H, VIEW_W};
 use crate::scene::{Kind, Layer, Shape};
 use crate::text::{Face, Fonts};
 
+use crate::view::{Morph, View};
+
 use super::{
-    Art, BAR_PAD, HERO_BUTTONS, Icon, LENS, MARGIN, TINT, button, glass, grey, hero_words, picture,
-    shadow, text, tick,
+    Art, BAR_PAD, DETAILS, HERO_BUTTONS, HERO_HOLD, Icon, LENS, MARGIN, OPTIONS, ROWS_PEEK, TINT,
+    button, glass, grey, hero_words, morph_button, picture, play_word, shadow, text, tick,
 };
 
-/// How far below the hero's place the words and buttons sit.
-const DOWN: f32 = 392.0;
+/// How far below the hero's place the words and buttons sit: where the hero's own are with
+/// the focus on it (the rows dropped to peek), so that going from the hero's card to its
+/// film's screen moves nothing the two share.
+pub(super) const DOWN: f32 = ROWS_PEEK;
 const ROW_H: f32 = 60.0;
 const MENU_W: f32 = 400.0;
 
-pub fn layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
+pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<Layer> {
     let Some(v) = &home.detail else {
         return Vec::new();
     };
@@ -34,6 +38,7 @@ pub fn layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
     }
     let mut l = Layer {
         alpha: a,
+        hold: if v.from_hero { HERO_HOLD } else { 0 },
         ..Layer::new()
     };
     hero_words(&mut l, fonts, art, &v.item, 1.0, DOWN, home.ratings_mono);
@@ -45,11 +50,7 @@ pub fn layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
             0.0
         }
     };
-    let play = if v.item.state.resume.is_some() && !v.item.state.watched {
-        "Resume"
-    } else {
-        "Play"
-    };
+    let play = play_word(Some(&v.item));
     let w = button(
         &mut l,
         fonts,
@@ -60,7 +61,22 @@ pub fn layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
         on(Button::Play),
     );
     let ox = MARGIN + w + 22.0;
-    button(&mut l, fonts, None, "Options", ox, by, on(Button::Options));
+    // from the hero's Details: that button becomes this one
+    let p = if v.from_hero {
+        view.morphing(Morph::ToDetail)
+    } else {
+        1.0
+    };
+    morph_button(
+        &mut l,
+        fonts,
+        DETAILS,
+        OPTIONS,
+        ox,
+        by,
+        on(Button::Options),
+        p,
+    );
     let mut out = vec![l];
     if let Some(m) = &v.menu {
         let (_, h) = options_size(fonts, m);

@@ -174,6 +174,16 @@ impl Tab {
     }
 }
 
+/// The hero's Play button's words.
+pub const PLAY: &str = "Play";
+pub const RESUME: &str = "Resume";
+pub const CONTINUE: &str = "Continue";
+
+/// Whether an item stopped part way: it has a resume point and isn't watched.
+pub fn in_progress(item: &lib::Item) -> bool {
+    item.state.resume.is_some() && !item.state.watched
+}
+
 /// A row's title (docs/ui/design.md).
 pub fn row_title(row: lib::Row) -> &'static str {
     match row {
@@ -1233,6 +1243,26 @@ impl Home {
         let c = self.shown()?;
         let id = c.hero?;
         c.rows.iter().flat_map(|r| &r.items).find(|i| i.id == id)
+    }
+
+    /// What the hero's Play button says and plays (the details screen's says the same): a
+    /// film in progress "Resume", from its place; a series on TV, by the core's Continue
+    /// (one item per series played: its episode in progress, else the next after the one
+    /// watched last), "Resume" for an episode in progress and "Continue" for the next one,
+    /// that episode played; else "Play", the hero's own item.
+    pub fn hero_play(&self) -> Option<(&'static str, &lib::Item)> {
+        let item = self.hero()?;
+        let c = self.shown()?;
+        if c.kind == Kind::Shows
+            && let Some(show) = item.show
+            && let Answer::Items(next) = &c.answers[0]
+            && let Some(up) = next.iter().find(|i| i.show == Some(show))
+        {
+            let word = if in_progress(up) { RESUME } else { CONTINUE };
+            return Some((word, up));
+        }
+        let word = if in_progress(item) { RESUME } else { PLAY };
+        Some((word, item))
     }
 
     /// Whether the tab shown has a hero (Explore's: the title it shows).
@@ -2299,7 +2329,11 @@ impl Home {
                         return self.open_explore(e, Open::Details, now);
                     }
                 } else if let Some(i) = self.hero().cloned() {
-                    return self.open_details(&i, now);
+                    let out = self.open_details(&i, now);
+                    if let Some(d) = self.detail.as_mut() {
+                        *d = crate::detail::DetailView::from_hero(d.item.clone());
+                    }
+                    return out;
                 }
             }
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
@@ -2307,7 +2341,8 @@ impl Home {
                     if let Some(e) = self.explore.hero_item().cloned() {
                         return self.play_explore(&e, now);
                     }
-                } else if let Some(i) = self.hero().cloned() {
+                } else if let Some((_, i)) = self.hero_play() {
+                    let i = i.clone();
                     return self.play_item(&i, now);
                 }
             }

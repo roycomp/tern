@@ -191,6 +191,9 @@ pub enum Shot {
     ArtShowEpisode,
     /// A film's own screen, its Options menu open.
     ArtDetail,
+    /// The hero's card with Details focused (0), the film's screen it opens (100), or the
+    /// change between them that far (percent of the morph: its Details becoming Options).
+    HeroMorph(u8),
     /// Its artwork to choose from.
     ArtChoose,
     /// The full list of films as posters.
@@ -289,6 +292,11 @@ impl Shot {
             "art-show-bubble" => Some(Shot::ArtShowBubble),
             "art-show-episode" => Some(Shot::ArtShowEpisode),
             "art-detail" => Some(Shot::ArtDetail),
+            "hero-card" => Some(Shot::HeroMorph(0)),
+            "hero-details" => Some(Shot::HeroMorph(100)),
+            "hero-morph-25" => Some(Shot::HeroMorph(25)),
+            "hero-morph-50" => Some(Shot::HeroMorph(50)),
+            "hero-morph-75" => Some(Shot::HeroMorph(75)),
             "art-choose" => Some(Shot::ArtChoose),
             "art-all" => Some(Shot::ArtAll),
             "explore" => Some(Shot::Explore),
@@ -1046,6 +1054,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ArtShowBubble
         | Shot::ArtShowEpisode
         | Shot::ArtDetail
+        | Shot::HeroMorph(_)
         | Shot::ArtChoose
         | Shot::ArtAll
         | Shot::Row
@@ -1322,6 +1331,7 @@ pub fn png(
         | Shot::ArtShowBubble
         | Shot::ArtShowEpisode
         | Shot::ArtDetail
+        | Shot::HeroMorph(_)
         | Shot::ArtChoose
         | Shot::ArtAll
         | Shot::Explore
@@ -1382,6 +1392,7 @@ pub fn png(
             | Shot::ArtShowBubble
             | Shot::ArtShowEpisode
             | Shot::ArtDetail
+            | Shot::HeroMorph(_)
             | Shot::ArtChoose
             | Shot::ArtAll
             | Shot::Explore
@@ -1434,6 +1445,7 @@ pub fn png(
             &[Key::Up, Key::Right, Key::Select]
         }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
+        Shot::HeroMorph(_) => &[Key::Right],
         Shot::ArtChoose => &[
             Key::Right,
             Key::Select,
@@ -1606,7 +1618,7 @@ pub fn png(
                 home.key(*k, false, now);
             }
         }
-        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail => {}
+        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail | Shot::HeroMorph(_) => {}
         Shot::Explore => {
             explore(
                 &mut home,
@@ -1897,7 +1909,8 @@ pub fn png(
     view.sync(&home, now);
     view.settle();
     let (mut r, _) = Renderer::new(&fonts)?;
-    let pics = fetch(&home, &view, &fonts, now, pictures, &mut r)?;
+    let mut pics = Pictures::new();
+    fetch(&mut pics, &home, &view, &fonts, now, pictures, &mut r)?;
     // the pictures' fades over
     let at = if pics.textures() > 0 {
         now + Duration::from_secs(5)
@@ -1905,12 +1918,45 @@ pub fn png(
         now
     };
     let mut scene = layout::scene_with(&home, &view, &fonts, &pics, at, Transfer::Sdr);
-    let mut pics = pics;
     pics.resolve(&mut scene);
+    if let Shot::HeroMorph(p) = shot
+        && p > 0
+    {
+        // the card as shown, then Details chosen: the film's screen comes over it, the
+        // view's clock stepped a millisecond at a time to the morph's `p` percent
+        view.step(at);
+        home.key(Key::Select, false, at);
+        view.sync(&home, at);
+        fetch(&mut pics, &home, &view, &fonts, at, pictures, &mut r)?;
+        view.leave(Some(scene));
+        let want = f32::from(p.min(100)) / 100.0;
+        let mut t = at;
+        for _ in 0..5000 {
+            if want < 1.0 && view.morphing(crate::view::Morph::ToDetail) >= want {
+                break;
+            }
+            t += Duration::from_millis(1);
+            view.step(t);
+        }
+        scene = view.blend(layout::scene_with(
+            &home,
+            &view,
+            &fonts,
+            &pics,
+            at,
+            Transfer::Sdr,
+        ));
+        pics.resolve(&mut scene);
+    }
     if home.playing.is_some() {
         scene.layers.insert(0, picture());
     }
-    let size = (VIEW_W as u32, VIEW_H as u32);
+    // at 2160p when asked (`TERN_SHOT_SCALE=2`): the same scene, every 1080p pixel two
+    let k = match std::env::var("TERN_SHOT_SCALE").as_deref() {
+        Ok("2") => 2,
+        _ => 1,
+    };
+    let size = (VIEW_W as u32 * k, VIEW_H as u32 * k);
     let px = r.offscreen(&scene, size)?;
     let stats = pics.take_stats();
     let mut ms = stats.upload_ms.clone();
@@ -1931,16 +1977,16 @@ pub fn png(
 /// The pictures the frame shows asked as the front asks them, answered from `source` and
 /// uploaded into `r`, until every one is there (or has none).
 fn fetch(
+    pics: &mut Pictures,
     home: &Home,
     view: &View,
     fonts: &Fonts,
     now: Duration,
     source: PictureSource,
     r: &mut Renderer,
-) -> Result<Pictures, String> {
-    let mut pics = Pictures::new();
+) -> Result<(), String> {
     for _ in 0..16 {
-        let mut scene = layout::scene_with(home, view, fonts, &pics, now, Transfer::Sdr);
+        let mut scene = layout::scene_with(home, view, fonts, pics, now, Transfer::Sdr);
         pics.resolve(&mut scene);
         pics.pump(now);
         let asked = pics.take_requests();
@@ -1977,7 +2023,7 @@ fn fetch(
             return Err(format!("uploading a picture: {e}"));
         }
     }
-    Ok(pics)
+    Ok(())
 }
 
 /// A scene drawn at 1920x1080, as a PNG file's bytes.

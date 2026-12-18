@@ -398,6 +398,16 @@ impl WizSprings {
     }
 }
 
+/// Which way the hero's card and a film's screen opened from its Details change into each
+/// other: the shared cluster stays put, the Details button morphing into Options (or back).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Morph {
+    /// The hero's Details chosen: its film's screen comes.
+    ToDetail,
+    /// Back from that screen: the hero's card again.
+    ToHero,
+}
+
 /// What is on screen, as far as a change of it is a change of screen (Settings and the
 /// power menu come over a screen with their own motion).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -532,6 +542,12 @@ pub struct View {
     /// as it fades in, the same wherever a screen changes.
     screen: Screen,
     pub turn: Spring,
+    /// The hero's card and a film's screen opened from it morphing into each other (0 to 1,
+    /// at the hero's pace), and which way; none for any other change.
+    pub morph: Spring,
+    pub morph_way: Option<Morph>,
+    /// Whether the film's screen shown (at the last sync) was opened from the hero.
+    from_hero: bool,
     ghost: Option<Kept>,
     /// A turn has begun and waits for what was on screen ([`View::leaving`]).
     leaving: bool,
@@ -599,6 +615,9 @@ impl View {
             wiz: WizSprings::new(),
             screen: Screen::of(home),
             turn: Spring::new(1.0, speed::FADE),
+            morph: Spring::new(1.0, speed::HERO_MOVE),
+            morph_way: None,
+            from_hero: false,
             ghost: None,
             leaving: false,
             shown_tab: home.tab,
@@ -640,6 +659,7 @@ impl View {
                 &mut self.season_focus,
                 &mut self.bubble_focus,
                 &mut self.turn,
+                &mut self.morph,
                 &mut self.window_focus,
                 &mut self.switch_lens,
                 &mut self.switch_focus,
@@ -674,6 +694,15 @@ impl View {
             layers: s.layers,
             background: s.background,
         }));
+    }
+
+    /// How far the morph `way` has come (0 to 1): 1 when it isn't under way.
+    pub fn morphing(&self, way: Morph) -> f32 {
+        if self.morph_way == Some(way) {
+            self.morph.value.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
     }
 
     /// Whether a screen is fading out ([`View::blend`] draws it).
@@ -719,6 +748,8 @@ impl View {
         own.layers = under;
         let pics = |b: &[Shape]| -> Vec<_> {
             b.iter()
+                // one asked ahead, unseen, isn't part of what shows
+                .filter(|s| s.opacity > 0.0)
                 .filter_map(|s| s.pic.map(|p| p.key.picture))
                 .collect()
         };
@@ -737,7 +768,24 @@ impl View {
     /// The targets for Home as it is now.
     pub fn sync(&mut self, home: &Home, now: Duration) {
         let screen = Screen::of(home);
+        let from_hero = home.detail.as_ref().is_some_and(|d| d.from_hero);
         if screen != self.screen {
+            // the hero's card and its film's screen: the cluster stays, the button morphs
+            self.morph_way = match (self.screen, screen) {
+                (Screen::Tab(..), Screen::Detail(false)) if from_hero => Some(Morph::ToDetail),
+                (Screen::Detail(_), Screen::Tab(..))
+                    if self.from_hero && matches!(home.focus, Focus::Hero(_)) =>
+                {
+                    Some(Morph::ToHero)
+                }
+                _ => None,
+            };
+            if self.morph_way.is_some() {
+                self.morph.snap(0.0);
+                self.morph.to(1.0);
+            } else {
+                self.morph.snap(1.0);
+            }
             // what is on screen now is what fades out: the front end gives it
             self.screen = screen;
             self.ghost = None;
@@ -746,6 +794,12 @@ impl View {
             self.turn.to(1.0);
         } else if self.turn.settled() {
             self.ghost = None;
+        }
+        if self.morph.settled() {
+            self.morph_way = None;
+        }
+        if home.detail.is_some() {
+            self.from_hero = from_hero;
         }
         let in_bar = match home.focus {
             Focus::Bar(i) => Some(i),
@@ -974,6 +1028,7 @@ impl View {
                 &mut self.season_focus,
                 &mut self.bubble_focus,
                 &mut self.turn,
+                &mut self.morph,
                 &mut self.window_focus,
                 &mut self.switch_lens,
                 &mut self.switch_focus,
@@ -1018,6 +1073,7 @@ impl View {
                 &self.season_focus,
                 &self.bubble_focus,
                 &self.turn,
+                &self.morph,
                 &self.window_focus,
                 &self.switch_lens,
                 &self.switch_focus,

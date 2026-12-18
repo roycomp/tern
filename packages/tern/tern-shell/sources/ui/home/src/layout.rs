@@ -28,7 +28,7 @@ use crate::library::words;
 use crate::pictures::Pictures;
 use crate::scene::{Backdrop, Fit, GlyphQuad, Kind, Layer, PicKey, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
-use crate::view::View;
+use crate::view::{Morph, View};
 
 /// The frame's side margins (inside a TV's overscan-safe area).
 pub const MARGIN: f32 = 96.0;
@@ -1102,25 +1102,7 @@ fn button_ink(
     let word_w = fonts.measure(Face::Label, word);
     let lead = if with.is_some() { 60.0 } else { 30.0 };
     let w = lead + word_w + 30.0;
-    let grow = 1.0 + 0.05 * focus;
-    let (gw, gh) = (w * grow, BUTTON_H * grow);
-    let (gx, gy) = (x - (gw - w) * 0.5, y - (gh - BUTTON_H) * 0.5);
-    layer.shapes.push(shadow(
-        [gx, gy, gw, gh],
-        gh * 0.5,
-        18.0,
-        8.0,
-        grey(0.0, 0.28 + 0.12 * focus),
-    ));
-    let tint = [
-        TINT[0] + (LENS[0] - TINT[0]) * focus,
-        TINT[1] + (LENS[1] - TINT[1]) * focus,
-        TINT[2] + (LENS[2] - TINT[2]) * focus,
-        TINT[3] + (LENS[3] - TINT[3]) * focus,
-    ];
-    layer
-        .shapes
-        .push(glass(gx, gy, gw, gh, gh * 0.5 * R_PILL, focus, tint));
+    capsule(layer, x, y, w, focus);
     if let Some(i) = with {
         icon(
             layer,
@@ -1143,6 +1125,192 @@ fn button_ink(
         scale(WHITE, ink),
     );
     w
+}
+
+/// A button's glass, `w` wide at `x`, `y`, grown and lit by `focus`, with its shadow.
+fn capsule(layer: &mut Layer, x: f32, y: f32, w: f32, focus: f32) {
+    let grow = 1.0 + 0.05 * focus;
+    let (gw, gh) = (w * grow, BUTTON_H * grow);
+    let (gx, gy) = (x - (gw - w) * 0.5, y - (gh - BUTTON_H) * 0.5);
+    layer.shapes.push(shadow(
+        [gx, gy, gw, gh],
+        gh * 0.5,
+        18.0,
+        8.0,
+        grey(0.0, 0.28 + 0.12 * focus),
+    ));
+    let tint = [
+        TINT[0] + (LENS[0] - TINT[0]) * focus,
+        TINT[1] + (LENS[1] - TINT[1]) * focus,
+        TINT[2] + (LENS[2] - TINT[2]) * focus,
+        TINT[3] + (LENS[3] - TINT[3]) * focus,
+    ];
+    layer
+        .shapes
+        .push(glass(gx, gy, gw, gh, gh * 0.5 * R_PILL, focus, tint));
+}
+
+/// Where each letter of `word` starts, from its pen's start (the text's own spacing).
+fn pens(fonts: &Fonts, face: Face, word: &str) -> Vec<(char, f32)> {
+    let mut pen = 0.0;
+    let mut prev: Option<char> = None;
+    let mut out = Vec::new();
+    for c in word.chars() {
+        let Some(g) = fonts.glyph(face, c) else {
+            continue;
+        };
+        if let Some(p) = prev {
+            pen += fonts.kern(face, p, c);
+        }
+        prev = Some(c);
+        out.push((c, pen));
+        pen += g.advance;
+    }
+    out
+}
+
+/// Which letters of `a` and `b` are the same letter kept (the longest common subsequence,
+/// case aside): pairs of their indices, in order.
+pub(crate) fn kept_letters(a: &[char], b: &[char]) -> Vec<(usize, usize)> {
+    let same = |x: char, y: char| x.to_lowercase().eq(y.to_lowercase());
+    let (n, m) = (a.len(), b.len());
+    let mut t = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            t[i][j] = if same(a[i], b[j]) {
+                t[i + 1][j + 1] + 1
+            } else {
+                t[i + 1][j].max(t[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < n && j < m {
+        if same(a[i], b[j]) {
+            out.push((i, j));
+            i += 1;
+            j += 1;
+        } else if t[i + 1][j] >= t[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// A plain button (no icon) morphing from `from` to `to` as `p` goes from 0 to 1, its left
+/// edge at `x`, `y`: one capsule whose width goes from one word's to the other's, and in it
+/// the letters both words share sliding from their place in the one to their place in the
+/// other while the rest fade out (the old word's, first) and in (the new one's, last),
+/// carried along by the width's change. Its width.
+#[allow(clippy::too_many_arguments)]
+fn morph_button(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    from: &str,
+    to: &str,
+    x: f32,
+    y: f32,
+    focus: f32,
+    p: f32,
+) -> f32 {
+    if p >= 1.0 {
+        return button(layer, fonts, None, to, x, y, focus);
+    }
+    let p = p.clamp(0.0, 1.0);
+    let (lead, tail) = (30.0, 30.0);
+    let (wa, wb) = (
+        fonts.measure(Face::Label, from),
+        fonts.measure(Face::Label, to),
+    );
+    let w = lead + wa + (wb - wa) * p + tail;
+    capsule(layer, x, y, w, focus);
+    let a = pens(fonts, Face::Label, from);
+    let b = pens(fonts, Face::Label, to);
+    let ac: Vec<char> = a.iter().map(|(c, _)| *c).collect();
+    let bc: Vec<char> = b.iter().map(|(c, _)| *c).collect();
+    let kept = kept_letters(&ac, &bc);
+    let base = y + BUTTON_H * 0.5 + 9.0;
+    let left = x + lead;
+    // a letter that goes or comes is carried by the word's stretch
+    let stretch = |at: f32, ww: f32| if ww > 0.0 { at / ww } else { 0.0 };
+    let gone = 1.0 - smooth(0.0, 0.6, p);
+    let come = smooth(0.4, 1.0, p);
+    let now_w = wa + (wb - wa) * p;
+    for (i, (c, at)) in a.iter().enumerate() {
+        let mut buf = [0u8; 4];
+        let letter = c.encode_utf8(&mut buf);
+        match kept.iter().find(|(ia, _)| *ia == i) {
+            Some((_, j)) => {
+                let (to_letter, to_at) = b[*j];
+                let px = at + (to_at - at) * p;
+                // the letter itself cross-blends where its case differs
+                if to_letter == *c {
+                    text(layer, fonts, Face::Label, letter, left + px, base, WHITE);
+                } else {
+                    let mut tb = [0u8; 4];
+                    let tl = to_letter.encode_utf8(&mut tb);
+                    text(
+                        layer,
+                        fonts,
+                        Face::Label,
+                        letter,
+                        left + px,
+                        base,
+                        scale(WHITE, 1.0 - p),
+                    );
+                    text(
+                        layer,
+                        fonts,
+                        Face::Label,
+                        tl,
+                        left + px,
+                        base,
+                        scale(WHITE, p),
+                    );
+                }
+            }
+            None if gone > 0.0 => {
+                let px = stretch(*at, wa) * now_w;
+                text(
+                    layer,
+                    fonts,
+                    Face::Label,
+                    letter,
+                    left + px,
+                    base,
+                    scale(WHITE, gone),
+                );
+            }
+            None => {}
+        }
+    }
+    if come > 0.0 {
+        for (j, (c, at)) in b.iter().enumerate() {
+            if kept.iter().any(|(_, jb)| *jb == j) {
+                continue;
+            }
+            let mut buf = [0u8; 4];
+            let px = stretch(*at, wb) * now_w;
+            text(
+                layer,
+                fonts,
+                Face::Label,
+                c.encode_utf8(&mut buf),
+                left + px,
+                base,
+                scale(WHITE, come),
+            );
+        }
+    }
+    w
+}
+
+/// 0 below `a`, 1 above `b`, an S between.
+fn smooth(a: f32, b: f32, t: f32) -> f32 {
+    let x = ((t - a) / (b - a)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// The words of a shelf with nothing to show (none: it has rows).
@@ -1418,6 +1586,7 @@ fn hero(
     was: Option<&lib::Item>,
     mix: f32,
     upcoming: Option<&lib::Item>,
+    play: &str,
     dy: f32,
     mono: bool,
 ) {
@@ -1449,14 +1618,14 @@ fn hero(
             0.0,
         );
     }
-    hero_buttons(layer, fonts, view, play_word(Some(item)), true, dy);
+    hero_buttons(layer, fonts, view, play, true, dy);
 }
 
 /// The hero's Play button's word: Resume for an item in progress.
 pub(crate) fn play_word(item: Option<&lib::Item>) -> &'static str {
     match item {
-        Some(i) if i.state.resume.is_some() && !i.state.watched => "Resume",
-        Some(_) | None => "Play",
+        Some(i) if crate::home::in_progress(i) => crate::home::RESUME,
+        Some(_) | None => crate::home::PLAY,
     }
 }
 
@@ -1482,16 +1651,24 @@ pub(crate) fn hero_buttons(
         view.hero[0].value,
         ink,
     );
-    button(
+    morph_button(
         layer,
         fonts,
-        None,
-        "Details",
+        OPTIONS,
+        DETAILS,
         MARGIN + w + 22.0,
         by,
         view.hero[1].value,
+        view.morphing(Morph::ToHero),
     );
 }
+
+/// The hero's second button, and what it becomes on its film's screen.
+pub(crate) const DETAILS: &str = "Details";
+pub(crate) const OPTIONS: &str = "Options";
+/// The hero's cluster's layer, held through a change to its film's screen (`crate::view`):
+/// the screen coming in draws it, the one going out doesn't.
+pub(crate) const HERO_HOLD: u8 = 2;
 
 /// The arrows at the left of the focused row whose top is `ry`: up while there is a row
 /// above, down while there is one below; at `lit` (they fade as the rows drop to peek).
@@ -1584,7 +1761,7 @@ fn shelf(
     art: Art,
     k: usize,
     c: &Content,
-) {
+) -> Option<Layer> {
     if let Some((title, detail)) = empty_words(c.kind, c.state(home.scan.as_ref())) {
         let top = HERO_TOP;
         text(layer, fonts, Face::Title, &title, MARGIN, top + 60.0, WHITE);
@@ -1603,13 +1780,23 @@ fn shelf(
                 grey(1.0, 0.72),
             );
         }
-        return;
+        return None;
     }
-    if let Some(item) = home.hero() {
+    // the hero in a layer of its own: held, with the focus on it, through the change to
+    // its film's screen, which draws it in the same place
+    let held = home.hero().map(|item| {
+        let mut h = Layer {
+            fade: Some(FADE),
+            ..Layer::new()
+        };
+        if matches!(home.focus, Focus::Hero(_)) {
+            h.hold = HERO_HOLD;
+        }
         let was = row_item(c, view.hero_was[k]).filter(|w| w.id != item.id);
         let upcoming = row_item(c, home.upcoming_hero(k));
+        let play = home.hero_play().map_or(crate::home::PLAY, |(w, _)| w);
         hero(
-            layer,
+            &mut h,
             fonts,
             view,
             art,
@@ -1617,11 +1804,13 @@ fn shelf(
             was,
             view.hero_mix[k].value.clamp(0.0, 1.0),
             upcoming,
+            play,
             // it sits just above the rows, and moves up with them
             view.peek.value,
             home.ratings_mono,
         );
-    }
+        h
+    });
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
         Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Explore(_) | Focus::Search => {
@@ -1739,6 +1928,7 @@ fn shelf(
             draw(layer, lc, lx, lf);
         }
     }
+    held
 }
 
 /// The targets of Settings' springs (`crate::view`): `scroll` and `col_scroll` their last.
@@ -1955,7 +2145,7 @@ pub fn scene_with(
     match home.tab.shelf() {
         Some(k) => {
             if let Some(c) = home.content.get(k) {
-                shelf(&mut content, fonts, home, view, art, k, c);
+                riders.extend(shelf(&mut content, fonts, home, view, art, k, c));
                 if c.state(home.scan.as_ref()) == ShelfState::Rows {
                     let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
                     background = hero_backdrop(home, view, art, k, over);
@@ -2028,7 +2218,7 @@ pub fn scene_with(
         layers.extend(show::layers(fonts, home, view, art, e * (1.0 - d)));
     }
     if d > 0.0 {
-        layers.extend(detail::layers(fonts, home, art, d));
+        layers.extend(detail::layers(fonts, home, view, art, d));
         layers.extend(explore::detail_layers(fonts, home, art, d));
     }
     // the wizard over everything: Home fades out beneath it, its bar too (and under a

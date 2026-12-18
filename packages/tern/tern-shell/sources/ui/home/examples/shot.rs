@@ -16,6 +16,8 @@
 //!     [out.png] [frost percent]
 //! ```
 //!
+//! `TERN_SHOT_SCALE=2` draws it at 3840x2160 instead of 1920x1080.
+//!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default
 //! frost, written to the system's temporary folder as `tern-home-<scene>.png`. The settings
 //! are the API's fake core's, with a made-up TV connected; the file the player shows is the
