@@ -297,3 +297,8 @@ registration vs typed by the user; a listening port on the box.
   update a box still on root / tern reads "changed" (seen on e3c8ce5: "changed" while the
   default still logged in). Needs another way (the public default kept 0600 only when it is
   the distribution's; else "unknown").
+- 2026-12-18, settled: "Requested" now shows the instance's own state (ADR-0015 items 6-7,
+  ADR-0016 item 8); tern-ssh's default-password check uses root's own salt (ADR-0017
+  point 4). Still open: `explore_lists_come_with_the_library_s_film` is flaky under load
+  (failed 1 of 2 full runs during an image build; passes alone): wait for the list before
+  its last assert.

@@ -2874,15 +2874,22 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Asked: a film removed in Radarr while downloading still showed "Requested". The box's
   journal shows Radarr's delete message arrived 36 s after the request; it dropped no row (no
   file) and "Requested" was only Home's memory of the run (ADR-0015), so nothing cleared it.
-- Core (e85ff8a, f4b890e, 8fe87b0): `ArrTitleState` (not there / wanted / downloading n%
+- Core (ee92c00, 68fe7d6, bd7c482): `ArrTitleState` (not there / wanted / downloading n%
   with eta and episode counts / downloaded / not monitored; GETs only), news
   `ArrTitleGone`/`ArrTitleChanged` from webhooks, history and the hourly comparison;
   `ArrChoices` (quality profiles, root folders); ADR-0015 items 6-7, ADR-0016 item 8. UI
-  (586f970, b97573c): the button shows the instance's answer, asked when the screen opens,
+  (c6d94ba, 08c8815): the button shows the instance's answer, asked when the screen opens,
   every 5 s while downloading, after a request and on news; Settings' profile and folder rows
   open a pick list fetched on opening (typing as the fallback).
-- tern-ssh (d925560; ADR 32b15a8): the default judged by its text with root's own salt (the
+- tern-ssh (74442b5; ADR 104d3a9): the default judged by its text with root's own salt (the
   image-hash comparison read "changed" after every update). pi.sh tries this machine's SSH
-  key first (0fb75cd): the user changed root's password and added the key.
+  key first (e0da54e): the user changed root's password and added the key.
 - Tests: workspace pass; tern-home-ui 341; fmt, clippy clean. Open wording: "The instance's
   first" vs "The instance's default"; "Downloading 0%" vs "Queued".
+
+## 2026-12-18 — 5add860-home built and installed
+
+- Built (the four keys in keys.conf 0600, /usr/share/tern-ssh/default-password 0600, tar
+  checksum OK); installed at 20:05 UTC, back on 5add860 at 20:06 (no hang). Read-only: tern-
+  shell active, 0 restarts, no panics; tern-ssh status ssh=on password=changed (correct: the
+  user's own password); 8376 listening (both entries installed), 8377 closed.
