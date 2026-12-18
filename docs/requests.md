@@ -565,3 +565,27 @@ After trying image `bac9910-home`:
 - "Also don't auto build images unless I ask you to, or ask you to update the pi. Also reduce
   the frequency of the commit reviewing. This should be done once every 20 commits and
   batched together for efficiency or just before pushing when I ask you to push."
+
+## 2026-12-17 — Settings at 30 fps; Explore only what can be watched or bought; artwork reset
+
+- "The settings page seems to be capping itself at 30fps. Explore should only show media which
+  is currently available on streaming platforms or to rent or has physical media available to
+  purchase. figure out what tmdb provides and use as many of those options as possible. also
+  limit the results to english language movies. search should still give all movies, but
+  english results should be ranked higher. the explore heros should also rotate through the
+  popular list. also add an option to reset the artwork preferences and cache and redownload
+  it all. this reset should also reset any manual choices of artwork made by the user back to
+  just useing the default option."
+
+## 2026-12-17 — The player's OSD simplified
+
+- "the player osd has too much going on. the current view should only show when a button is
+  pressed. this button should be a little info button on far right of the current player
+  buttons. it should reveal all the video, audio, subtitle, tv, decoder, frames info lines.
+  the default player osd should not have any of those, just the buttons on the bottom, with
+  play/pause in the middle, audio to its left, subtitles to its right, no chapters button.
+  ends at should be on top of the progress bar on the far right. the current time should show
+  in the middle of the progress bar. for episodes, the proper episode name should be used from
+  TMDB instead of just the series/snnenn, with the series clearlogo shown in the top left of
+  the pause screen. for movies, it should just be the clearlogo in the top left, nothing in
+  the player osd bottom bubble"

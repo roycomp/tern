@@ -2678,3 +2678,23 @@ for a new session now says `CLAUDE.md` is already loaded.
   The shares were `NotMounted` early (no network yet) and are up later. The journal isn't
   persistent, so the previous boot, and with it the hung reboot, can't be read. Not seen yet:
   schema step 11 and the backdrops, the Settings pages (on the TV).
+
+## 2026-12-18 — Settings at 60 fps; Explore of what can be watched; the player's overlay; artwork reset
+
+- Settings capped at 30 fps (`04fd127`): over its GPU budget, not a timer; the renderer keeps
+  the frame's unchanged opening draws as one copy (`ui/home/src/still.rs`) and draws only
+  the lens and rows on top (fill 3.95 to 1.10 screens). To confirm on the Pi's overlay.
+- Explore (core `fa157cd`, step 12): every list built from TMDB discover calls, the union
+  of available to stream/free/ads/rent/buy in the region and a physical/digital release in
+  the last 18 months (TV: the same monetization types), English-language only by default
+  (`explore.english_only`), the region automatic (`explore.region`: language country, else the
+  zone's, else US). Search keeps every TMDB result and ranks English first. Research:
+  `logs/2026-12-17-tmdb-availability-research.md` (TMDB's terms ask for credits in an About
+  section; JustWatch is the source of the availability data: only a source comment for now).
+- Reset artwork (`fba110b`, UI `0428f97`): clears the manual choices and the picture cache and
+  fetches it all again. Explore's heroes rotate through Popular.
+- The player's overlay (`b0e0cd7`, core `2c71369` `LibraryEvent::Playing`): buttons only
+  (Audio, Play/Pause in the middle, Subtitles, Info), the time in the middle of the bar, Ends
+  at above its right end, the clearlogo top left, the episode's TMDB name for episodes; the
+  Info button shows the old lines. Open: Stop's button gone, "S01E02" style kept.
+- 35+ commits since the last review (`f4f6a1c`): a batched review is due.
