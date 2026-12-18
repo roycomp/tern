@@ -55,6 +55,7 @@ mod arrivals;
 mod fetcher;
 pub(crate) mod hook;
 mod pictures;
+pub(crate) mod probe;
 pub(crate) mod recorder;
 pub(crate) mod region;
 mod requested;
@@ -168,6 +169,9 @@ pub(crate) struct LibraryConfig {
     pub(crate) pictures: PathBuf,
     pub(crate) transport: MakeTransport,
     pub(crate) decoder: MakeDecoder,
+    /// A file's probe (`tern_media::probe::probe`), and how long a UI waits for it.
+    pub(crate) probe: probe::ProbeFn,
+    pub(crate) probe_within: Duration,
     /// TMDB is searched this long after the last `Search` (`SEARCH_WAIT`).
     pub(crate) search_wait: Duration,
     /// TMDB unreachable to a search: not asked again for this long ([`search::SEARCH_RETRY`]).
@@ -204,6 +208,8 @@ impl LibraryConfig {
                 tern_library::tmdb::box_transport(Path::new(tern_library::tmdb::CA_FILE))
             }),
             decoder: Arc::new(tern_library::pictures::box_decoder),
+            probe: Arc::new(tern_media::probe::probe),
+            probe_within: tern_api::library::PROBE_WITHIN,
             search_wait: tern_api::library::SEARCH_WAIT,
             search_retry: search::SEARCH_RETRY,
             zone: region::ZoneFiles::on_the_box(),
@@ -323,6 +329,7 @@ pub(crate) struct LibraryHost {
     decoder: Option<JoinHandle<()>>,
     searcher: Option<JoinHandle<()>>,
     arrer: Option<JoinHandle<()>>,
+    prober: Option<probe::Prober>,
     shared: Arc<Shared>,
     fetch: Arc<fetcher::FetchShared>,
     search: Arc<search::SearchShared>,
@@ -344,7 +351,9 @@ impl LibraryHost {
         let (arr_ready_tx, arr_ready_rx) = mpsc::channel::<bool>();
         let shared = Arc::new(Shared::default());
         let fetch = Arc::new(fetcher::FetchShared::default());
+        let prober = probe::Prober::start(cfg.probe.clone(), notify.clone(), cfg.probe_within)?;
         let w = worker::Worker {
+            probe: prober.asker(),
             path: cfg.path.clone(),
             source: (cfg.source)(),
             wall: cfg.wall.clone(),
@@ -372,6 +381,7 @@ impl LibraryHost {
             decoder: None,
             searcher: None,
             arrer: None,
+            prober: Some(prober),
             shared: shared.clone(),
             fetch: fetch.clone(),
             search: Arc::new(search::SearchShared::default()),
@@ -611,6 +621,10 @@ impl Drop for LibraryHost {
         // between two jobs, or in a call to an instance (bounded by its timeout)
         if let Some(t) = self.arrer.take() {
             join_within(t, SCANNER_PATIENCE, "requests' thread");
+        }
+        // its jobs' end gone with the worker: between two jobs, or in a probe (left)
+        if let Some(mut p) = self.prober.take() {
+            p.stop(SCANNER_PATIENCE);
         }
     }
 }

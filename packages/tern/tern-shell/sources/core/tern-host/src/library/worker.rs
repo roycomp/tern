@@ -33,6 +33,8 @@ pub(super) struct Worker {
     pub(super) notify: Notify,
     /// The TMDB thread's: a title's artwork to list is asked of it.
     pub(super) fetch: std::sync::Arc<super::fetcher::FetchShared>,
+    /// The probe's: a file's information is asked of it.
+    pub(super) probe: Option<super::probe::ProbeAsk>,
 }
 
 impl Worker {
@@ -298,11 +300,7 @@ impl Worker {
             LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
                 self.explore_details(id, kind, tmdb_id);
             }
-            LibraryRequest::FileInfo { id, item } => self.tell(LibraryEvent::FileInfo {
-                id,
-                item,
-                info: Err(LibraryError::Probe(tern_api::library::ProbeError::NoProbe)),
-            }),
+            LibraryRequest::FileInfo { id, item } => self.file_info(lib, id, item),
             // the scanner's, the pictures' thread's, the search's and the requests' thread's,
             // never sent here
             LibraryRequest::Scan
@@ -418,6 +416,43 @@ impl Worker {
             refreshing,
         };
         answer(Ok(explore), &files);
+    }
+
+    /// A file's information: its row found here, the probe asked (which answers); a show,
+    /// a file the library hasn't or one missing now answered here.
+    fn file_info(
+        &self,
+        lib: &mut tern_library::store::Library,
+        id: tern_api::library::QueryId,
+        item: ItemId,
+    ) {
+        let found = match conv::file_id(item).map(|f| lib.item(f)) {
+            Some(Ok(Some((_, true)))) => Err(LibraryError::Missing),
+            Some(Ok(Some((stored, false)))) => Ok(stored),
+            Some(Ok(None)) | None => Err(LibraryError::NoSuchItem),
+            Some(Err(e)) => Err(conv::error(&e)),
+        };
+        let asked = found.and_then(|stored| {
+            let job = super::probe::ProbeJob {
+                id,
+                item,
+                file: stored.file,
+                path: stored.path,
+                size: stored.size,
+                mtime_ns: stored.mtime_ns,
+            };
+            match &self.probe {
+                Some(p) => p.ask(job),
+                None => Err(LibraryError::Probe(tern_api::library::ProbeError::NoProbe)),
+            }
+        });
+        if let Err(e) = asked {
+            self.tell(LibraryEvent::FileInfo {
+                id,
+                item,
+                info: Err(e),
+            });
+        }
     }
 
     /// A film's or a show's details by its kind and TMDB id: from memory when fetched

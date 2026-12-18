@@ -574,7 +574,7 @@ pub(crate) fn stream_index(id: api_tracks::TrackId) -> usize {
     usize::try_from(id.0).unwrap_or(usize::MAX)
 }
 
-fn bitstream(c: Codec) -> api_tracks::Bitstream {
+pub(crate) fn bitstream(c: Codec) -> api_tracks::Bitstream {
     match c {
         Codec::Ac3 => api_tracks::Bitstream::Ac3,
         Codec::Eac3 => api_tracks::Bitstream::Eac3,
@@ -585,7 +585,7 @@ fn bitstream(c: Codec) -> api_tracks::Bitstream {
     }
 }
 
-fn layout(l: pcm::Layout) -> api_tracks::Layout {
+pub(crate) fn layout(l: pcm::Layout) -> api_tracks::Layout {
     api_tracks::Layout {
         main: l.main,
         lfe: l.lfe,

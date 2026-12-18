@@ -5,8 +5,8 @@
 //! terminal). They are blocked and then taken with sigtimedwait(2) (`--play`), or read from
 //! a signalfd(2) that the main loop polls with its other descriptors (the normal mode): in
 //! normal code, instead of in a signal handler, where almost nothing is allowed. This is
-//! tern-host's binding module for signals: its `unsafe` blocks are the only ones in the crate
-//! (and the binary, `tern-shell`, has none).
+//! tern-host's binding module for signals: its `unsafe` blocks and `nice`'s are the only ones
+//! in the crate (and the binary, `tern-shell`, has none).
 
 use std::fs::File;
 use std::io::{self, Read};

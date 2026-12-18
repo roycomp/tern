@@ -253,6 +253,9 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         // no network and no decoder unless a test gives them
         transport: Arc::new(|| None),
         decoder: Arc::new(|| Box::new(tern_library::pictures::NoDecoder)),
+        // no FFmpeg here: a test gives its own probe
+        probe: Arc::new(|_| Err(tern_media::probe::ProbeFailure::NoProbe)),
+        probe_within: Duration::from_secs(2),
         search_wait: Duration::from_millis(30),
         search_retry: Duration::from_millis(200),
         // none there: Explore's country is the language's, else the US
@@ -1543,3 +1546,83 @@ mod hook;
 mod search;
 mod tmdb;
 mod told;
+
+/// A file's information: the item's file probed (the stand-in's facts, as the probe gives
+/// them), its size the store's; a show (no one file) is no such item; a file missing now is
+/// missing; the second ask the cache's.
+#[test]
+fn a_file_s_information_comes_from_the_probe() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let film = "/media/videos/Paper Boat (2009)/Paper Boat (2009).mkv";
+    let gone = "/media/videos/Ten Lanterns (2012)/Ten Lanterns (2012).mkv";
+    let fs = Fs::with(&[
+        (film, 4_000),
+        (gone, 5_000),
+        (
+            "/media/videos/Harbour Lights/Season 1/Harbour Lights S01E01.mkv",
+            9,
+        ),
+    ]);
+    let mut cfg = config(&scratch, &fs);
+    let probed = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let p = probed.clone();
+    cfg.probe = Arc::new(move |path: &Path| {
+        p.lock().expect("probed").push(path.to_path_buf());
+        Ok(tern_media::probe::FileFacts {
+            media: tern_media::backend::MediaInfo {
+                format: "matroska,webm".into(),
+                duration_us: 60_000_000,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    });
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    let films = r.all(Kind::Films, Sort::Title).expect("a list").items;
+    let item_of = |title: &str| {
+        films
+            .iter()
+            .find(|i| matches!(&i.title, Title::Film { title: t, .. } if t == title))
+            .map(|i| i.id)
+            .expect("its item")
+    };
+    let (boat, lanterns) = (item_of("Paper Boat"), item_of("Ten Lanterns"));
+    let info = |r: &mut Rig, item: ItemId| {
+        let id = r.id();
+        r.host
+            .ask(LibraryRequest::FileInfo { id, item })
+            .expect("asked");
+        r.wait("a file's information", |n| match n {
+            LibraryNote::Event(LibraryEvent::FileInfo { id: i, info, .. }, _) if *i == id => {
+                Some(info.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    };
+    let got = info(&mut r, boat).expect("its information");
+    assert_eq!(
+        (got.name.as_str(), got.container.as_str(), got.size),
+        ("Paper Boat (2009).mkv", "matroska,webm", 4_000)
+    );
+    assert_eq!(got.duration, Some(Duration::from_secs(60)));
+    assert!(info(&mut r, boat).is_ok());
+    assert_eq!(
+        probed.lock().expect("probed").as_slice(),
+        [PathBuf::from(film)],
+        "once: the second ask the cache's"
+    );
+    let shows = r.all(Kind::Shows, Sort::Title).expect("a list").items;
+    assert_eq!(info(&mut r, shows[0].id), Err(LibraryError::NoSuchItem));
+    assert_eq!(
+        info(&mut r, ItemId(u64::MAX)),
+        Err(LibraryError::NoSuchItem)
+    );
+    fs.lock().files.remove(Path::new(gone));
+    r.host.scan();
+    r.scanned();
+    assert_eq!(info(&mut r, lanterns), Err(LibraryError::Missing));
+}

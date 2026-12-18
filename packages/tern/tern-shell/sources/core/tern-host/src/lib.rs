@@ -29,6 +29,7 @@ mod host_header;
 mod library;
 mod lister;
 mod netwait;
+mod nice;
 mod panic_guard;
 mod persist;
 mod plane;
