@@ -16,7 +16,9 @@
 //!
 //! **What it answers.** One connection at a time, read within [`PER_REQUEST`], answered
 //! HTTP/1.0 style and closed (no keep-alive). Only from a private address ([`private`]: IPv4
-//! RFC 1918, IPv6 ULA and link-local; anything else `403`, no body). Only `/setup` (`404`
+//! RFC 1918, IPv6 ULA and link-local; anything else `403`, no body). Only for the box's own
+//! address and port as `Host` (none in HTTP/1.0; else `400`: [`crate::host_header`], against
+//! DNS rebinding). Only `/setup` (`404`
 //! else), `GET` (the page) and `POST` (a section's form, `application/x-www-form-urlencoded`,
 //! at most [`MAX_BODY`]: `413` past it, `411` without a length, `415` another type; `405`
 //! for another method). Every request carries the code (a `GET`'s query, a `POST`'s
@@ -278,8 +280,12 @@ pub(crate) type Post = Arc<dyn Fn(SetupNote) -> bool + Send + Sync>;
 
 struct Shared {
     stop: AtomicBool,
-    /// The socket, dropped at the session's end.
+    /// The socket, dropped at the session's end (by the loop's [`Session::stop`], or by the
+    /// thread as it ends).
     listener: Mutex<Option<TcpListener>>,
+    /// Why the thread ended the session itself, for the loop should its note be dropped
+    /// ([`Session::ended_itself`]).
+    ended: Mutex<Option<EndReason>>,
 }
 
 /// An open session: its server's thread and socket.
@@ -329,6 +335,7 @@ impl Session {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             listener: Mutex::new(Some(listener)),
+            ended: Mutex::new(None),
         });
         let mut server = Server {
             serial,
@@ -377,6 +384,12 @@ impl Session {
         if let Ok(mut l) = self.shared.listener.lock() {
             drop(l.take());
         }
+    }
+
+    /// Why the server ended the session itself (wrong codes, its socket failing), if it did:
+    /// the loop ends it then even when the server's own note didn't get through.
+    pub(crate) fn ended_itself(&self) -> Option<EndReason> {
+        self.shared.ended.lock().ok().and_then(|e| *e)
     }
 
     /// Whether its thread has ended (joining it then doesn't wait).
@@ -459,6 +472,11 @@ struct Head {
     query: String,
     length: Option<usize>,
     form_type: bool,
+    /// HTTP/1.0 (else 1.1 or later 1.x).
+    http10: bool,
+    /// The `Host` header's value; how many there were.
+    host: Option<String>,
+    hosts: usize,
 }
 
 fn parse_head(head: &[u8]) -> Option<Head> {
@@ -467,18 +485,24 @@ fn parse_head(head: &[u8]) -> Option<Head> {
     let mut first = lines.next()?.split(' ');
     let method = first.next()?.to_string();
     let target = first.next()?;
-    if !first.next()?.starts_with("HTTP/1.") {
+    let version = first.next()?;
+    if !version.starts_with("HTTP/1.") {
         return None;
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut length = None;
     let mut form_type = false;
+    let mut host = None;
+    let mut hosts = 0;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         let value = value.trim();
-        if name.eq_ignore_ascii_case("content-length") {
+        if name.eq_ignore_ascii_case("host") {
+            hosts += 1;
+            host = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("content-length") {
             length = Some(value.parse().ok()?);
         } else if name.eq_ignore_ascii_case("content-type") {
             form_type = value.split(';').next().is_some_and(|t| {
@@ -493,6 +517,9 @@ fn parse_head(head: &[u8]) -> Option<Head> {
         query: query.to_string(),
         length,
         form_type,
+        http10: version == "HTTP/1.0",
+        host,
+        hosts,
     })
 }
 
@@ -519,16 +546,29 @@ impl Server {
                     failures += 1;
                     if failures >= ACCEPT_FAILURES {
                         log!("setup: the page's socket fails ({e}): the session ends");
-                        (self.post)(SetupNote::End {
-                            serial: self.serial,
-                            reason: EndReason::Failed,
-                        });
+                        self.end(EndReason::Failed);
                         break;
                     }
                     std::thread::sleep(POLL);
                 }
             }
         }
+        // the socket closed as the thread ends, whatever the loop heard
+        if let Ok(mut l) = self.shared.listener.lock() {
+            drop(l.take());
+        }
+    }
+
+    /// The session ended by the server: the reason kept for the loop (should the note not
+    /// get through, its queue full), then told.
+    fn end(&self, reason: EndReason) {
+        if let Ok(mut e) = self.shared.ended.lock() {
+            *e = Some(reason);
+        }
+        (self.post)(SetupNote::End {
+            serial: self.serial,
+            reason,
+        });
     }
 
     /// One connection, answered and closed.
@@ -537,7 +577,13 @@ impl Server {
         let _ = s.set_nonblocking(false);
         let _ = s.set_write_timeout(Some(self.cfg.per_request));
         let flow = if (self.cfg.private)(peer.ip().to_canonical()) {
-            self.handle(&mut s, deadline)
+            match s.local_addr() {
+                Ok(local) => self.handle(&mut s, deadline, local),
+                Err(_) => {
+                    respond(&mut s, "400 Bad Request", "");
+                    Flow::Go
+                }
+            }
         } else {
             log!("setup: a request from outside the LAN refused");
             respond(&mut s, "403 Forbidden", "");
@@ -580,7 +626,7 @@ impl Server {
         Ok(())
     }
 
-    fn handle(&mut self, s: &mut TcpStream, deadline: Instant) -> Flow {
+    fn handle(&mut self, s: &mut TcpStream, deadline: Instant, local: SocketAddr) -> Flow {
         let mut buf = Wiped::default();
         let at = match Self::read_until(s, &mut buf.0, deadline, MAX_HEAD + MAX_BODY, |b| {
             head_end(b).is_some() || b.len() > MAX_HEAD
@@ -599,6 +645,12 @@ impl Server {
             respond(s, "400 Bad Request", "");
             return Flow::Go;
         };
+        if head.hosts > 1 || !crate::host_header::host_ok(head.host.as_deref(), head.http10, local)
+        {
+            log!("setup: a request for another host refused");
+            respond(s, "400 Bad Request", "");
+            return Flow::Go;
+        }
         if head.path != "/setup" {
             respond(s, "404 Not Found", "");
             return Flow::Go;
@@ -667,10 +719,7 @@ impl Server {
         if self.wrong >= WRONG_CODES {
             log!("setup: {WRONG_CODES} wrong codes: the session ends");
             respond(s, "403 Forbidden", &page::ended_page());
-            (self.post)(SetupNote::End {
-                serial: self.serial,
-                reason: EndReason::WrongCodes,
-            });
+            self.end(EndReason::WrongCodes);
             return Err(Flow::End);
         }
         log!("setup: a wrong code ({} of {WRONG_CODES})", self.wrong);

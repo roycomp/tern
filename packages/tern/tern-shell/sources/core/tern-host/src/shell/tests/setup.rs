@@ -74,7 +74,8 @@ fn post(r: &mut Rig, port: u16, body: &str) -> (String, String) {
         r,
         port,
         format!(
-            "POST /setup HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\
+            "POST /setup HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+Content-Type: application/x-www-form-urlencoded\r\n\
 Content-Length: {}\r\n\r\n{body}",
             body.len()
         ),
@@ -138,7 +139,7 @@ fn a_session_opens_only_at_a_ui_s_start_once_at_a_time_and_ends_by_end_or_time()
     let (status, body) = exchange(
         &mut r,
         p,
-        format!("GET /setup?code={} HTTP/1.1\r\n\r\n", session.code),
+        format!("GET /setup?code={} HTTP/1.0\r\n\r\n", session.code),
     );
     assert_eq!(status, "HTTP/1.0 200 OK");
     assert!(body.contains("Media sources"));

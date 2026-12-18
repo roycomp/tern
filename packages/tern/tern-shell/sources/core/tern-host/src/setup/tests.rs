@@ -286,7 +286,7 @@ fn http(port: u16, request: &[u8]) -> (String, String, String) {
 fn get(port: u16, target: &str) -> (String, String, String) {
     http(
         port,
-        format!("GET {target} HTTP/1.1\r\nHost: box\r\n\r\n").as_bytes(),
+        format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
     )
 }
 
@@ -294,7 +294,7 @@ fn post(port: u16, body: &str) -> (String, String, String) {
     http(
         port,
         format!(
-            "POST /setup HTTP/1.1\r\nHost: box\r\nContent-Type: application/x-www-form-urlencoded\r\n\
+            "POST /setup HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\n\
 Content-Length: {}\r\n\r\n{body}",
             body.len()
         )
@@ -377,19 +377,19 @@ fn what_isn_t_the_page_s_is_refused() {
     let port = s.port();
     assert_eq!(get(port, "/favicon.ico").0, "HTTP/1.0 404 Not Found");
     assert_eq!(
-        http(port, b"PUT /setup HTTP/1.1\r\n\r\n").0,
+        http(port, b"PUT /setup HTTP/1.0\r\n\r\n").0,
         "HTTP/1.0 405 Method Not Allowed"
     );
     assert_eq!(
         http(
             port,
-            b"POST /setup HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n"
+            b"POST /setup HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n"
         )
         .0,
         "HTTP/1.0 411 Length Required"
     );
     let big = format!(
-        "POST /setup HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n",
+        "POST /setup HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n",
         MAX_BODY + 1
     );
     assert_eq!(
@@ -399,12 +399,12 @@ fn what_isn_t_the_page_s_is_refused() {
     assert_eq!(
         http(
             port,
-            b"POST /setup HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\ncode"
+            b"POST /setup HTTP/1.0\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\ncode"
         )
         .0,
         "HTTP/1.0 415 Unsupported Media Type"
     );
-    let long_head = format!("GET /setup?code={} HTTP/1.1\r\n\r\n", "1".repeat(MAX_HEAD));
+    let long_head = format!("GET /setup?code={} HTTP/1.0\r\n\r\n", "1".repeat(MAX_HEAD));
     assert_eq!(
         http(port, long_head.as_bytes()).0,
         "HTTP/1.0 431 Request Header Fields Too Large"
@@ -412,6 +412,33 @@ fn what_isn_t_the_page_s_is_refused() {
     assert_eq!(
         http(port, b"nonsense\r\n\r\n").0,
         "HTTP/1.0 400 Bad Request"
+    );
+    // a Host other than the box's own address and port (DNS rebinding), none in HTTP/1.1,
+    // or two: refused before anything, the code not even looked at
+    for request in [
+        format!("GET /setup?code=482916 HTTP/1.1\r\nHost: evil.example.test:{port}\r\n\r\n"),
+        format!(
+            "GET /setup?code=482916 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            port ^ 1
+        ),
+        format!("GET /setup?code=482916 HTTP/1.1\r\nHost: 127.0.0.2:{port}\r\n\r\n"),
+        "GET /setup?code=482916 HTTP/1.1\r\n\r\n".to_string(),
+        format!(
+            "GET /setup?code=482916 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        ),
+        "GET /setup?code=111111 HTTP/1.0\r\nHost: evil.example.test\r\n\r\n".to_string(),
+    ] {
+        assert_eq!(
+            http(port, request.as_bytes()).0,
+            "HTTP/1.0 400 Bad Request",
+            "{request}"
+        );
+    }
+    assert_eq!(s.state().calls, 0, "nothing asked of the loop");
+    assert_eq!(
+        http(port, b"GET /setup?code=482916 HTTP/1.0\r\n\r\n").0,
+        "HTTP/1.0 200 OK",
+        "HTTP/1.0 may give no Host"
     );
     // none of it counted as a wrong code
     assert!(s.state().ended.is_empty());
@@ -635,6 +662,32 @@ fn ssh_is_switched_on_only_after_its_new_password() {
             SectionResult::Saved
         ]
     );
+}
+
+/// The server ends the session itself (five wrong codes) while the loop's queue is full: its
+/// note dropped, the socket is closed all the same, and the loop finds why.
+#[test]
+fn a_session_the_server_ends_closes_though_its_note_is_dropped() {
+    let post: Post = Arc::new(|n| !matches!(n, SetupNote::End { .. }));
+    let (session, told) =
+        Session::start(&config(), 1, Duration::ZERO, post, None).expect("session");
+    let port = session.port;
+    assert!(told.url.contains(&port.to_string()));
+    assert_eq!(session.ended_itself(), None);
+    for _ in 0..WRONG_CODES {
+        get(port, "/setup?code=111111");
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    while !session.finished() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(session.finished(), "the thread ends by itself");
+    assert_eq!(session.ended_itself(), Some(EndReason::WrongCodes));
+    assert!(
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(),
+        "closed before the loop drops the session"
+    );
+    drop(session);
 }
 
 #[test]

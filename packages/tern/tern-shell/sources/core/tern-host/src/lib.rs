@@ -25,6 +25,7 @@
 
 mod api;
 mod front;
+mod host_header;
 mod library;
 mod lister;
 mod netwait;

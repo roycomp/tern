@@ -2198,6 +2198,10 @@ impl<S: EventSource> Shell<S> {
         if self.setup.as_ref().is_some_and(|s| now >= s.ends_at) {
             self.end_setup(None, EndReason::Expired);
         }
+        // the server ended it itself and its note was dropped (the queue full): ended here
+        if let Some(reason) = self.setup.as_ref().and_then(Session::ended_itself) {
+            self.end_setup(None, reason);
+        }
         self.setup_ending.retain(|s| !s.finished());
     }
 

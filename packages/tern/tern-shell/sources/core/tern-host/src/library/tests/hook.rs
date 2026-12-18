@@ -107,7 +107,7 @@ fn post(addr: SocketAddr, path: &str, auth: Option<&str>, body: &str) -> Option<
     raw_call(
         addr,
         format!(
-            "POST {path} HTTP/1.1\r\nHost: x\r\n{auth}Content-Type: application/json\r\n\
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/json\r\n\
              Content-Length: {}\r\n\r\n{body}",
             body.len()
         )
@@ -698,7 +698,7 @@ fn the_listener_refuses_what_isn_t_its_instance_s() {
     assert_eq!(
         raw_call(
             addr,
-            format!("GET {ours} HTTP/1.1\r\nAuthorization: {good}\r\n\r\n").as_bytes()
+            format!("GET {ours} HTTP/1.0\r\nAuthorization: {good}\r\n\r\n").as_bytes()
         ),
         Some(404)
     );
@@ -707,7 +707,7 @@ fn the_listener_refuses_what_isn_t_its_instance_s() {
         raw_call(
             addr,
             format!(
-                "POST {ours} HTTP/1.1\r\nAuthorization: {good}\r\nContent-Length: {}\r\n\r\n{{",
+                "POST {ours} HTTP/1.0\r\nAuthorization: {good}\r\nContent-Length: {}\r\n\r\n{{",
                 (1 << 20) + 1
             )
             .as_bytes()
@@ -719,7 +719,7 @@ fn the_listener_refuses_what_isn_t_its_instance_s() {
         raw_call(
             addr,
             format!(
-                "POST {ours} HTTP/1.1\r\nAuthorization: {good}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+                "POST {ours} HTTP/1.0\r\nAuthorization: {good}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
             )
             .as_bytes()
         ),
@@ -729,14 +729,14 @@ fn the_listener_refuses_what_isn_t_its_instance_s() {
     // a head that never ends, and a body that stalls: dropped unanswered, in time
     let started = Instant::now();
     assert_eq!(
-        raw_call(addr, format!("POST {ours} HTTP/1.1\r\n").as_bytes()),
+        raw_call(addr, format!("POST {ours} HTTP/1.0\r\n").as_bytes()),
         None
     );
     assert_eq!(
         raw_call(
             addr,
             format!(
-                "POST {ours} HTTP/1.1\r\nAuthorization: {good}\r\nContent-Length: 50\r\n\r\n{{\"a\""
+                "POST {ours} HTTP/1.0\r\nAuthorization: {good}\r\nContent-Length: 50\r\n\r\n{{\"a\""
             )
             .as_bytes()
         ),
@@ -747,8 +747,79 @@ fn the_listener_refuses_what_isn_t_its_instance_s() {
         "{:?}",
         started.elapsed()
     );
+    // a Host other than the box's own address and port (DNS rebinding), or none in
+    // HTTP/1.1: refused, even with the right credentials
+    for host in [
+        "Host: evil.example.test:{port}\r\n".replace("{port}", &port.to_string()),
+        format!("Host: 127.0.0.1:{}\r\n", port ^ 1),
+        String::new(),
+        format!("Host: {addr}\r\nHost: {addr}\r\n"),
+    ] {
+        assert_eq!(
+            raw_call(
+                addr,
+                format!(
+                    "POST {ours} HTTP/1.1\r\n{host}Authorization: {good}\r\nContent-Length: {}\r\n\r\n{grab}",
+                    grab.len()
+                )
+                .as_bytes()
+            ),
+            Some(400),
+            "{host:?}"
+        );
+    }
+    // a head sent apart from a large body: the head's own length counts
+    {
+        let body = format!(
+            r#"{{"eventType":"Grab","pad":"{}","movie":{{"id":1,"folderPath":"/x","tmdbId":5}}}}"#,
+            "x".repeat(12 * 1024)
+        );
+        let mut c = TcpStream::connect(addr).expect("connect");
+        c.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let head = format!(
+            "POST {ours} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {good}\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        c.write_all(head.as_bytes()).expect("head");
+        std::thread::sleep(Duration::from_millis(50));
+        c.write_all(format!("\r\n{body}").as_bytes()).expect("body");
+        let mut out = Vec::new();
+        let _ = c.read_to_end(&mut out);
+        assert!(
+            String::from_utf8_lossy(&out).starts_with("HTTP/1.1 200"),
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
+    }
     // still listening
     assert_eq!(post(addr, &ours, Some(&good), grab), Some(200));
+}
+
+/// A sender outside the private ranges is refused as it connects, before anything is read.
+#[test]
+fn the_listener_refuses_a_sender_outside_the_lan_before_reading() {
+    let scratch = Scratch::new(line!());
+    kept(&scratch, "127.0.0.1");
+    let port = free_port();
+    let mut cfg = config(&scratch, &Fs::with(&[]));
+    cfg.hook.listen = vec![SocketAddr::from(([127, 0, 0, 1], port))];
+    cfg.hook.private = |_| false;
+    let _r = Rig::start(cfg);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    listening(addr);
+    // nothing sent at all: answered 403 all the same
+    let mut c = TcpStream::connect(addr).expect("connect");
+    c.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    let mut out = Vec::new();
+    let _ = c.read_to_end(&mut out);
+    assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 403"));
+    let good = crate::library::hook::basic_for("tern", SECRET);
+    assert_eq!(
+        post(addr, &format!("/tern/{BOX_ID}/radarr"), Some(&good), "{}"),
+        Some(403)
+    );
 }
 
 #[test]

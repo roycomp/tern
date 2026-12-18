@@ -14,7 +14,9 @@
 //!
 //! **The listener** (`library-hook`, its own thread) runs only while an entry is installed
 //! or an install is under way, on [`HOOK_PORT`] (every address of the box). One connection
-//! at a time, [`PER_REQUEST`] for each (a slower sender is dropped unanswered); only a
+//! at a time, [`PER_REQUEST`] for each (a slower sender is dropped unanswered); only from a
+//! private address (refused `403` as it connects, nothing read: [`HookConfig::private`]);
+//! only with the box's own address and port as `Host` ([`crate::host_header`]); only a
 //! `POST` to an entry's marker path (`/tern/<box id>/radarr` or `/sonarr`) with that
 //! instance's Basic credentials, from the address its confirmed `Test` came from, with a
 //! body of at most [`MAX_BODY`]. Anything else is answered `400`, `401`, `404`, `411` or
@@ -71,7 +73,8 @@ pub(crate) struct HookConfig {
     pub(crate) state: PathBuf,
     /// The box's name, for the entry's.
     pub(crate) hostname: Arc<dyn Fn() -> String + Send + Sync>,
-    /// Whether an address may be the box's toward an instance (private ones on the box).
+    /// Whether an address may be the box's toward an instance, or a caller's (private ones
+    /// on the box).
     pub(crate) private: fn(IpAddr) -> bool,
     /// A call's time at most ([`PER_REQUEST`]).
     pub(crate) per_request: Duration,
@@ -323,10 +326,18 @@ impl Listener {
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
         let per_request = cfg.per_request;
+        let private = cfg.private;
         let thread = crate::threads::spawn("library-hook", move || {
             let mut refused = Refusals::default();
             while !st.load(Ordering::SeqCst) {
                 match listener.accept() {
+                    Ok((mut s, peer)) if !private(peer.ip().to_canonical()) => {
+                        // refused as it connects: nothing read
+                        let _ = s.set_nonblocking(false);
+                        let _ = s.set_write_timeout(Some(per_request));
+                        answer(&mut s, "403 Forbidden");
+                        refused.count(Served::Outside);
+                    }
                     Ok((s, peer)) => {
                         let why = serve(s, peer, &hooks, &arr, per_request);
                         refused.count(why);
@@ -373,6 +384,10 @@ pub(crate) enum Served {
     Malformed,
     /// Too slow, or gone.
     Dropped,
+    /// From outside the private ranges.
+    Outside,
+    /// Another host than the box's own address and port in `Host`.
+    OtherHost,
 }
 
 /// The refusals counted, said at most once a minute.
@@ -458,13 +473,24 @@ fn serve(
     let deadline = Instant::now() + per_request;
     let _ = s.set_nonblocking(false);
     let _ = s.set_write_timeout(Some(per_request));
-    let why = handle(&mut s, peer.ip().to_canonical(), hooks, arr, deadline);
+    let why = match s.local_addr() {
+        Ok(local) => handle(
+            &mut s,
+            peer.ip().to_canonical(),
+            local,
+            hooks,
+            arr,
+            deadline,
+        ),
+        Err(_) => Served::Dropped,
+    };
     match why {
         Served::Accepted => answer(&mut s, "200 OK"),
         Served::NotFound => answer(&mut s, "404 Not Found"),
         Served::Unauthorised | Served::WrongSender => answer(&mut s, "401 Unauthorized"),
         Served::TooLarge => answer(&mut s, "413 Content Too Large"),
-        Served::Malformed => answer(&mut s, "400 Bad Request"),
+        Served::Malformed | Served::OtherHost => answer(&mut s, "400 Bad Request"),
+        Served::Outside => answer(&mut s, "403 Forbidden"),
         Served::Dropped => {}
     }
     why
@@ -478,17 +504,21 @@ fn head_end(buf: &[u8]) -> Option<usize> {
 fn handle(
     s: &mut TcpStream,
     peer: IpAddr,
+    local: SocketAddr,
     hooks: &Hooks,
     arr: &ArrShared,
     deadline: Instant,
 ) -> Served {
     let mut buf = Vec::new();
-    match read_until(s, &mut buf, deadline, MAX_HEAD, |b| head_end(b).is_some()) {
+    // the head's own length limited (what came with it of the body doesn't count)
+    match read_until(s, &mut buf, deadline, MAX_HEAD + MAX_BODY, |b| {
+        head_end(b).is_some() || b.len() > MAX_HEAD
+    }) {
         Ok(()) => {}
         Err(Served::TooLarge) => return Served::Malformed,
         Err(e) => return e,
     }
-    let Some(end) = head_end(&buf) else {
+    let Some(end) = head_end(&buf).filter(|&end| end <= MAX_HEAD) else {
         return Served::Malformed;
     };
     let Ok(head) = std::str::from_utf8(&buf[..end]) else {
@@ -496,13 +526,16 @@ fn handle(
     };
     let mut lines = head.split("\r\n");
     let mut first = lines.next().unwrap_or_default().split(' ');
-    let (method, target) = (
+    let (method, target, version) = (
+        first.next().unwrap_or_default(),
         first.next().unwrap_or_default(),
         first.next().unwrap_or_default(),
     );
     let mut length = None;
     let mut auth = None;
     let mut chunked = false;
+    let mut host = None;
+    let mut hosts = 0;
     for line in lines {
         let Some((k, v)) = line.split_once(':') else {
             continue;
@@ -512,8 +545,15 @@ fn handle(
             "content-length" => length = Some(v.parse::<usize>().map_err(|_| ())),
             "authorization" => auth = Some(v.to_string()),
             "transfer-encoding" => chunked = true,
+            "host" => {
+                hosts += 1;
+                host = Some(v);
+            }
             _ => {}
         }
+    }
+    if hosts > 1 || !crate::host_header::host_ok(host, version == "HTTP/1.0", local) {
+        return Served::OtherHost;
     }
     // the path: a marker's, of an entry the box has or awaits
     let (service, secrets) = {
