@@ -216,3 +216,8 @@ its window is the shows' first air dates:
 - **How often** the timed scan runs: daily (proposed).
 - **TMDB and a key inside an image:** its terms don't say; only asking TMDB settles it.
   It doesn't matter while every image is the user's own.
+
+## Later
+
+- A film's versions (several files of one film) and its TMDB collection shown in its films'
+  place: [ADR-0018](0018-versions-and-collections.md).

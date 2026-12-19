@@ -88,7 +88,8 @@ No Kodi since 2026-12-12 ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)): Ter
 about imports and deletions ([ADR-0016](decisions/0016-radarr-and-sonarr-tell-tern.md)), and
 setup from a phone with a first-boot wizard and SSH's choice
 ([ADR-0017](decisions/0017-phone-setup-first-boot-and-ssh.md)), both built, not yet tried on
-the Pi. Tern's repository is MIT with eight
+the Pi; a film's versions and its collection in its films' place
+([ADR-0018](decisions/0018-versions-and-collections.md)), the core's part built. Tern's repository is MIT with eight
 files under the GPL version 2 ([README](../README.md#licence)). What has run on the Pi, what has not and what is
 next: [handoff.md](handoff.md); the history: [journal.md](journal.md) via [topics.md](topics.md).
 
