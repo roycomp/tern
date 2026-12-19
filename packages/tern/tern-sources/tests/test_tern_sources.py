@@ -174,17 +174,19 @@ for unit, before, timeout in (("tern-network-wait.service", True, 10), ("tern-sh
                  "ConditionPathExists=!/dev/.kernel_ipconfig",
                  "ConditionPathExists=!/storage/.config/tern-no-network-wait",
                  "Type=oneshot", "RemainAfterExit=yes",
-                 "ExecStart=-/usr/sbin/connmand-wait-online --timeout=%d" % timeout,
-                 "WantedBy=tern.target"):
+                 "ExecStart=-/usr/sbin/connmand-wait-online --timeout=%d" % timeout):
         check(line in wait, "%s: %s" % (unit, line))
+    # the 30 s wait has no [Install]: tern.target must not wait for it
+    check(("WantedBy=tern.target" in wait) == before, unit + ": WantedBy=tern.target only for the 10 s one")
     # the 10 s wait stays before network-online.target (Samba); the 30 s one holds up no one
     check(("Before=network-online.target" in wait) == before, unit + ": Before=network-online")
 warm_unit = text(os.path.join(units_dir, "tern-sources-warm.service")).split("\n")
 for line in ("Type=simple", "ExecStart=/usr/bin/tern-sources warm", "WantedBy=tern.target",
-             "After=tern-sources.service tern-share-wait.service"):
+             "After=tern-sources.service"):
     check(line in warm_unit, "warm unit: " + line)
-check(not any(l.startswith(("Before=", "Requires=", "RequiredBy=")) for l in warm_unit),
-      "warm unit: nothing waits for it, it requires nothing")
+check(not any(l.startswith(("Before=", "Requires=", "RequiredBy=", "Wants=")) or
+              ("share-wait" in l and not l.startswith("#")) for l in warm_unit),
+      "warm unit: nothing waits for it, it requires nothing, no order against the wait")
 for other in (os.path.join(units_dir, "tern-sources.service"),
               os.path.join(here, "..", "..", "tern-shell", "system.d", "tern-shell.service")):
     directives = [l for l in text(other).split("\n") if not l.startswith("#")]
@@ -520,6 +522,19 @@ check(os.path.islink(m.FOLDERROOT + "/link") and os.path.isfile(m.FOLDERROOT + "
       and created() == [], "link and file kept, record cleaned")
 os.unlink(m.FOLDERROOT + "/link")
 os.unlink(m.FOLDERROOT + "/file")
+
+# --- the record can't be written (full or read-only /storage): the units are still made
+real_created = m.CREATED
+write(root + "/notadir", "x", 0o644)
+m.CREATED = root + "/notadir/created"
+write(m.CONF, "[rec]\n" + good)
+mountinfo()
+check(apply() == 0 and "storage-network-rec.automount" in units(), "unwritable record: units made")
+check(any("can't record" in l for l in out_lines), "unwritable record: logged")
+check(calls and calls[0] == ["daemon-reload"], "unwritable record: the automounts are started")
+m.CREATED = real_created
+write(m.CONF, "")
+apply()
 
 # --- warm: mounts what isn't mounted, a few rounds, bounded
 write(m.CONF, "[a]\n" + good + "\n[b]\n" + good)

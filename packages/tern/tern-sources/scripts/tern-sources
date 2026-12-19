@@ -532,10 +532,14 @@ def read_created():
 
 
 def write_created(names):
+    """Best effort: a full or read-only /storage must not stop the units being written."""
     if names == read_created():
         return
-    os.makedirs(os.path.dirname(CREATED), mode=0o755, exist_ok=True)
-    write_atomic(CREATED, "".join(n + "\n" for n in names), 0o644)
+    try:
+        os.makedirs(os.path.dirname(CREATED), mode=0o755, exist_ok=True)
+        write_atomic(CREATED, "".join(n + "\n" for n in names), 0o644)
+    except OSError as e:
+        log("can't record the folders made (%s): %s" % (CREATED, e))
 
 
 def make_folders(names):

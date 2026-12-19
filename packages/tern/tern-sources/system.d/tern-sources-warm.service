@@ -1,12 +1,14 @@
 [Unit]
 Description=Mount the media shares once the network has an address
-# A share is mounted by the first access, which waits for tern-share-wait.service (30 s at
-# most). A network slower than that leaves the first access failing and the program trying the
-# share again only after a minute: this mounts it as soon as the address is there, a few
-# rounds (tern-sources warm: 90 s at most; a share that is down is only logged). Nothing is
-# ordered after it, it is no dependency of anything, and a failure is no failed boot.
-After=tern-sources.service tern-share-wait.service
-Wants=tern-share-wait.service
+# A share is mounted by the first access, and a mount waits for tern-share-wait.service (30 s
+# at most). A network slower than that leaves the first access failing, and the program tries
+# the share again only after a minute: this mounts it as soon as the address is there, a few
+# rounds (tern-sources warm: 90 s at most; a share that is down is only logged).
+# Nothing waits for this unit: it is a plain service that is started, not waited for, so
+# tern.target doesn't wait for it, and it has no order against tern-share-wait.service
+# either: it is the mount it starts that pulls that wait in (the wait is inside this
+# service's own process). It is no dependency of anything, and a failure is no failed boot.
+After=tern-sources.service
 
 [Service]
 Type=simple

@@ -33,7 +33,6 @@ post_install() {
   # the service runs once at boot, wanted by tern.target (which tern-shell installs, as
   # the automounts it replaces were); the path unit starts it again at each change
   enable_service tern-network-wait.service
-  enable_service tern-share-wait.service
   enable_service tern-sources.service
   enable_service tern-sources.path
   enable_service tern-sources-warm.service

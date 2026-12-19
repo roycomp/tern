@@ -1,11 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) Team LibreELEC (https://libreelec.tv)
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+# Adapted from LibreELEC's packages/network/connman/system.d/network-online.service.
+# That file has no licence header of its own; LibreELEC as a whole is under the GPL v2.
+
 [Unit]
 Description=Wait for an address before the media shares are mounted
 # What the share mounts come after (the generated storage-network-*.mount units want it).
 # Like tern-network-wait.service, but up to 30 s and ordered before nothing else: a wired
 # DHCP took 8 s here and a slow router takes more, and the first mount in a failed
 # attempt leaves the share offline for the program's minute; yet it must not hold up the
-# units after network-online.target (Samba), so it is a separate unit. Once it has ended
-# it stays active, so a box without a network waits once in a boot, not at every access.
+# units after network-online.target (Samba), so it is a separate unit. It has no [Install]:
+# the mounts want it, and tern-sources-warm.service starts the first of them, so it runs as soon as the first
+# mount is started, and tern.target does not wait for it. Once it has ended it stays
+# active, so a box without a network waits once in a boot, not at every access.
 DefaultDependencies=no
 After=connman.service
 Conflicts=shutdown.target
@@ -19,6 +27,3 @@ RemainAfterExit=yes
 # ends when connman has a connection with an address (state ready or online, no internet
 # check), or after 30 s: "-" so that giving up is no failed unit
 ExecStart=-/usr/sbin/connmand-wait-online --timeout=30
-
-[Install]
-WantedBy=tern.target

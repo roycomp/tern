@@ -472,11 +472,12 @@ With no settings screen yet, the image is for development:
   the time zone is UTC unless `/storage/.cache/timezone` says otherwise.
 - **Wait for the network at boot: on by default** (`tern-network-wait.service`, in
   `tern-sources`). It ends as soon as connman has a connection with an address (state
-  `ready` or `online`; no internet check), after 10 s at most, and only the media sources'
-  mounts come after it, never `tern-shell`. It is also `Before=network-online.target`, so
-  Samba's units and `ledfix`, which LibreELEC orders after that, wait too, and with them
-  `multi-user.target` (up to 10 s later on a box with no network). It waits once in a boot.
-  **Off:** create `/storage/.config/tern-no-network-wait` (read at the next boot).
+  `ready` or `online`; no internet check), after 10 s at most; nothing of Tern's waits for
+  it, never `tern-shell`. It is `Before=network-online.target`, so Samba's units and
+  `ledfix`, which LibreELEC orders after that, wait too, and with them `multi-user.target`
+  (up to 10 s later on a box with no network). It waits once in a boot. The media shares'
+  mounts have their own wait, below. **Off** (both): create `/storage/.config/tern-no-network-wait`
+  (read at the next boot).
 - **Shares after boot.** The shares' mounts come after `tern-share-wait.service` (the same wait,
   30 s at most, before nothing else, so Samba and `multi-user.target` don't wait for it). Then
   `tern-sources-warm.service` (`tern-sources warm`: 6 rounds, 5 s apart, 90 s in all, failures
@@ -614,8 +615,9 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   options: nothing of Tern's does.
 - **Mounted on first access**, not at boot: the boot and `tern-shell` never wait for the
   server, and every access while it isn't mounted tries again (no start limit). A mount
-  comes after the [network wait](#ssh-network-time), so an access in the first seconds of a
-  boot blocks until the box has an address, 10 s at most, instead of failing. While the
+  comes after `tern-share-wait.service` (the [wait above](#ssh-network-time), 30 s at most), so
+  an access in the first seconds of a boot blocks until the box has an address instead of
+  failing. While the
   server is down:
 
   | Case | What the program sees |
