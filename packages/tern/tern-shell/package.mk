@@ -74,6 +74,17 @@ make_target() {
   # the sysroot's libraries, whose .ARM.attributes gold wrote unparsable: harmless.
   export RUSTFLAGS="-C target-cpu=${TARGET_CPU}"
 
+  # No build machine's path in the binary (panic messages and debug info carry source paths):
+  # the home directory first, then the build tree and the toolchain's cargo home inside it,
+  # the more specific ones last (rustc uses the last mapping that matches). The Rust library
+  # LibreELEC built carries its paths in the build tree too, so the build directory is mapped
+  # as well. docs/workflows/build.md, "Paths in the binaries".
+  RUSTFLAGS+=" --remap-path-prefix=${HOME}=/home/build"
+  RUSTFLAGS+=" --remap-path-prefix=${BUILD}=/build"
+  RUSTFLAGS+=" --remap-path-prefix=${PKG_BUILD}=/build/tern-shell"
+  RUSTFLAGS+=" --remap-path-prefix=${CARGO_HOME}=/build/cargo_home"
+  export RUSTFLAGS
+
   # The hardware path (cfg(tern_hw)): the build scripts compile the C files in
   # core/tern-media/csrc and core/tern-display/csrc with CC and CFLAGS against the
   # sysroot's FFmpeg, libdrm and ALSA headers, and link those libraries.

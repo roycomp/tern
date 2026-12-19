@@ -251,10 +251,12 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
   succeeds and the binary is right. Gold for the Rust link (`-C link-arg=-fuse-ld=gold`)
   silences it but rustc then warns that gold is deprecated and has known bugs with Rust, and
   the binary gets the same unparsable section (`strip` then complains of it): not used.
-- The image's binary still holds 21 paths into the build machine's
-  `build/rust-<version>/library/` (panic locations in Rust's standard library, which
-  `rust:host` builds there); Tern's own crates appear as `core/<crate>/src/…` (the binary's
-  `tern-shell/src/main.rs` leaves none).
+- **Paths in the binaries:** `make_target` passes `--remap-path-prefix` for `$HOME`, the
+  build directory, the package's build directory and the cargo home, so no path of the build
+  machine is in the binary (`strings tern-shell | grep -c -E 'home/[a-z]+/|Developer'` is 0).
+  Source paths read `core/<crate>/src/...` for Tern's crates, `/build/build/rust-<version>/library/...`
+  for the Rust library (panic locations), and `ui/home/src/...` for the front end; the "/home/"
+  that `strings` still finds is that front end's name, not a home directory.
 - On the Pi: `journalctl -u tern-shell` (it logs `tern-shell <version> starting`),
   `systemctl status tern-shell`. Each line names the part that wrote it: `tern-shell:` the
   core's runtime (`tern-shell: screen:` its screen thread), the front end its own name
@@ -378,6 +380,14 @@ none of LibreELEC's scripts.
   card, the HDMI sound cards, the CEC adapters, the HEVC decoder module) and `sound.target`.
   It doesn't wait for the network, Samba, a media source or `graphical.target`. It logs
   to the journal and restarts on a failure after 2 s.
+  **Capabilities:** its bounding set is `CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH` and nothing
+  is ambient; it is root but not `CAP_SYS_ADMIN`, so it can't mount, load modules, or change
+  the system's administration. It needs neither for the display (the first opener of the DRM
+  card is its master; the kernel asks `CAP_SYS_ADMIN` only of `drmSetMaster` on an fd that
+  never was master), the DMA heaps, CEC, evdev or i2c (root owns the nodes); the two it
+  keeps let it read files of other owners on shares and in `/storage`, and root's shadow file
+  (mode 000) through `tern-ssh`. If the journal says `drmSetMaster failed` at start, another
+  program held the display: that is the one case that would want `CAP_SYS_ADMIN` back.
 - **Test settings on the box:** the program reads its settings (`TERN_*`, listed in
   [the architecture](../tern-shell/architecture.md#settings-for-the-pi-tests)) from the
   environment at start. The unit reads `/storage/.config/tern-shell.conf` if it is there
