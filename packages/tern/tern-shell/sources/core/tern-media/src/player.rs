@@ -147,6 +147,8 @@ struct Timeline {
 }
 
 struct Shared<P> {
+    /// Wakes the control thread when the session's outcome may have changed.
+    bell: Bell,
     stop: AtomicBool,
     generation: AtomicU64,
     tl: Mutex<Timeline>,
@@ -229,15 +231,31 @@ impl<P> Shared<P> {
     }
 
     fn update(&self, f: impl FnOnce(&mut Timeline)) {
-        f(&mut lock(&self.tl));
+        let ended = {
+            let mut t = lock(&self.tl);
+            let was = (t.video_ended, t.audio_ended);
+            f(&mut t);
+            (t.video_ended, t.audio_ended) != was
+        };
+        if ended {
+            self.bell.ring();
+        }
     }
 
     /// [`Shared::update`] by a thread working for `generation`: nothing if a seek has made
     /// another since (what the thread found is about the old position).
     fn update_for(&self, generation: u64, f: impl FnOnce(&mut Timeline)) {
-        let mut t = lock(&self.tl);
-        if t.generation == generation {
+        let ended = {
+            let mut t = lock(&self.tl);
+            if t.generation != generation {
+                return;
+            }
+            let was = (t.video_ended, t.audio_ended);
             f(&mut t);
+            (t.video_ended, t.audio_ended) != was
+        };
+        if ended {
+            self.bell.ring();
         }
     }
 
@@ -248,6 +266,7 @@ impl<P> Shared<P> {
     fn fail(&self, what: Failure) {
         log!("failed: {}", what.text);
         lock(&self.failure).get_or_insert(what);
+        self.bell.ring();
     }
 
     fn sleep(&self, d: Duration) {
@@ -274,6 +293,40 @@ enum Command {
     SetSubtitleMode(SubtitleMode),
     Stop,
     Quit,
+    /// A session's outcome may have changed ([`Bell`]): nothing to do but look.
+    Wake,
+}
+
+/// How a session's threads wake the control thread, which otherwise sleeps until a command
+/// comes: a [`Command::Wake`] on its channel when the outcome may have changed (a failure,
+/// the end of the video or the audio). At most one is on its way at a time: the control
+/// thread [`Bell::answer`]s just before it looks at the outcome, and a ring after that
+/// sends again. A ring that finds the channel full is not needed (the control thread has
+/// commands to take and looks after each); one that finds it closed has no one to wake.
+#[derive(Clone)]
+struct Bell {
+    tx: SyncSender<Command>,
+    rung: Arc<AtomicBool>,
+}
+
+impl Bell {
+    fn new(tx: SyncSender<Command>) -> Bell {
+        Bell {
+            tx,
+            rung: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn ring(&self) {
+        if !self.rung.swap(true, Ordering::AcqRel) {
+            let _ = self.tx.try_send(Command::Wake);
+        }
+    }
+
+    /// The control thread is about to look: the next ring sends.
+    fn answer(&self) {
+        self.rung.swap(false, Ordering::AcqRel);
+    }
 }
 
 /// The player for the program: commands go to its control thread and never block.
@@ -283,6 +336,9 @@ pub struct Player {
     control: Option<JoinHandle<()>>,
     /// The last command given wasn't taken, and why ([`PlayerControl::dropped`]).
     dropped: Option<Dropped>,
+    /// The control thread's turns of its loop, for the tests.
+    #[cfg(test)]
+    turns: Arc<AtomicU64>,
 }
 
 struct Ctx<B: Backend> {
@@ -291,6 +347,9 @@ struct Ctx<B: Backend> {
     settings: Arc<Settings>,
     status: Arc<Mutex<PlayerStatus>>,
     events: Sender<PlayerEvent>,
+    bell: Bell,
+    #[cfg(test)]
+    turns: Arc<AtomicU64>,
 }
 
 impl Player {
@@ -304,12 +363,17 @@ impl Player {
     ) -> std::io::Result<Player> {
         let (tx, rx) = mpsc::sync_channel(16);
         let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        #[cfg(test)]
+        let turns = Arc::new(AtomicU64::new(0));
         let ctx = Ctx {
             backend,
             display,
             settings: Arc::new(settings),
             status: status.clone(),
             events,
+            bell: Bell::new(tx.clone()),
+            #[cfg(test)]
+            turns: turns.clone(),
         };
         let control = thread::Builder::new()
             .name("player".into())
@@ -319,7 +383,15 @@ impl Player {
             status,
             control: Some(control),
             dropped: None,
+            #[cfg(test)]
+            turns,
         })
+    }
+
+    /// How many times the control thread has gone round its loop.
+    #[cfg(test)]
+    pub(crate) fn turns(&self) -> u64 {
+        self.turns.load(Ordering::Relaxed)
     }
 
     /// Puts a command on the queue, or records why it couldn't ([`PlayerControl::dropped`]:
@@ -390,7 +462,7 @@ impl PlayerControl for Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        // a blocking send: the control thread takes commands every step
+        // a blocking send: the control thread takes the commands before it as they come
         let _ = self.tx.send(Command::Quit);
         if let Some(t) = self.control.take()
             && t.join().is_err()
@@ -417,6 +489,8 @@ fn take_waiting(rx: &Receiver<Command>, pending: &mut VecDeque<Command>) {
     let is_move = |c: &Command| matches!(c, Command::Seek(..) | Command::Chapter(_));
     while pending.iter().filter(|c| !is_move(c)).count() < QUEUE {
         match rx.try_recv() {
+            // the caller looks at the outcome when it's done
+            Ok(Command::Wake) => {}
             Ok(c) => pending.push_back(c),
             Err(mpsc::TryRecvError::Empty) => break,
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -434,53 +508,52 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
     // commands taken off the channel early, in order: they go first
     let mut pending: VecDeque<Command> = VecDeque::new();
     loop {
+        #[cfg(test)]
+        ctx.turns.fetch_add(1, Ordering::Relaxed);
+        // nothing comes by itself: a command, or a session's thread ringing ([`Bell`])
         let cmd = match pending.pop_front() {
-            Some(c) => Some(c),
-            None => match rx.recv_timeout(STEP) {
-                Ok(c) => Some(c),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => Some(Command::Quit),
-            },
+            Some(c) => c,
+            None => rx.recv().unwrap_or(Command::Quit),
         };
         match cmd {
-            Some(Command::Configure(settings)) => {
+            Command::Configure(settings) => {
                 // a session holds its own copy: only the next open sees these
                 if *ctx.settings != *settings {
                     log!("settings for the next file: {}", settings.describe());
                     ctx.settings = Arc::new(*settings);
                 }
             }
-            Some(Command::Open(path)) => {
+            Command::Open(path) => {
                 if let Some(s) = session.take() {
                     s.finish(&ctx);
                 }
                 session = Session::open(&ctx, &path);
             }
-            Some(Command::Play) => {
+            Command::Play => {
                 if let Some(s) = &mut session {
                     s.sh.audio_release.store(false, Ordering::Release);
                     s.pause(&ctx, false);
                     let _ = ctx.events.send(PlayerEvent::Resumed);
                 }
             }
-            Some(Command::Pause) => {
+            Command::Pause => {
                 if let Some(s) = &mut session {
                     s.pause(&ctx, true);
                     let _ = ctx.events.send(PlayerEvent::Paused);
                 }
             }
-            Some(Command::ReleaseAudio) => {
+            Command::ReleaseAudio => {
                 if let Some(s) = &session {
                     s.sh.audio_release.store(true, Ordering::Release);
                 }
             }
-            Some(c @ (Command::Seek(..) | Command::Chapter(_))) => {
+            c @ (Command::Seek(..) | Command::Chapter(_)) => {
                 if let Some(s) = &mut session {
                     s.moves(&ctx, c, &rx, &mut pending);
                 }
             }
             // each track command is answered, in order (no file: no tracks)
-            Some(Command::CycleSubtitles) => {
+            Command::CycleSubtitles => {
                 let done = match &mut session {
                     Some(s) => {
                         s.cycle_subtitles(&ctx);
@@ -490,7 +563,7 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                 };
                 let _ = ctx.events.send(PlayerEvent::TrackDone(done));
             }
-            Some(Command::CycleAudio) => {
+            Command::CycleAudio => {
                 let done = match &mut session {
                     Some(s) => {
                         s.cycle_audio(&ctx);
@@ -500,21 +573,21 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                 };
                 let _ = ctx.events.send(PlayerEvent::TrackDone(done));
             }
-            Some(Command::SelectAudio(index)) => {
+            Command::SelectAudio(index) => {
                 let done = match &mut session {
                     Some(s) => s.select_audio(&ctx, index),
                     None => Err(TrackRefusal::NoSuchTrack),
                 };
                 let _ = ctx.events.send(PlayerEvent::TrackDone(done));
             }
-            Some(Command::SelectSubtitles(index)) => {
+            Command::SelectSubtitles(index) => {
                 let done = match &mut session {
                     Some(s) => s.select_subtitles(&ctx, index),
                     None => Err(TrackRefusal::NoSuchTrack),
                 };
                 let _ = ctx.events.send(PlayerEvent::TrackDone(done));
             }
-            Some(Command::SetSubtitleMode(mode)) => {
+            Command::SetSubtitleMode(mode) => {
                 let done = match &mut session {
                     Some(s) => {
                         s.set_subtitle_mode(&ctx, mode);
@@ -524,22 +597,23 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                 };
                 let _ = ctx.events.send(PlayerEvent::TrackDone(done));
             }
-            Some(Command::Stop) => {
+            Command::Stop => {
                 if let Some(s) = session.take() {
                     s.finish(&ctx);
                     set_state(&ctx, PlayerState::Idle);
                     let _ = ctx.events.send(PlayerEvent::Stopped);
                 }
             }
-            Some(Command::Quit) => {
+            Command::Quit => {
                 if let Some(s) = session.take() {
                     s.finish(&ctx);
                     set_state(&ctx, PlayerState::Idle);
                 }
                 return;
             }
-            None => {}
+            Command::Wake => {}
         }
+        ctx.bell.answer();
         let outcome = session.as_ref().and_then(|s| s.outcome());
         if let Some(mut outcome) = outcome {
             let left = session.take().map(|s| s.finish(&ctx)).unwrap_or_default();
@@ -634,6 +708,7 @@ impl<B: Backend> Session<B> {
         info.chapters = chapters::normalise(info.chapters.to_vec()).into();
         let externals = external_subtitles(path, &mut info);
         let sh = Arc::new(Shared {
+            bell: ctx.bell.clone(),
             stop: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             tl: Mutex::new(Timeline {
@@ -1615,6 +1690,7 @@ impl<B: Backend> Session<B> {
             let wait = ready.and_then(|r| r.checked_duration_since(Instant::now()));
             match wait {
                 Some(w) if moved => match rx.recv_timeout(w) {
+                    Ok(Command::Wake) => {}
                     Ok(c) => pending.push_back(c),
                     Err(RecvTimeoutError::Timeout) => break,
                     Err(RecvTimeoutError::Disconnected) => pending.push_back(Command::Quit),
@@ -3793,6 +3869,8 @@ impl<S: AudioSink> Audio<'_, S> {
         self.a.state = AudioState::Dead;
         // from now on the session runs as if the file had no audio (later seeks too)
         self.sh.has_audio.store(false, Ordering::Release);
+        // the file may be over now, if its video is
+        self.sh.bell.ring();
         self.sh.audio_drop.store(true, Ordering::Release);
         self.sh.audio_q.clear();
         {
@@ -5145,6 +5223,7 @@ mod tests {
     #[test]
     fn a_stale_step_leaves_the_new_timeline_alone() {
         let sh: Shared<i64> = Shared {
+            bell: Bell::new(mpsc::sync_channel(1).0),
             stop: AtomicBool::new(false),
             generation: AtomicU64::new(2),
             tl: Mutex::new(Timeline {

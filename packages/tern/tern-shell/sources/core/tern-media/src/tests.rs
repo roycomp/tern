@@ -4401,3 +4401,55 @@ fn noise_never_reaches_an_iec_61937_wire() {
     assert!(pieces.iter().any(|x| matches!(x, Piece::Pause { .. })));
     assert!(p.idle_written > 0);
 }
+
+/// How long the wake-up tests watch the control thread do nothing (it went round its loop
+/// every 50 ms before it slept: 200 times in 10 s, idle or paused; now none).
+const IDLE_WATCH: Duration = Duration::from_secs(2);
+
+/// Idle, with no file, the control thread waits for a command: it doesn't go round its loop
+/// by itself, and a command is still taken at once.
+#[test]
+fn the_control_thread_sleeps_without_a_file() {
+    let (mut p, _display, _backend, rx) = setup(24);
+    std::thread::sleep(Duration::from_millis(100));
+    let before = p.turns();
+    std::thread::sleep(IDLE_WATCH);
+    let idle = p.turns() - before;
+    eprintln!("control thread: {idle} turns in {IDLE_WATCH:?} with no file");
+    let t0 = Instant::now();
+    p.cycle_audio();
+    let ev = events_until(
+        &rx,
+        &PlayerEvent::TrackDone(Err(TrackRefusal::NoSuchTrack)),
+        Duration::from_secs(2),
+    );
+    assert_eq!(
+        ev.last(),
+        Some(&PlayerEvent::TrackDone(Err(TrackRefusal::NoSuchTrack)))
+    );
+    eprintln!("answered in {:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_millis(500));
+    assert!(idle <= 1, "{idle} turns while idle");
+}
+
+/// Paused, the control thread waits too; the file's end, when it comes, still wakes it.
+#[test]
+fn the_control_thread_sleeps_while_paused_and_wakes_for_the_end() {
+    let (mut p, display, _backend, rx) = setup(24 * 3);
+    p.open(Path::new("short.mkv"));
+    let ev = events_until(&rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(ev.contains(&PlayerEvent::Started), "{ev:?}");
+    p.pause();
+    assert!(wait_for(&p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(100));
+    let before = p.turns();
+    std::thread::sleep(IDLE_WATCH);
+    let paused = p.turns() - before;
+    eprintln!("control thread: {paused} turns in {IDLE_WATCH:?} paused");
+    p.play();
+    let ev = events_until(&rx, &PlayerEvent::Ended, Duration::from_secs(10));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Ended), "{ev:?}");
+    assert_eq!(p.status().state, PlayerState::Ended);
+    back_in_the_ui_mode(&display);
+    assert!(paused <= 1, "{paused} turns while paused");
+}

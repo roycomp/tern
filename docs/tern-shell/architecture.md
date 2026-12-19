@@ -1107,7 +1107,7 @@ takes over in SDR.
 
 | Thread | Does | Waits on |
 |---|---|---|
-| `player` | commands, open (first frame, modeset, settle), seek (seeks queued behind one fold into it; at most one every 500 ms), pause, end | commands (50 ms steps); a seek's first frame (10 s), watching for a stop or an open meanwhile |
+| `player` | commands, open (first frame, modeset, settle), seek (seeks queued behind one fold into it; at most one every 500 ms), pause, end | commands, and nothing else at idle: a session's threads wake it only when its outcome may change (a failure, the video's or the audio's end: a `Wake` on the command channel, at most one on its way); a seek's first frame (10 s), watching for a stop or an open meanwhile |
 | `demux` | `av_read_frame`, routes packets (drops the audio's when no sink reads them), seeks; decodes the subtitle stream's packets and makes their buffers | room in the packet queues (96 video, 4096 audio; 512 in tests) |
 | `decode` | HEVC to DRM PRIME frames, or software decoding into scanout buffers (with bwdif, and dropping late frames); reopens the HEVC decoder (or flushes) on a seek, flushes a software one | packets; room in the frame queue (`TERN_FRAME_QUEUE`); a free scanout buffer (2 s) |
 | `audio` | `spdif` muxer (or the decoder and libswresample) to ALSA, the clock from `snd_pcm_status` | the PCM (`snd_pcm_wait`, at most a period) |
