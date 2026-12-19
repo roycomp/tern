@@ -26,6 +26,8 @@ use crate::scene::{Kind, Layer, Shape};
 use crate::seasons::SeasonPicker;
 use crate::text::{Face, Fonts};
 
+use crate::versions::PickerAt;
+use crate::versions::VersionPicker;
 use crate::view::View;
 
 use super::{
@@ -66,7 +68,18 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
         return chooser(fonts, &v.item, choose, art, a);
     }
     let drop = slide_drop(view.slid());
-    screen(fonts, home, art, v, view.openness(v.open), a, true, drop)
+    let picker = super::picker_on(view, PickerAt::Detail);
+    screen(
+        fonts,
+        home,
+        art,
+        v,
+        view.openness(v.open),
+        a,
+        true,
+        drop,
+        picker,
+    )
 }
 
 /// How far below the frame a film's hero that slides (opened from Movies' Recently added,
@@ -85,7 +98,8 @@ pub(super) fn slide_drop(s: f32) -> f32 {
 /// on the hero's spring (`crate::view::View::openness`). Opened by a hero's Details the
 /// cluster is the hero's, held; going back into it (`crate::view::View::closing`) the
 /// hero draws it, so only the pane is drawn here (without its `cluster`). The cluster sits
-/// `drop` below its place (a hero sliding in or out, [`slide_drop`]).
+/// `drop` below its place (a hero sliding in or out, [`slide_drop`]). `picker`: the film's
+/// versions unfolding from its Play, and how far (they draw the capsule).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn screen(
     fonts: &Fonts,
@@ -96,6 +110,7 @@ pub(super) fn screen(
     a: f32,
     cluster: bool,
     drop: f32,
+    picker: Option<(&VersionPicker, f32)>,
 ) -> Vec<Layer> {
     let mut l = Layer {
         alpha: a,
@@ -107,10 +122,22 @@ pub(super) fn screen(
     let words = Words::of(&v.item);
     let lower = grown_text(&mut l, fonts, art, &words, 1.0, dy, home.ratings_mono, 2, p);
     let by = HERO_BUTTONS + dy + lower;
-    let ox = buttons(&mut l, fonts, v, by, p);
+    let picker = picker.filter(|_| cluster);
+    let ox = buttons(&mut l, fonts, v, by, p, picker.is_some());
     let mut out = Vec::new();
     if cluster {
         out.push(l);
+    }
+    if let Some((pk, t)) = picker {
+        let focus = if v.button == Button::Play && v.menu.is_none() {
+            1.0
+        } else {
+            0.0
+        };
+        let word = play_word(Some(&v.item));
+        out.extend(super::versions::picker(
+            fonts, pk, word, MARGIN, by, focus, t, a,
+        ));
     }
     // the pane only once something of it is in the frame
     if p > 0.0 {
@@ -133,8 +160,9 @@ pub(super) fn panel_top(p: f32) -> f32 {
 const SHADOW_ROOM: f32 = 60.0;
 
 /// The screen's buttons, Play and Options, their top at `by`, in `l` (Options the hero's
-/// Details `p` of the way through its morph); Options' left edge.
-fn buttons(l: &mut Layer, fonts: &Fonts, v: &DetailView, by: f32, p: f32) -> f32 {
+/// Details `p` of the way through its morph; Play left out while the film's versions
+/// unfold from it, `unfolded`); Options' left edge.
+fn buttons(l: &mut Layer, fonts: &Fonts, v: &DetailView, by: f32, p: f32, unfolded: bool) -> f32 {
     let on = |b: Button| {
         if v.button == b && v.menu.is_none() {
             1.0
@@ -143,15 +171,19 @@ fn buttons(l: &mut Layer, fonts: &Fonts, v: &DetailView, by: f32, p: f32) -> f32
         }
     };
     let play = play_word(Some(&v.item));
-    let w = button(
-        l,
-        fonts,
-        Some(Icon::Play),
-        play,
-        MARGIN,
-        by,
-        on(Button::Play),
-    );
+    let w = if unfolded {
+        super::versions::play_width(fonts, play)
+    } else {
+        button(
+            l,
+            fonts,
+            Some(Icon::Play),
+            play,
+            MARGIN,
+            by,
+            on(Button::Play),
+        )
+    };
     let ox = MARGIN + w + 22.0;
     morph_button(l, fonts, DETAILS, OPTIONS, ox, by, on(Button::Options), p);
     ox
@@ -233,11 +265,11 @@ pub(super) fn facts(
     n
 }
 
-/// The file's facts as its column shows them, values `room` wide: its name whole, so a
-/// name over three or four lines takes its room from the audio tracks (one and a count
-/// rather than two and a count) and then from the subtitles (one line rather than two),
-/// the column never past [`FACT_LINES`].
-pub(super) fn file_rows(fonts: &Fonts, f: &FileInfo, room: f32) -> Vec<Fact> {
+/// The file's facts as its column shows them, values `room` wide, in `max` lines: its name
+/// whole, so a name over three or four lines takes its room from the audio tracks (one and
+/// a count rather than two and a count) and then from the subtitles (one line rather than
+/// two), the column never past `max` ([`FACT_LINES`], less a film's versions' line).
+pub(super) fn file_rows(fonts: &Fonts, f: &FileInfo, room: f32, max: usize) -> Vec<Fact> {
     let mut rows = info_words::file_facts(f);
     let name = fonts.wrap_name(Face::Body, &f.name, room, FILE_LINES).len();
     let subtitles = rows
@@ -251,7 +283,7 @@ pub(super) fn file_rows(fonts: &Fonts, f: &FileInfo, room: f32) -> Vec<Fact> {
         .iter()
         .filter(|(l, _)| !matches!(*l, "File" | "Audio" | "" | "Subtitles"))
         .count();
-    let left = FACT_LINES.saturating_sub(name + others);
+    let left = max.saturating_sub(name + others);
     let mut audio = tracks.clamp(1, AUDIO_LINES);
     if audio + subtitles > left {
         audio = left.saturating_sub(subtitles).max(2.min(tracks));
@@ -323,12 +355,16 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
         Some(FileState::Ready(f)) => Some(f.as_ref()),
         Some(FileState::Reading | FileState::Failed(_)) | None => None,
     };
-    let film = v
+    let mut film = v
         .item
         .details
         .as_deref()
         .map(|d| info_words::film_facts(d, file))
         .unwrap_or_default();
+    // the collection it is of, once the core named it
+    if let Some(name) = &v.collection {
+        film.push(("Collection", name.clone()));
+    }
     let used = facts(&mut l, fonts, &film, x0, first, col_w, FACT_LINES - 1);
     let rated = v.item.ratings().filter(|r| !r.is_empty());
     if let Some(r) = rated {
@@ -357,10 +393,18 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
         let none = "TMDB hasn't told Tern about this film yet.";
         text(&mut l, fonts, Face::Body, none, x0, first, grey(1.0, 0.7));
     }
+    // a film of several versions: they are named first, the one whose file this is
+    // brighter than the rest
+    let (first, room) = if v.item.versions().len() >= 2 {
+        versions_line(&mut l, fonts, &v.item, x1, first, col_w);
+        (first + FACT_PITCH, FACT_LINES - 1)
+    } else {
+        (first, FACT_LINES)
+    };
     match &v.file {
         Some(FileState::Ready(f)) => {
-            let rows = file_rows(fonts, f, col_w - LABEL_W);
-            facts(&mut l, fonts, &rows, x1, first, col_w, FACT_LINES);
+            let rows = file_rows(fonts, f, col_w - LABEL_W, room);
+            facts(&mut l, fonts, &rows, x1, first, col_w, room);
         }
         Some(FileState::Failed(e)) => {
             let why = info_words::file_failed(*e);
@@ -390,6 +434,33 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
         }
     }
     l
+}
+
+/// The "Versions" line of a film of several versions, from `x`, its baseline at `y`, its
+/// value `w` wide at most past its label: the versions' labels in their order, the one
+/// whose file the column shows (the film's item: its version played last) at full ink, the
+/// others dimmer; what doesn't fit cut with an ellipsis.
+pub(super) fn versions_line(l: &mut Layer, fonts: &Fonts, film: &Item, x: f32, y: f32, w: f32) {
+    text(l, fonts, Face::Small, "Versions", x, y, grey(1.0, 0.6));
+    let room = w - LABEL_W;
+    let sep = "  \u{b7}  ";
+    let sep_w = fonts.measure(Face::Body, sep);
+    let mut pen = x + LABEL_W;
+    let end = x + w;
+    for (n, v) in film.versions().iter().enumerate() {
+        if n > 0 {
+            if pen + sep_w >= end {
+                break;
+            }
+            pen += text(l, fonts, Face::Body, sep, pen, y, grey(1.0, 0.5));
+        }
+        let ink = if v.item == film.id { 0.94 } else { 0.55 };
+        let label = fonts.fit(Face::Body, &v.label, (end - pen).max(0.0).min(room));
+        if label.is_empty() {
+            break;
+        }
+        pen += text(l, fonts, Face::Body, &label, pen, y, grey(1.0, ink));
+    }
 }
 
 /// An Options menu's width and height: [`MENU_W`] at least, wider for longer words.

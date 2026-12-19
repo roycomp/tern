@@ -6,7 +6,11 @@
 use std::time::Duration;
 
 use tern_api::fake::FakeCore;
-use tern_api::library::{Item, ItemId, Kind, LibraryError, NotYet, Row, Title, UserState};
+use tern_api::library::{
+    Details, Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, NotYet, QueryId, Row,
+    Title, UserState, Version,
+};
+use tern_api::{CoreEvent, Request};
 
 use crate::home::Home;
 
@@ -72,5 +76,80 @@ pub fn home_with(movies: usize, tv: usize) -> Home {
     let mut h = Home::with_settings(FakeCore::new().settings());
     stock(&mut h, Kind::Films, Vec::new(), films(1, movies), None);
     stock(&mut h, Kind::Shows, Vec::new(), films(1000, tv), None);
+    h
+}
+
+/// A film of two versions: the plain one, and an Extended one in progress standing for
+/// it (as the fake core's "Lantern Bay").
+pub fn two_versions() -> Item {
+    let mut film = films(40, 1).remove(0);
+    film.id = ItemId(41);
+    let plain = Version {
+        item: ItemId(40),
+        label: "Film 000 (1990)".into(),
+        edition: None,
+        tags: Vec::new(),
+        runtime: None,
+        state: UserState::default(),
+    };
+    let extended = Version {
+        item: ItemId(41),
+        label: "Extended".into(),
+        edition: Some("Extended".into()),
+        tags: Vec::new(),
+        runtime: Some(Duration::from_secs(131 * 60)),
+        state: UserState {
+            resume: Some(Duration::from_secs(30 * 60)),
+            duration: Some(Duration::from_secs(131 * 60)),
+            watched: false,
+        },
+    };
+    film.state = extended.state;
+    film.details = Some(Box::new(Details {
+        versions: vec![plain, extended],
+        ..Details::default()
+    }));
+    film
+}
+
+/// The fake core with its films of several versions and its collections added
+/// (`FakeLibrary::add_versions_and_collections`).
+pub fn fake_core() -> FakeCore {
+    let mut core = FakeCore::new();
+    core.library_mut().add_versions_and_collections();
+    core
+}
+
+/// The fake core's answer to a row of films.
+pub fn fake_row(core: &mut FakeCore, row: Row) -> Result<Vec<Item>, LibraryError> {
+    core.send(Request::Library(LibraryRequest::Row {
+        id: QueryId(9_000),
+        row,
+        kind: Kind::Films,
+        limit: crate::library::ROW_LIMIT,
+    }));
+    core.take_ready()
+        .into_iter()
+        .find_map(|e| {
+            if let CoreEvent::Library(LibraryEvent::Row { items, .. }) = e {
+                Some(items)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(Err(LibraryError::Unreachable))
+}
+
+/// Home with the fake core's films in Movies' rows, as the core answers them (a film's
+/// versions as one, a collection in its films' place), the focus on the hero.
+pub fn fake_home(core: &mut FakeCore) -> Home {
+    let mut h = Home::with_settings(core.settings());
+    for row in crate::library::row_order(Kind::Films, crate::library::DEFAULT_TOP) {
+        let items = fake_row(core, row);
+        h.rows_answered(Kind::Films, row, items);
+    }
+    if h.hero().is_some() {
+        h.focus = crate::home::Focus::Hero(crate::home::HeroButton::Play);
+    }
     h
 }

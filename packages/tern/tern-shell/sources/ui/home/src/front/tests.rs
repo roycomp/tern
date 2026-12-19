@@ -2024,4 +2024,70 @@ fn terns_entry_is_added_and_removed_only_at_the_users_word() {
     assert!(r.front.home.settings.hook.is_none());
 }
 
+#[test]
+fn a_collection_and_a_film_s_versions_through_the_core() {
+    use crate::home::{Focus, HeroButton};
+    use tern_api::library::fake::loft_item;
+    let mut r = Rig::new();
+    r.core.library_mut().add_versions_and_collections();
+    r.stock();
+    r.rest();
+    // the collection's card: its view, its films asked and answered by the core
+    let (row, col) = r.front.home.content[0]
+        .rows
+        .iter()
+        .enumerate()
+        .find_map(|(n, row)| {
+            row.items
+                .iter()
+                .position(|i| i.id == loft_item())
+                .map(|c| (n, c))
+        })
+        .expect("the collection's card");
+    r.front.home.focus = Focus::Row { row, col };
+    r.key(Key::Select);
+    r.turn();
+    r.turn();
+    let films = r.front.home.collection.as_ref().map(|v| v.films().len());
+    assert_eq!(films, Some(2));
+    r.rest();
+    // its second film's hero, then back to the view, then to Movies
+    for k in [Key::Down, Key::Right, Key::Select] {
+        r.key(k);
+    }
+    r.turn();
+    assert!(r.front.home.detail.is_some());
+    r.rest();
+    r.key(Key::Back);
+    r.rest();
+    assert!(r.front.home.detail.is_none() && r.front.home.collection.is_some());
+    r.key(Key::Back);
+    r.rest();
+    assert!(r.front.home.collection.is_none());
+    // a film of two versions from the hero's Details: its Play unfolds them; the first
+    // chosen is the one the core plays
+    let bay = r.front.home.content[0]
+        .rows
+        .iter()
+        .flat_map(|row| &row.items)
+        .find(|i| i.versions().len() == 2)
+        .cloned()
+        .expect("the film of two versions");
+    let plain = bay.versions()[0].item;
+    assert_ne!(plain, bay.id, "the Extended, in progress, stands for it");
+    r.front.home.content[0].hero = Some(bay.id);
+    r.front.home.focus = Focus::Hero(HeroButton::Details);
+    r.key(Key::Select);
+    r.rest();
+    r.key(Key::Left);
+    r.key(Key::Select);
+    assert!(r.front.home.versions.is_some());
+    r.rest();
+    r.key(Key::Up);
+    r.key(Key::Select);
+    r.turn();
+    assert!(r.asked_to_play(plain));
+    assert!(!r.asked_to_play(bay.id));
+}
+
 mod wizard;

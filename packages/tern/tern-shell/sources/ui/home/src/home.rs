@@ -76,6 +76,7 @@ use tern_api::settings::{Detection, Refusal, Snapshot};
 
 use crate::all::AllView;
 use crate::browser::{Browser, Step};
+use crate::collection::CollectionView;
 use crate::explore::{self, ExploreDetail, ExploreView, Open, Pending};
 use crate::keyboard::Press;
 use crate::library::{ROW_ORDER, row_order, shelf_of, words};
@@ -84,6 +85,7 @@ use crate::rotation::{Rotation, mix};
 use crate::search::SearchView;
 use crate::settings::{Ask, Nav, SettingsView};
 use crate::show::ShowView;
+use crate::versions::{PickerAt, VersionPicker};
 
 /// The items of the top bar, left to right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,6 +203,11 @@ pub fn is_top(row: lib::Row) -> bool {
 }
 
 /// Whether two rows are the same row of a shelf ("Top rated" in any window is one row).
+/// Whether `item` is the item `id`, or the same film by another of its versions.
+fn is_film(item: &lib::Item, id: ItemId) -> bool {
+    item.id == id || crate::versions::has_version(item, id)
+}
+
 fn same_row(a: lib::Row, b: lib::Row) -> bool {
     a == b || (is_top(a) && is_top(b))
 }
@@ -555,6 +562,12 @@ pub struct Home {
     pub show: Option<ShowView>,
     /// A film's own screen, over whatever it was opened from.
     pub detail: Option<crate::detail::DetailView>,
+    /// A collection's view (`crate::collection`), over whatever it was opened from (a film
+    /// of it opens over it).
+    pub collection: Option<CollectionView>,
+    /// A film's versions to choose from, unfolded from the Play capsule it was played by
+    /// (`crate::versions`): it takes the keys while it shows.
+    pub versions: Option<VersionPicker>,
     /// The Explore tab's halves and titles (`crate::explore`).
     pub explore: ExploreView,
     /// An Explore title not in the library, on its own screen (a TMDB search result's too).
@@ -743,6 +756,8 @@ impl Home {
             all: None,
             show: None,
             detail: None,
+            collection: None,
+            versions: None,
             explore: ExploreView::new(crate::ratings::top_rated_by(&settings)),
             explore_detail: None,
             search: SearchView::new(),
@@ -802,6 +817,16 @@ impl Home {
         }
         c.answers[at] = answer;
         self.make_rows(k);
+        // a film's versions offered from a hero that shows another title now: folded
+        if let Some(p) = &self.versions
+            && p.at == PickerAt::Hero
+            && self.tab.shelf() == Some(k)
+            && !self
+                .hero()
+                .is_some_and(|h| crate::versions::same_film(h, &p.film))
+        {
+            self.versions = None;
+        }
         true
     }
 
@@ -856,7 +881,7 @@ impl Home {
             return Focus::Window;
         }
         let c = item
-            .and_then(|id| to.items.iter().position(|i| i.id == id))
+            .and_then(|id| to.items.iter().position(|i| is_film(i, id)))
             .unwrap_or(col)
             .min(to.items.len().saturating_sub(1));
         Focus::Row { row: r, col: c }
@@ -919,7 +944,7 @@ impl Home {
                         id.and_then(|id| {
                             items[from..to]
                                 .iter()
-                                .position(|i| i.id == id)
+                                .position(|i| is_film(i, id))
                                 .map(|p| p + from)
                         })
                     };
@@ -949,8 +974,16 @@ impl Home {
             .map(|r| r.items.iter().skip(r.lead).map(|i| i.id).collect())
             .unwrap_or_default();
         let shown = |h: ItemId| rows.iter().any(|r| r.items.iter().any(|i| i.id == h));
+        // a film shown by another of its versions now (one played since): the same film
+        let moved = c.hero.and_then(|h| {
+            rows.iter()
+                .flat_map(|r| &r.items)
+                .find(|i| crate::versions::has_version(i, h))
+                .map(|i| i.id)
+        });
         let hero = match c.hero {
             Some(h) if shown(h) => Some(h),
+            Some(_) if moved.is_some() => moved,
             Some(_) | None if recent.is_empty() => None,
             Some(_) | None => {
                 let pick = mix(self.seed ^ (k as u64 + 1)) % recent.len() as u64;
@@ -1002,6 +1035,12 @@ impl Home {
         }
         if let Some(v) = self.detail.as_mut() {
             changed |= v.item_changed(item);
+        }
+        if let Some(v) = self.collection.as_mut() {
+            changed |= v.item_changed(item);
+        }
+        if let Some(p) = self.versions.as_mut() {
+            changed |= p.item_changed(item);
         }
         if let Some(p) = self.playing.as_mut() {
             changed |= p.item_changed(item);
@@ -1491,6 +1530,7 @@ impl Home {
             || self.all.is_some()
             || self.show.is_some()
             || self.detail.is_some()
+            || self.collection.is_some()
             || self.explore_detail.is_some()
             || self.browser.is_some()
     }
@@ -1625,6 +1665,13 @@ impl Home {
             changed |= moved;
             out.extend(asks.into_iter().map(Action::Playback));
         }
+        // a collection's hero follows the film the focus rests on, with nothing over it
+        if self.detail.is_none()
+            && self.playing.is_none()
+            && let Some(v) = self.collection.as_mut()
+        {
+            changed |= v.follow(now);
+        }
         // the hero follows the tile the focus rests on
         match (self.focused_tile(), self.explore_focused()) {
             (Some((k, id)), _) => {
@@ -1695,7 +1742,13 @@ impl Home {
             .filter(|_| self.overlay == Some(Overlay::Settings));
         let title = self.requests.deadline().filter(|_| self.request_showing());
         let wizard = self.wizard.as_ref().and_then(|w| w.deadline(now));
+        let collection = self
+            .collection
+            .as_ref()
+            .filter(|_| self.detail.is_none() && self.playing.is_none())
+            .and_then(|v| v.deadline());
         [
+            collection,
             toast,
             notice,
             player,
@@ -1844,6 +1897,20 @@ impl Home {
             let out = p.key(key, repeat, now);
             return self.player_out(out, now);
         }
+        // a film's versions, unfolded from its Play: only they take the keys
+        if let Some(p) = self.versions.as_mut() {
+            return match p.key(key, repeat) {
+                crate::versions::Picked::Stay => Vec::new(),
+                crate::versions::Picked::Close => {
+                    self.versions = None;
+                    Vec::new()
+                }
+                crate::versions::Picked::Play(item) => {
+                    self.versions = None;
+                    self.play_item(&item, now)
+                }
+            };
+        }
         if let Some(b) = self.browser.as_mut() {
             let step = b.key(key, repeat);
             return self.browser_step(step, now);
@@ -1927,6 +1994,10 @@ impl Home {
             v.more_offered = offered;
             let step = v.key(key, repeat);
             return self.show_step(step, now);
+        }
+        if let Some(v) = self.collection.as_mut() {
+            let step = v.key(key, repeat, now);
+            return self.collection_step(step, now);
         }
         if let Some(a) = self.all.as_mut() {
             let step = a.key(key, repeat);
@@ -2514,7 +2585,7 @@ impl Home {
                     }
                 } else if let Some((_, i)) = self.hero_play() {
                     let i = i.clone();
-                    return self.play_item(&i, now);
+                    return self.play_film(&i, PickerAt::Hero, now);
                 }
             }
             Cmd::Pause | Cmd::Stop | Cmd::Forward | Cmd::Rewind | Cmd::Other => {}
@@ -2598,6 +2669,10 @@ impl Home {
                     // a film's hero from Recently added slides in (the user, 2026-12-19)
                     if recent && let Some(d) = self.detail.as_mut() {
                         d.slides = true;
+                    }
+                    // and a collection's view
+                    if recent && let Some(c) = self.collection.as_mut() {
+                        c.slides = true;
                     }
                     return out;
                 }
@@ -2854,7 +2929,7 @@ impl Home {
     fn play_explore(&mut self, e: &lib::ExploreItem, now: Duration) -> Vec<Action> {
         match e.in_library {
             Some(id) => match self.explore.known.get(&id).cloned() {
-                Some(item) => self.play_item(&item, now),
+                Some(item) => self.play_film(&item, PickerAt::Hero, now),
                 None => {
                     let title = match e.year {
                         Some(y) => format!("{} ({y})", e.title),
@@ -2899,6 +2974,9 @@ impl Home {
     /// An item's details (the hero's Details): a film's own screen, a show's seasons and
     /// episodes; an episode's not yet.
     fn open_details(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
+        if item.collection().is_some() {
+            return self.open_collection(item, false);
+        }
         match item.kind() {
             lib::ItemKind::Film => self.open_film(item, now),
             lib::ItemKind::Show => match ShowView::open(item.clone()) {
@@ -3066,7 +3144,14 @@ impl Home {
     /// chosen before it came opens now, if the focus is still on what chose it. Whether
     /// anything changed, and what to ask.
     pub fn item_answered(&mut self, item: &lib::Item, now: Duration) -> (bool, Vec<Action>) {
-        let changed = self.item_changed(item);
+        let mut changed = self.item_changed(item);
+        // a collection's entry: its view's films, a film's screen's "Collection"
+        if let Some(v) = self.collection.as_mut() {
+            changed |= v.answered(item);
+        }
+        if let Some(d) = self.detail.as_mut() {
+            changed |= d.collection_answered(item);
+        }
         if let Some(p) = self.explore.pending.filter(|p| p.id == item.id) {
             self.explore.pending = None;
             if self.tab == Tab::Explore && !self.covered() && self.focus == p.focus {
@@ -3080,12 +3165,15 @@ impl Home {
         (changed, Vec::new())
     }
 
-    /// A library item asked by id couldn't be had.
-    pub fn item_unanswered(&mut self, id: ItemId) {
+    /// A library item asked by id couldn't be had; whether that changed what shows (a
+    /// collection's films that can't be listed).
+    pub fn item_unanswered(&mut self, id: ItemId) -> bool {
         self.explore.item_failed(id);
+        let failed = self.collection.as_mut().is_some_and(|v| v.failed(id));
         if self.explore.pending.is_some_and(|p| p.id == id) {
             self.explore.pending = None;
         }
+        failed
     }
 
     /// The library items to ask again when `kind`'s ratings change: Explore's of the kind, a
@@ -3132,6 +3220,10 @@ impl Home {
     /// An item chosen: a film opens its own screen, unless it is in progress or `play` (the
     /// Play key), which play it; anything else plays.
     fn open_item(&mut self, item: &lib::Item, play: bool, now: Duration) -> Vec<Action> {
+        // a collection opens its own view; its Play is the core's pick
+        if !play && item.collection().is_some() {
+            return self.open_collection(item, false);
+        }
         let in_progress = item.state.resume.is_some() && !item.state.watched;
         if play || in_progress || item.kind() != lib::ItemKind::Film {
             return self.play_item(item, now);
@@ -3143,8 +3235,74 @@ impl Home {
     fn open_film(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
         let mut d = crate::detail::DetailView::open(item.clone());
         let step = d.ask_file();
+        // its collection's name, for its information: the view open names it, else asked
+        let of = item.details.as_deref().and_then(|d| d.in_collection);
+        let known = self
+            .collection
+            .as_ref()
+            .filter(|c| Some(c.entry.id) == of)
+            .and_then(|c| c.collection().map(|c| c.name.clone()));
+        let ask = match (of, known) {
+            (Some(_), Some(name)) => {
+                d.collection = Some(name);
+                None
+            }
+            (Some(id), None) => Some(Action::AskItem(id)),
+            (None, _) => None,
+        };
         self.detail = Some(d);
-        self.detail_step(step, now)
+        let mut out = self.detail_step(step, now);
+        out.extend(ask);
+        out
+    }
+
+    /// A film played by a Play button (a hero's, its own screen's): with two versions or
+    /// more its Play capsule unfolds into them (`crate::versions`), else it plays.
+    fn play_film(&mut self, item: &lib::Item, at: PickerAt, now: Duration) -> Vec<Action> {
+        match VersionPicker::offer(item, at) {
+            Some(p) => {
+                self.versions = Some(p);
+                // the capsule it unfolds from has the focus
+                match at {
+                    PickerAt::Hero => self.focus = Focus::Hero(HeroButton::Play),
+                    PickerAt::Detail => {
+                        if let Some(d) = self.detail.as_mut() {
+                            d.button = crate::detail::Button::Play;
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            None => self.play_item(item, now),
+        }
+    }
+
+    /// A collection's view opened (`slides`: from Movies' Recently added), its films asked
+    /// of the core.
+    fn open_collection(&mut self, item: &lib::Item, slides: bool) -> Vec<Action> {
+        match CollectionView::open(item.clone()) {
+            Some((mut v, ask)) => {
+                v.slides = slides;
+                self.collection = Some(v);
+                vec![Action::AskItem(ask)]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// What a key in a collection's view asked, carried out.
+    fn collection_step(&mut self, step: crate::collection::Step, now: Duration) -> Vec<Action> {
+        use crate::collection::Step as S;
+        match step {
+            S::Nothing => Vec::new(),
+            S::Play(entry) => self.play_item(&entry, now),
+            S::Open(film) => self.open_item(&film, false, now),
+            S::PlayFilm(film) => self.play_item(&film, now),
+            S::Close => {
+                self.collection = None;
+                Vec::new()
+            }
+        }
     }
 
     /// The core's answer to the artwork a film's screen asked for; whether it changed what
@@ -3179,7 +3337,7 @@ impl Home {
         use crate::detail::Step as S;
         match step {
             S::Nothing => Vec::new(),
-            S::Play(item) => self.play_item(&item, now),
+            S::Play(item) => self.play_film(&item, PickerAt::Detail, now),
             S::SetWatched(item, watched) => {
                 vec![Action::Library(LibraryRequest::SetWatched {
                     item,
@@ -3194,7 +3352,12 @@ impl Home {
                     format!("Removing {title} from the library; the next update finds it again");
                 self.toast(&text, now);
                 self.removing = Some((Removal::Items(vec![item.id]), title));
-                vec![Action::Library(LibraryRequest::Remove { item: item.id })]
+                let mut out = vec![Action::Library(LibraryRequest::Remove { item: item.id })];
+                // a film of the collection open: its films asked again
+                if let Some(c) = &self.collection {
+                    out.push(Action::AskItem(c.entry.id));
+                }
+                out
             }
             S::AskArtwork(item) => vec![Action::Library(LibraryRequest::Artwork { item })],
             S::AskFileInfo(item) => vec![Action::AskFileInfo(item)],
@@ -3263,3 +3426,6 @@ mod search_tests;
 
 #[cfg(test)]
 mod seasons_tests;
+
+#[cfg(test)]
+mod versions_tests;

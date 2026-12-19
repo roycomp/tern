@@ -34,6 +34,8 @@ pub const EPISODES: usize = 5;
 pub const EXPLORE: usize = 6;
 /// The Search tab's results: (`SEARCH`, 0, the result's index).
 pub const SEARCH: usize = 7;
+/// A collection's films: (`COLLECTION`, 0, the film's index).
+pub const COLLECTION: usize = 8;
 
 /// The Search tab's springs: the keyboard's lens (its first column, row and width in
 /// columns) and whether the keys have the focus (0 to 1); the results' scroll, in pixels.
@@ -454,6 +456,9 @@ pub enum TitleScreen {
     Film(Box<crate::detail::DetailView>),
     Title(Box<crate::explore::ExploreDetail>),
     Show(Box<crate::show::ShowView>),
+    /// A collection's view: it slides in (from Movies' Recently added) or cross-fades, and
+    /// has no details of its own.
+    Collection(Box<crate::collection::CollectionView>),
 }
 
 impl TitleScreen {
@@ -465,7 +470,16 @@ impl TitleScreen {
                 home.explore_detail.as_ref() == Some(e.as_ref())
             }
             (TitleScreen::Show(v), Screen::Show) => home.show.as_ref() == Some(v.as_ref()),
-            (TitleScreen::Film(_) | TitleScreen::Title(_) | TitleScreen::Show(_), _) => false,
+            (TitleScreen::Collection(v), Screen::Collection) => {
+                home.collection.as_ref() == Some(v.as_ref())
+            }
+            (
+                TitleScreen::Film(_)
+                | TitleScreen::Title(_)
+                | TitleScreen::Show(_)
+                | TitleScreen::Collection(_),
+                _,
+            ) => false,
         }
     }
 
@@ -478,6 +492,10 @@ impl TitleScreen {
                 .clone()
                 .map(|e| TitleScreen::Title(Box::new(e))),
             Screen::Show => home.show.clone().map(|v| TitleScreen::Show(Box::new(v))),
+            Screen::Collection => home
+                .collection
+                .clone()
+                .map(|v| TitleScreen::Collection(Box::new(v))),
             Screen::Down
             | Screen::Player
             | Screen::Chooser
@@ -493,6 +511,7 @@ impl TitleScreen {
             TitleScreen::Film(d) => d.open,
             TitleScreen::Title(e) => e.open,
             TitleScreen::Show(_) => true,
+            TitleScreen::Collection(_) => false,
         }
     }
 
@@ -503,6 +522,7 @@ impl TitleScreen {
             Screen::Detail(_) => home.detail.as_ref().map(|d| d.open),
             Screen::ExploreDetail => home.explore_detail.as_ref().map(|e| e.open),
             Screen::Show => Some(true),
+            Screen::Collection => None,
             Screen::Down
             | Screen::Player
             | Screen::Chooser
@@ -516,6 +536,7 @@ impl TitleScreen {
     pub fn slides(&self) -> bool {
         match self {
             TitleScreen::Film(d) => d.slides,
+            TitleScreen::Collection(c) => c.slides,
             TitleScreen::Title(_) | TitleScreen::Show(_) => false,
         }
     }
@@ -526,6 +547,7 @@ impl TitleScreen {
             TitleScreen::Film(d) => d.from_hero,
             TitleScreen::Title(e) => e.from_hero,
             TitleScreen::Show(v) => v.from_hero,
+            TitleScreen::Collection(_) => false,
         }
     }
 }
@@ -544,6 +566,8 @@ pub enum Screen {
     /// An Explore film not in the library, on its own screen.
     ExploreDetail,
     Show,
+    /// A collection's view.
+    Collection,
     Full,
     /// A folder, by its depth.
     Browser(usize),
@@ -556,14 +580,18 @@ impl Screen {
     fn titled(self) -> bool {
         matches!(
             self,
-            Screen::Detail(_) | Screen::ExploreDetail | Screen::Show
+            Screen::Detail(_) | Screen::ExploreDetail | Screen::Show | Screen::Collection
         )
     }
 
     /// A screen a title's screen is opened from, and goes back to, by the morph: a tab, a
-    /// shelf's full list, a folder (not the player, nor the artwork chooser it covers).
+    /// shelf's full list, a folder, a collection's view (not the player, nor the artwork
+    /// chooser it covers).
     fn opens_titles(self) -> bool {
-        matches!(self, Screen::Tab(..) | Screen::Full | Screen::Browser(_))
+        matches!(
+            self,
+            Screen::Tab(..) | Screen::Full | Screen::Browser(_) | Screen::Collection
+        )
     }
 
     pub fn of(home: &Home) -> Screen {
@@ -585,6 +613,8 @@ impl Screen {
             } else {
                 Screen::Show
             }
+        } else if home.collection.is_some() {
+            Screen::Collection
         } else if home.all.is_some() {
             Screen::Full
         } else if let Some(b) = &home.browser {
@@ -620,6 +650,8 @@ pub struct BackdropMemory {
 
 /// [`View::backdrops`]' slot of Explore's hero (the shelves' are 0 and 1).
 pub const EXPLORE_BACKDROP: usize = 2;
+/// [`View::backdrops`]' slot of a collection's view.
+pub const COLLECTION_BACKDROP: usize = 3;
 
 pub struct View {
     /// Each bar item's word, shown (1) or not (0).
@@ -693,8 +725,24 @@ pub struct View {
     pub explore_now: Option<(usize, u64)>,
     pub explore_was: Option<(usize, u64)>,
     pub explore_mix: Spring,
-    /// The backdrops that follow the focus: each shelf's hero's, Explore's.
-    pub backdrops: [BackdropMemory; 3],
+    /// The backdrops that follow the focus: each shelf's hero's, Explore's, a collection's
+    /// view's.
+    pub backdrops: [BackdropMemory; 4],
+    /// A film's versions unfolding from its Play capsule (0: the capsule; 1: the list), on
+    /// the hero's morph spring, and the list as it was last shown, kept while it folds
+    /// back.
+    pub picker: Spring,
+    pub picker_shown: Option<crate::versions::VersionPicker>,
+    /// A collection's view: its hero's title (the collection's entry or a film's), the one
+    /// before it and the change from it (0 to 1, the words and backdrop cross-fading); its
+    /// row's scroll (pixels); its Play's focus (0 to 1).
+    pub coll_now: Option<ItemId>,
+    pub coll_was: Option<ItemId>,
+    pub coll_mix: Spring,
+    pub coll_row: Spring,
+    pub coll_play: Spring,
+    /// Whether a collection's view was open when the springs last followed it.
+    coll_open: bool,
     /// Settings' motion.
     pub set: SetSprings,
     /// The Search tab's motion.
@@ -805,6 +853,14 @@ impl View {
             explore_was: None,
             explore_mix: Spring::new(1.0, speed::HERO_FADE),
             backdrops: Default::default(),
+            picker: Spring::fraction(0.0, speed::HERO_MOVE),
+            picker_shown: None,
+            coll_now: None,
+            coll_was: None,
+            coll_mix: Spring::new(1.0, speed::HERO_FADE),
+            coll_row: Spring::new(0.0, speed::MOVE),
+            coll_play: Spring::new(0.0, speed::FADE),
+            coll_open: false,
             set: SetSprings::new(),
             search: SearchSprings::new(),
             wiz: WizSprings::new(),
@@ -872,6 +928,10 @@ impl View {
                 &mut self.switch_focus,
                 &mut self.half_in,
                 &mut self.explore_mix,
+                &mut self.picker,
+                &mut self.coll_mix,
+                &mut self.coll_row,
+                &mut self.coll_play,
             ])
             .chain(&mut self.window_lens)
             .chain(&mut self.top_lens)
@@ -1122,6 +1182,10 @@ impl View {
                     self.stop_slide();
                 }
             }
+            // a film's versions shown don't follow it to another screen (one chosen plays):
+            // they fade with the screen they were on
+            self.picker.snap(0.0);
+            self.picker_shown = None;
             // what is on screen now is what fades out: the front end gives it
             self.screen = screen;
             self.ghost = None;
@@ -1319,6 +1383,8 @@ impl View {
             None => self.toast.to(0.0),
         }
         self.play.sync(home, now);
+        self.sync_picker(home);
+        self.sync_collection(home);
         let depth = home.browser.as_ref().map_or(0, |b| b.levels.len());
         if depth != self.shown_depth {
             // a folder opened or left: it comes in where it is, its grid at its place
@@ -1374,6 +1440,68 @@ impl View {
         }
     }
 
+    /// A film's versions: unfolding while Home offers them, folding back once it doesn't
+    /// (the list kept to draw until it is the capsule again).
+    fn sync_picker(&mut self, home: &Home) {
+        match &home.versions {
+            Some(p) => {
+                self.picker_shown = Some(p.clone());
+                self.picker.to(1.0);
+            }
+            None => {
+                self.picker.to(0.0);
+                if self.picker.settled() {
+                    self.picker_shown = None;
+                }
+            }
+        }
+    }
+
+    /// A collection's view: its hero's change of title, its row's scroll and its Play's
+    /// focus; opened, it comes in where it is.
+    fn sync_collection(&mut self, home: &Home) {
+        let Some(v) = &home.collection else {
+            self.coll_open = false;
+            self.coll_play.to(0.0);
+            return;
+        };
+        let hero = Some(v.hero_item().id);
+        let scroll = v.first as f32 * layout::COL;
+        let on_play =
+            v.at == crate::collection::At::Play && home.detail.is_none() && home.overlay.is_none();
+        if !self.coll_open {
+            self.coll_open = true;
+            self.coll_now = hero;
+            self.coll_was = None;
+            self.coll_mix.snap(1.0);
+            self.coll_row.snap(scroll);
+            self.coll_play.snap(if on_play { 1.0 } else { 0.0 });
+        }
+        if hero != self.coll_now {
+            self.coll_was = self.coll_now;
+            self.coll_now = hero;
+            self.coll_mix.snap(0.0);
+            self.coll_mix.to(1.0);
+        }
+        self.coll_row.to(scroll);
+        target(&mut self.coll_play, on_play);
+        let focused = match v.at {
+            crate::collection::At::Film(c) if home.detail.is_none() && home.overlay.is_none() => {
+                Some((COLLECTION, 0, c))
+            }
+            crate::collection::At::Film(_) | crate::collection::At::Play => None,
+        };
+        for (id, s) in self.tiles.iter_mut().filter(|(id, _)| id.0 == COLLECTION) {
+            target(s, Some(*id) == focused);
+        }
+        if let Some(id) = focused {
+            self.tiles
+                .entry(id)
+                .or_insert_with(|| Spring::new(0.0, speed::MOVE))
+                .to(1.0);
+        }
+    }
+
     /// The clock the springs last moved at, set: the next step moves them from `at`.
     pub fn restart(&mut self, at: Duration) {
         self.last = Some(at);
@@ -1421,6 +1549,10 @@ impl View {
                 &mut self.switch_focus,
                 &mut self.half_in,
                 &mut self.explore_mix,
+                &mut self.picker,
+                &mut self.coll_mix,
+                &mut self.coll_row,
+                &mut self.coll_play,
             ])
             .chain(&mut self.window_lens)
             .chain(&mut self.top_lens)
@@ -1473,6 +1605,10 @@ impl View {
                 &self.switch_focus,
                 &self.half_in,
                 &self.explore_mix,
+                &self.picker,
+                &self.coll_mix,
+                &self.coll_row,
+                &self.coll_play,
             ])
             .chain(&self.window_lens)
             .chain(&self.top_lens)

@@ -8,7 +8,8 @@
 use std::time::Duration;
 
 use tern_api::library::{
-    Details, Item, Kind, LibraryError, NotYet, ScanCounts, Season, Sort, Title, UserState,
+    Collection, Details, Item, Kind, LibraryError, NotYet, ScanCounts, Season, Sort, Title,
+    UserState,
 };
 
 use crate::player::words::{clock, refusal as playback_refusal};
@@ -98,10 +99,14 @@ pub fn tile_lines(item: &Item) -> (String, Option<String>) {
         } => (
             film_name(
                 tmdb_title(item.details.as_deref()).unwrap_or(title),
-                edition.as_deref(),
+                // a film of several versions is the film, not the version standing for it
+                edition.as_deref().filter(|_| item.versions().is_empty()),
                 *part,
             ),
-            item.year.map(|y| y.to_string()),
+            match item.collection() {
+                Some(c) => Some(collection_films(c)),
+                None => item.year.map(|y| y.to_string()),
+            },
         ),
         Title::Episode {
             show,
@@ -128,6 +133,15 @@ pub fn tile_lines(item: &Item) -> (String, Option<String>) {
             Some(episodes_word(*episodes)),
         ),
         Title::Unknown { name } => (name.clone(), None),
+    }
+}
+
+/// A collection's films on the box: `2 films`, or `2 of 3 films` when TMDB counts more.
+pub fn collection_films(c: &Collection) -> String {
+    let word = |n: u32| if n == 1 { "film" } else { "films" };
+    match c.parts.filter(|p| *p > c.films) {
+        Some(all) => format!("{} of {all} {}", c.films, word(all)),
+        None => format!("{} {}", c.films, word(c.films)),
     }
 }
 
@@ -163,6 +177,11 @@ fn about(item: &Item) -> (Option<&Details>, Option<&Details>) {
 pub fn hero_facts(item: &Item) -> String {
     let (title, own) = about(item);
     let mut parts = Vec::new();
+    // a collection: what it is, and how many of its films are here
+    if let Some(c) = item.collection() {
+        parts.push("Collection".to_string());
+        parts.push(collection_films(c));
+    }
     if let Title::Episode { .. } = item.title
         && let (_, Some(line)) = tile_lines(item)
     {

@@ -28,6 +28,7 @@ use crate::library::words;
 use crate::pictures::Pictures;
 use crate::scene::{Backdrop, Fit, GlyphQuad, Kind, Layer, PicKey, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
+use crate::versions::{PickerAt, VersionPicker};
 use crate::view::{TitleScreen, View};
 
 /// The frame's side margins (inside a TV's overscan-safe area).
@@ -1794,11 +1795,14 @@ pub(crate) enum Held {
 }
 
 impl Held {
-    pub(crate) fn of(t: &crate::view::TitleScreen) -> Held {
+    /// What `t` does with the hero's cluster; none for a collection's view, which holds
+    /// nothing (it slides in or cross-fades).
+    pub(crate) fn of(t: &crate::view::TitleScreen) -> Option<Held> {
         match t {
-            crate::view::TitleScreen::Film(_) => Held::Film,
-            crate::view::TitleScreen::Title(_) => Held::Title,
-            crate::view::TitleScreen::Show(_) => Held::Show,
+            crate::view::TitleScreen::Film(_) => Some(Held::Film),
+            crate::view::TitleScreen::Title(_) => Some(Held::Title),
+            crate::view::TitleScreen::Show(_) => Some(Held::Show),
+            crate::view::TitleScreen::Collection(_) => None,
         }
     }
 }
@@ -1888,6 +1892,7 @@ fn hero(
         shows.playable,
         dy + lower,
         morph,
+        picker_on(view, PickerAt::Hero).is_some(),
     );
     match held {
         // an Explore title's buttons come in where these go (the screen draws them)
@@ -1960,7 +1965,8 @@ pub(crate) fn hero_layer(
 /// The title's screen going back into the hero's cluster, holding it, and how far open it
 /// still is.
 pub(crate) fn held_closing(view: &View) -> Option<(Held, f32)> {
-    view.held_closing().map(|(t, p)| (Held::of(t), p))
+    view.held_closing()
+        .and_then(|(t, p)| Held::of(t).map(|h| (h, p)))
 }
 
 /// The hero's Play button's word: Resume for an item in progress.
@@ -1972,7 +1978,9 @@ pub(crate) fn play_word(item: Option<&lib::Item>) -> &'static str {
 }
 
 /// The hero's two buttons, `dy` below their place: Play (its word `play`, dimmed unless
-/// `playable`) and Details (`morph` of the way from Options: 1, Details).
+/// `playable`; left out when `unfolded`, the film's versions drawing it as they unfold from
+/// it) and Details (`morph` of the way from Options: 1, Details).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hero_buttons(
     layer: &mut Layer,
     fonts: &Fonts,
@@ -1981,19 +1989,24 @@ pub(crate) fn hero_buttons(
     playable: bool,
     dy: f32,
     morph: f32,
+    unfolded: bool,
 ) {
     let by = HERO_BUTTONS + dy;
     let ink = if playable { 1.0 } else { DIMMED };
-    let w = button_ink(
-        layer,
-        fonts,
-        Some(Icon::Play),
-        play,
-        MARGIN,
-        by,
-        view.hero[0].value,
-        ink,
-    );
+    let w = if unfolded {
+        versions::play_width(fonts, play)
+    } else {
+        button_ink(
+            layer,
+            fonts,
+            Some(Icon::Play),
+            play,
+            MARGIN,
+            by,
+            view.hero[0].value,
+            ink,
+        )
+    };
     morph_button(
         layer,
         fonts,
@@ -2004,6 +2017,26 @@ pub(crate) fn hero_buttons(
         view.hero[1].value,
         morph,
     );
+}
+
+/// A film's versions unfolding from (or folding back into) the Play capsule at `at`: the
+/// list and how far open it is; none while there are none.
+pub(crate) fn picker_on(view: &View, at: PickerAt) -> Option<(&VersionPicker, f32)> {
+    let p = view.picker_shown.as_ref().filter(|p| p.at == at)?;
+    let t = view.picker.value.clamp(0.0, 1.0);
+    (t > 0.0).then_some((p, t))
+}
+
+/// A film's versions unfolding from the hero's Play (a shelf's, Explore's), where the hero
+/// has it as it rests with the focus on it: none while there are none.
+pub(crate) fn hero_picker(fonts: &Fonts, view: &View) -> Vec<Layer> {
+    let Some((p, t)) = picker_on(view, PickerAt::Hero) else {
+        return Vec::new();
+    };
+    // the hero's word for a film: Resume while it is in progress
+    let word = play_word(Some(&p.film));
+    let by = HERO_BUTTONS + view.peek.value;
+    versions::picker(fonts, p, word, MARGIN, by, view.hero[0].value, t, 1.0)
 }
 
 /// The hero's second button, and what it becomes on its film's screen.
@@ -2143,7 +2176,10 @@ fn shelf(
     }
     // the hero in a layer of its own: held, with the focus on it, through the change to
     // the screen its Details opens, which draws it in the same place
-    let held = hero_layer(fonts, home, view, art, held_closing(view));
+    let mut held: Vec<Layer> = hero_layer(fonts, home, view, art, held_closing(view))
+        .into_iter()
+        .collect();
+    held.extend(hero_picker(fonts, view));
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
         Focus::Row { .. }
@@ -2611,6 +2647,8 @@ pub fn scene_with(
     let b = there(home.browser.is_some());
     let a = there(home.all.is_some());
     let e = there(home.show.is_some());
+    // a collection's view takes the whole frame too (no bars)
+    let c = there(home.collection.is_some());
     // a film's own screen takes the whole frame (no bars, nothing of what it was opened
     // from), an Explore film's too
     let d = if home.detail.is_some() || home.explore_detail.is_some() {
@@ -2619,7 +2657,7 @@ pub fn scene_with(
         0.0
     };
     let mut content = Layer {
-        alpha: (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d),
+        alpha: (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d) * (1.0 - c),
         fade: Some(FADE),
         ..Layer::new()
     };
@@ -2641,7 +2679,7 @@ pub fn scene_with(
             if let Some(c) = home.content.get(k) {
                 riders.extend(shelf(&mut content, fonts, home, view, art, k, c));
                 if c.state(home.scan.as_ref()) == ShelfState::Rows {
-                    let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
+                    let over = (1.0 - b) * (1.0 - a) * (1.0 - d) * there(home.collection.is_none());
                     background = hero_backdrop(home, view, art, k, over);
                 }
             }
@@ -2651,7 +2689,7 @@ pub fn scene_with(
             // the page fades out before it reaches the switch
             content.fade = Some(explore::PAGE_FADE);
             fixed.push(explore::switch(fonts, home, view));
-            let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
+            let over = (1.0 - b) * (1.0 - a) * (1.0 - d) * (1.0 - c);
             background = explore::backdrop(home, view, art, over);
         }
         None => riders = search::content(&mut content, fonts, home, view, art),
@@ -2677,6 +2715,9 @@ pub fn scene_with(
     {
         background.push(backdrop(id, e * backdrop_fade(art, id)));
     }
+    if c > 0.0 && d <= 0.0 {
+        background.extend(collection::backdrop(home, view, art, c));
+    }
     if let Some(v) = home.detail.as_ref()
         && let Some(id) = backdrop_of(Some(&v.item))
     {
@@ -2687,7 +2728,7 @@ pub fn scene_with(
     }
     // a show's bar of seasons takes the place of Home's bars
     let mut top = Layer {
-        alpha: (1.0 - e) * (1.0 - d),
+        alpha: (1.0 - e) * (1.0 - d) * (1.0 - c),
         steady: true,
         ..Layer::new()
     };
@@ -2707,11 +2748,14 @@ pub fn scene_with(
             home,
             view,
             art,
-            a * (1.0 - e) * (1.0 - d),
+            a * (1.0 - e) * (1.0 - d) * (1.0 - c),
         ));
     }
     if e > 0.0 {
         layers.extend(show::layers(fonts, home, view, art, e * (1.0 - d)));
+    }
+    if c > 0.0 {
+        layers.extend(collection::layers(fonts, home, view, art, c * (1.0 - d)));
     }
     if d > 0.0 {
         layers.extend(detail::layers(fonts, home, view, art, d));
@@ -2722,16 +2766,24 @@ pub fn scene_with(
     if let Some((t, p)) = view.closing() {
         let cluster = !view.morph_held;
         layers.extend(match t {
-            TitleScreen::Film(v) => detail::screen(fonts, home, art, v, p, 1.0, cluster, 0.0),
+            TitleScreen::Film(v) => detail::screen(fonts, home, art, v, p, 1.0, cluster, 0.0, None),
             TitleScreen::Title(v) => explore::title_screen(fonts, home, view, art, v, p, 1.0),
             TitleScreen::Show(v) => show::screen(fonts, home, view, art, v, p, 1.0, false),
+            TitleScreen::Collection(_) => Vec::new(),
         });
     }
     // a film's hero that slid in from Recently added going (Back from it): its cluster on
     // its way back down out of the frame
     if let Some((TitleScreen::Film(v), s)) = view.sliding_out().filter(|(_, s)| *s > 0.0) {
         let drop = detail::slide_drop(s);
-        layers.extend(detail::screen(fonts, home, art, v, 0.0, 1.0, true, drop));
+        layers.extend(detail::screen(
+            fonts, home, art, v, 0.0, 1.0, true, drop, None,
+        ));
+    }
+    // and a collection's view that slid in, going
+    if let Some((TitleScreen::Collection(v), s)) = view.sliding_out().filter(|(_, s)| *s > 0.0) {
+        let drop = collection::slide_drop(s);
+        layers.extend(collection::screen(fonts, home, view, art, v, 1.0, drop));
     }
     // the wizard over everything: Home fades out beneath it, its bar too (and under a
     // wizard's part on the TV, Settings' pane, the bar)
@@ -2781,6 +2833,7 @@ pub fn scene_with(
 }
 
 mod browser;
+mod collection;
 mod detail;
 mod explore;
 mod full;
@@ -2790,4 +2843,5 @@ mod settings_pane;
 mod show;
 #[cfg(test)]
 mod tests;
+mod versions;
 mod wizard;

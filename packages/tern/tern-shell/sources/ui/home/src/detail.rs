@@ -90,6 +90,9 @@ pub struct DetailView {
     pub slides: bool,
     /// The file as the core read it; none until it is asked (as the screen opens).
     pub file: Option<FileState>,
+    /// The name of the collection the film is of (`Details::in_collection`): its
+    /// information's "Collection" line; none until the core named it.
+    pub collection: Option<String>,
 }
 
 /// What there is to choose from.
@@ -217,6 +220,7 @@ impl DetailView {
             open: false,
             slides: false,
             file: None,
+            collection: None,
         }
     }
 
@@ -273,7 +277,9 @@ impl DetailView {
         }
     }
 
-    /// The item as it is now, in place; whether it changed.
+    /// The item as it is now, in place; whether it changed. Another of the film's versions
+    /// (one played since stands for it now) brings only the versions' states: the screen
+    /// stays on the version, and the file, it shows.
     pub fn item_changed(&mut self, item: &Item) -> bool {
         if self.item.id == item.id && self.item != *item {
             self.item = item.clone();
@@ -282,7 +288,30 @@ impl DetailView {
             }
             return true;
         }
+        if crate::versions::has_version(item, self.item.id) {
+            let now = item.versions();
+            if let Some(d) = self.item.details.as_mut()
+                && now.len() >= 2
+                && d.versions != now
+            {
+                d.versions = now.to_vec();
+                return true;
+            }
+        }
         false
+    }
+
+    /// The core's answer for an item: the film's collection's entry names its collection;
+    /// whether it was.
+    pub fn collection_answered(&mut self, item: &Item) -> bool {
+        let of = self.item.details.as_deref().and_then(|d| d.in_collection);
+        match item.collection() {
+            Some(c) if of == Some(item.id) && self.collection.as_ref() != Some(&c.name) => {
+                self.collection = Some(c.name.clone());
+                true
+            }
+            Some(_) | None => false,
+        }
     }
 
     /// The Options menu, opened: artwork only of a title TMDB knows.

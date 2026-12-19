@@ -250,6 +250,7 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
         art,
         super::held_closing(view),
     ));
+    riders.extend(super::hero_picker(fonts, view));
     let focused = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, col }) if home.overlay.is_none() => Some((row, col)),
         Focus::Explore(_)
@@ -668,7 +669,7 @@ pub fn title_screen(
     if held && words_here {
         let (s0, g0) = (l.shapes.len(), l.glyphs.len());
         let play = play_word(home.explore.library_item(&v.item));
-        super::hero_buttons(&mut l, fonts, view, play, false, dy + lower, 1.0);
+        super::hero_buttons(&mut l, fonts, view, play, false, dy + lower, 1.0, false);
         dim_since(&mut l, s0, g0, super::go_out(p));
     }
     let (s0, g0) = (l.shapes.len(), l.glyphs.len());

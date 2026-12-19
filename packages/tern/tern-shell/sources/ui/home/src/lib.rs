@@ -21,7 +21,8 @@
 //! on-screen keyboard's), `search` (the Search tab's), `frost` (the
 //! glass's one setting and how it is drawn), `library` (the core's library asked and
 //! followed, its words), `pictures` (the library's pictures: asked, uploaded a few a frame,
-//! kept within a budget, as data), `show` (a show's seasons and episodes, as decisions),
+//! kept within a budget, as data), `show` (a show's seasons and episodes, as decisions), `collection` (a
+//! collection's view, as decisions), `versions` (a film's versions offered as it is played),
 //! `options` (a title's Options menu: a film's, a series', a season's, an episode's),
 //! `wizard` (the first-start wizard's decisions, ADR-0017), `ssh` (SSH's choice and the new
 //! password typed twice, the wizard's and Settings'),
@@ -41,6 +42,7 @@ mod all;
 mod arrivals;
 mod browser;
 mod clock;
+mod collection;
 mod detail;
 mod explore;
 mod folders;
@@ -87,6 +89,7 @@ mod system;
 #[cfg(test)]
 mod testing;
 mod text;
+mod versions;
 mod view;
 mod wizard;
 

@@ -458,8 +458,9 @@ impl Front {
                     }
                 }
                 Err(_) => {
-                    self.home.item_unanswered(item);
-                    return;
+                    if !self.home.item_unanswered(item) {
+                        return;
+                    }
                 }
             },
             Update::Explore { list, explore } => {
