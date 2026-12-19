@@ -1,0 +1,8 @@
+# Paths (relative to /, shell patterns) that an update may remove or change the mode of,
+# without the gate refusing it (tools/tern/update-gate.py, "vs-running"). One per line; a
+# line is added with the change that removes the file (a package dropped, a file renamed),
+# and removed with the next image after it. docs/decisions/0019-update-gate.md
+#
+# Examples:
+#   usr/bin/some-dropped-tool
+#   usr/lib/systemd/system/some-dropped.service*

@@ -3148,3 +3148,16 @@ for a new session now says `CLAUDE.md` is already loaded.
   the block is. OK within 250 ms of reaching a tile (before the hero switches to it) still
   fades. The collection view (cf3d3f4) still slides up from off-screen.
 - Log: 2026-12-19-details-everywhere.md (round 4).
+
+## 2026-12-19 — Every update passes a gate (ADR-0019)
+
+- os-dev (this commit): `tools/tern/update-gate.py`, run by `pi.sh gate|update`: package and
+  squashfs integrity, owner-only allow-list, 61 required paths and units (boot, SSH, connman,
+  dbus, tern-shell) with their libraries, sshd config, root's hash and users, nothing removed
+  or changed against the running box's SSH/network/boot directories, KERNEL identical and its
+  initramfs sane, `/storage/.update` empty and room; a sha256-checked copy, then SSH with the
+  new VERSION and tern-shell active before an image counts as known-good. `--force` needs a
+  typed phrase and can't pass a damaged package. The current image OK 18/18 against the box
+  (read-only), a crafted umask-077 image refused.
+- Researched, not built: file-level tryboot (A/B) on the one FAT partition.
+- Logs: 2026-12-19-update-gate.md, 2026-12-19-tryboot-research.md.

@@ -854,3 +854,10 @@ After trying image `bac9910-home`:
 - "also, collections dont have a clearlogo. fix this. where are we pulling clearlogos from
   btw?"
 - "keep as is for now" (collections keep their name as text; no fanart.tv for now).
+
+## 2026-12-19 — Backend work that needs no screen
+
+- Asked for the backend work on the list that needs no inspection on the TV, then: "Do all of
+  the first group of no-screen work." (An install gate as an ordinary check of every update;
+  shares after boot, version runtimes, flaky tests, CAP_SYS_ADMIN, FFmpeg's formats, build
+  paths, stray share folders, the idle player thread.)

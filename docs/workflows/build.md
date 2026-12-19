@@ -664,8 +664,34 @@ works: *Select file* → the `.img.gz`.
 Copy the `.tar` (or the `.img.gz`) into `/storage/.update/` on the Pi (over SSH/`scp`, or the
 Samba `Update` share if the Samba server is on), then reboot. The initramfs applies it.
 From this machine, `TERN_HOST=<address> tools/tern/pi.sh update target/<image>.tar` does both
-(root with Tern's default password; `pi.sh ssh '<command>'` runs a command there).
+(root with Tern's default password; `pi.sh ssh '<command>'` runs a command there), **behind the
+pre-install gate** ([ADR-0019](../decisions/0019-update-gate.md)):
 
+- `pi.sh gate <file.tar>` runs the gate alone: it reads the box (md5 of `/flash/kernel.img` and
+  `/flash/SYSTEM`, `/storage/.update/`, free space, and once `cat /flash/SYSTEM` for the
+  running system's file list, cached in `~/.cache/tern/known-good/<SYSTEM md5>/`) and writes
+  nothing there. `pi.sh update` runs it and copies only if every check passes. The checks
+  (`tools/tern/update-gate.py`): tar sha256, KERNEL/SYSTEM md5; SYSTEM readable; permissions
+  (no owner-only file outside the allow-list `usr/cache/shadow`, `usr/share/tern-shell/keys.conf`,
+  `usr/share/tern-ssh/default-password`; dirs and `/usr/bin`, `/usr/lib`, `/etc` readable and
+  runnable; set-id only busybox and dbus's helper); the 61 paths and units of boot, SSH, connman,
+  dbus and `tern-shell`; every ELF's libraries; sshd's config, host-key path, root's hash,
+  users and groups; Tern, `RPi5.aarch64`; against the running system: nothing removed or
+  changed in `etc`, `usr/sbin`, `usr/bin`, `usr/lib/systemd` and the SSH/network directories
+  (a deliberate removal: a line in `tools/tern/update-gate.allow`), same distribution, arch,
+  users; the initramfs in KERNEL (cpio, `init`, Tern's distribution check); KERNEL **identical
+  to the running one**.
+- Exit status of the gate: 1 is a failed check, 2 a damaged package or kernel (no override).
+  `pi.sh update --force` shows the failures and asks for a phrase typed on the terminal, never
+  from a script; it can't override a status 2. A new kernel (the pin moved) is a failure that
+  only `--force` passes.
+- The copy goes to `/storage/.update/.<name>.part`, its sha256 is checked on the box, then it
+  is renamed and the box rebooted. Then `pi.sh` waits (15 min, `TERN_UPDATE_TIMEOUT`) for the
+  new `VERSION` on SSH and `tern-shell` active, prints `OK` and records the image as
+  known-good; else exit 3 (no SSH), 4 (old version answers), 5 (tern-shell not active), 6 (no reboot).
+- Tests: `python3 -I -B tools/tern/tests/test_update_gate.py` (about a minute; crafted bad
+  images from the newest `.tar` in `target/`: umask 077, no sshd, no connman unit, damaged
+  package, changed kernel; and `pi.sh` against a fake `ssh`/`scp`).
 - A **LibreELEC** update file is refused on Tern ("is a LibreELEC update, but this system runs
   Tern"). To go back to LibreELEC on purpose, create `/storage/.update/.nocompat` first.
 - Tern does not check for updates online; there is no update server.
