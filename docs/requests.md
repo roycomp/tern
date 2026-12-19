@@ -809,3 +809,10 @@ After trying image `bac9910-home`:
   page."
 - "yes i reflashed it. accept its new key"
 - "key added, try again"
+- "selecting a movie or episode in the library or in explore should never automatically take
+  me to the details page. it should show what it did before. the details page should only
+  show when the details button is pressed, never automatically. when a title is selected,
+  depending on context, it will either resume, continue next episode, or show the hero view
+  for that title, with play and details buttons, as they have been. in the details view,
+  which should do the sliding animation not the fading one, should have the layout i
+  described earlier. the two buttons should be play and options."

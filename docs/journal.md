@@ -3050,3 +3050,19 @@ for a new session now says `CLAUDE.md` is already loaded.
   the user's word. Read-only checks: tern-shell active, 0 restarts, 0 panics, no failed
   units; ssh=on, password=changed; the library's scan clean on 3 places; Radarr and Sonarr
   unreachable at the first try, answering on the retry; the hooks' listener open.
+
+## 2026-12-19 — Details only from a Details button, sliding everywhere; Back smooth
+
+- Asked: the details behaviour wherever it applies; Back the smooth reverse of opening; then
+  (correction) selecting a title never opens details: it resumes, continues the next episode
+  or opens the title's hero with Play and Details as before; details only from Details,
+  sliding; its buttons Play and Options.
+- UI e4443aa, 9e4ea55, 3464034: the closing frame is drawn from how open the screen is
+  (close(t) = open(1-t), last frame = hero, tested). Back's jank came from the hero's top
+  fade hiding the logo at first, the panel sinking from a still copy on a longer path, the
+  spring stopping 5% short (a ~27 px jump), the text haze jumping widths, a mid-open Back
+  restarting from open, and a layer-order fade. Cards and rows behave as before. Movies',
+  TV's and Explore's heroes, a film's own hero, and titles not in the library (Request and
+  Options; the panel shows facts and the request's state) all slide; a show from a hero's
+  Details lifts the block as its episodes rise (a show from a tile still fades).
+- Log: 2026-12-19-details-everywhere.md.
