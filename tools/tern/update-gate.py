@@ -41,6 +41,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ALLOW_FILE = os.path.join(HERE, "update-gate.allow")
@@ -931,7 +932,7 @@ def check_kernel(rep, kernel, entries, box):
         with open(kernel, "rb") as f:
             raw = f.read()
         data = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
-    except (OSError, EOFError, gzip.BadGzipFile) as e:
+    except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as e:
         rep.fail(g, "KERNEL can't be unpacked: %s" % e, hard=True)
         return
     if data[56:60] != b"ARMd":
@@ -1101,12 +1102,20 @@ def main(argv=None):
     r.add_argument("system")
     r.add_argument("dir")
     args = ap.parse_args(argv)
-    if args.cmd == "check":
-        if not os.path.isfile(args.tar):
-            print("update-gate: no such file: %s" % args.tar, file=sys.stderr)
-            return 64
-        return cmd_check(args)
-    return cmd_make_reference(args)
+    try:
+        if args.cmd == "check":
+            if not os.path.isfile(args.tar):
+                print("update-gate: no such file: %s" % args.tar, file=sys.stderr)
+                return 64
+            return cmd_check(args)
+        return cmd_make_reference(args)
+    except Exception as e:  # noqa: BLE001
+        # anything the checks didn't foresee (a package of a shape they don't know, a
+        # corrupt member) is a damaged or unknown package: status 2, which --force can't
+        # override. An uncaught exception would exit 1, the status --force does override.
+        print("update-gate: the package could not be checked (%s: %s): refused for good"
+              % (type(e).__name__, e), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
