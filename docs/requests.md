@@ -839,3 +839,18 @@ After trying image `bac9910-home`:
   individual titles show as a row on the bottom with their hero view above. Just like the
   movies home view looks now really."
 - "when its done build and flash it"
+
+## 2026-12-19 — Selecting from Recently added: the Up motion, the row sliding off
+
+- "no the slide is all wrong. when selecting the movie from the recently added row, the hero
+  view should not slide up from offscreen, its already there on screen. the poster row should
+  just slide down off-screen, and the hero view should slide down to the bottom, where it
+  ends up currently. the start position of everything is good, and the end position of
+  everything is good. keep both. only change the animation in between. ... pressing up
+  already does exactly what i want, except it leaves the poster row visible at the bottom.
+  this is fine keep that for when up is pressed, only change what happens when select is
+  pressed. it should be identical to the up press, except the poster row should slide down
+  off screen, and the top menu bars/bubble should fade out"
+- "also, collections dont have a clearlogo. fix this. where are we pulling clearlogos from
+  btw?"
+- "keep as is for now" (collections keep their name as text; no fanart.tv for now).

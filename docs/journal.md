@@ -3136,3 +3136,15 @@ for a new session now says `CLAUDE.md` is already loaded.
   0 panics, no failed units; ssh=on, password=changed; scan clean; three TMDB calls failed
   in the first seconds (DNS not ready), then schema 16's refetch of every film finished
   within three minutes; load low; no kernel errors.
+
+## 2026-12-19 — Recently added: Select moves like Up, the rows slide off
+
+- Asked: OK on a film in Movies' Recently added must not slide anything in from off-screen:
+  the hero already shown moves down as with Up, the poster rows slide off the bottom, the
+  bars fade; start and end states kept; Up unchanged. Collections keep their name as text
+  (no fanart.tv for now; considerations).
+- UI 8ba54ff: the block runs on Up's own springs (matches Up within 0.01 px), rows slide off,
+  bars and carets fade; Back reverses from any point; Details mid-motion opens from where
+  the block is. OK within 250 ms of reaching a tile (before the hero switches to it) still
+  fades. The collection view (cf3d3f4) still slides up from off-screen.
+- Log: 2026-12-19-details-everywhere.md (round 4).

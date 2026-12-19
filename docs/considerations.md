@@ -306,3 +306,10 @@ registration vs typed by the user; a listening port on the box.
   `ui/home/src/home.rs` together with the core change (a new variant left ui/home no way to
   compile), against ADR-0011's one-side-per-commit rule. Recorded as an exception rather
   than rewriting history; ui-dev replaced the arms in a2936fa.
+- 2026-12-19, open with the user: **collections have no clear logo.** Tern's logos all come
+  from TMDB (`/movie|tv/{id}/images`, logos in the chosen language); TMDB's
+  `/collection/{id}/images` gives only posters and backdrops. Options: fanart.tv (a third
+  key; its collection art unverified, its site refuses automated fetches), the collection's
+  name set as type (today's fallback), or the first film's logo (wrong for most series).
+  - 2026-12-19, the user: "keep as is for now": collections keep their name as text; no
+    fanart.tv for now.
