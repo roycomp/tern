@@ -38,13 +38,16 @@ Extends [ADR-0013](0013-the-library.md) (the library).
    `/collection/{id}/images`) are fetched once per collection shown, at the fetcher's pace,
    again after the titles' refresh age (150 days) or in another language. Schema step 16 fetches
    every matched film again for it.
-   A collection with **two or more** of its films on the box is **shown**: in every row and
+   A collection with **two or more** of its films on the box is **shown** (Claude's choice,
+   not the user's: the request says a collection shows everywhere instead of its films; a
+   collection of one film on the box would put one film behind a collection's page; open
+   below): in every row and
    list of films (Recently added, Top of the year, Top rated, the full list in every order, a
    search's library half) it replaces its films, once, **where the first of them would be** in
    that order (Recently added: its newest film's place; a Top row: its best film's; by year,
    date added, rating or runtime: its first film's in that order); in the list **by title at
    its own name**. Its genres are its films', its pictures its own (poster, backdrop, logo).
-   A collection with one film on the box isn't shown: the film is.
+   A collection with one film on the box isn't shown: the film is (the same choice).
    The **films in progress** (Resume, and Continue of films) stay the films themselves, never
    their collection (what is being watched is one film), and a film is there only when its
    version played last is in progress.
@@ -59,6 +62,12 @@ Extends [ADR-0013](0013-the-library.md) (the library).
    box in release order (`members`, each with its versions). No new request or event.
 
 ## Open, for the user
+
+- **A collection with one film on the box:** shown as the collection (as the request reads:
+  "the collection should show everywhere instead of the individual movies"), or as the film
+  (Claude's choice, built: a collection is shown from two films on the box)? The threshold
+  is a number in `store::films` (`shown`), `store::meta` (`collections_there!`) and the
+  fake core (`fake/films.rs`).
 
 - A plain version beside edition versions is labelled by its file name: say "Theatrical"
   instead?
