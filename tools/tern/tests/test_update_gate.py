@@ -371,6 +371,29 @@ class RealImages(unittest.TestCase):
         rc, out = FX.run_gate(FX.make_tar("kjunk", kernel=k))
         self.assertEqual(rc, 2, out)
 
+    def test_a_kernel_that_is_a_directory_is_refused_for_good(self):
+        # an exception nobody foresaw must exit 2 (--force can't override), not Python's 1
+        out = os.path.join(FX.dir, "kdir.tar")
+        with tarfile.open(FX.tar) as src, tarfile.open(out, "w") as dst:
+            for m in src:
+                if m.name.endswith("/target/KERNEL"):
+                    m.type, m.size, m.mode = tarfile.DIRTYPE, 0, 0o755
+                    dst.addfile(m)
+                else:
+                    dst.addfile(m, src.extractfile(m) if m.isreg() else None)
+        with open(out + ".sha256", "w") as f:
+            f.write("%s  %s\n" % (sha256(out), os.path.basename(out)))
+        rc, o = FX.run_gate(out)
+        self.assertEqual(rc, 2, o)
+
+    def test_a_kernel_with_a_corrupt_gzip_stream_is_refused_for_good(self):
+        k = os.path.join(FX.dir, "KERNEL-zlib")
+        good = gzip.compress(b"x" * 100000)
+        with open(k, "wb") as f:
+            f.write(good[:20] + bytes(b ^ 0x55 for b in good[20:60]) + good[60:])
+        rc, o = FX.run_gate(FX.make_tar("kzlib", kernel=k))
+        self.assertEqual(rc, 2, o)
+
     def test_leftover_update_on_the_box_is_refused(self):
         facts = os.path.join(FX.dir, "box-stale")
         FX.write_facts(facts, update_dir=".nocompat")
@@ -408,7 +431,7 @@ case "$last" in
   *"mv "*) touch "$STUB_DIR/moved" ;;
   *reboot*) touch "$STUB_DIR/rebooted" ;;
   *VERSION*)
-    if [ -f "$STUB_DIR/rebooted" ]; then
+    if [ -f "$STUB_DIR/rebooted" ] && [ -z "$STUB_NO_REBOOT" ]; then
       n=$(cat "$STUB_DIR/n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n >"$STUB_DIR/n"
       if [ $n -le 2 ] || [ -n "$STUB_NEVER" ]; then exit 255; fi
       echo "$STUB_NEW_VERSION"
@@ -520,6 +543,14 @@ class PiScript(unittest.TestCase):
         rc, out = self.pi("update", FX.tar, STUB_NEVER="1", TERN_UPDATE_TIMEOUT="1")
         self.assertEqual(rc, 3, out)
         self.assertIn("NO SSH", out)
+
+    def test_a_box_that_does_not_reboot_gets_the_copy_removed(self):
+        # the fake ssh never answers "reboot" by going down: VERSION keeps saying "old"
+        rc, out = self.pi("update", FX.tar, STUB_NO_REBOOT="1", TERN_UPDATE_DOWN_TIMEOUT="1")
+        self.assertEqual(rc, 6, out)
+        self.assertIn("the copy was removed", out)
+        self.assertIn("rm -f '/storage/.update/%s'" % os.path.basename(FX.tar),
+                      open(os.path.join(self.d, "log")).read())
 
     def test_an_update_that_was_not_applied_is_reported(self):
         rc, out = self.pi("update", FX.tar, STUB_NEW_VERSION="old")

@@ -64,6 +64,7 @@ cache="${XDG_CACHE_HOME:-${HOME}/.cache}/tern"
 poll="${TERN_UPDATE_POLL:-5}"            # seconds between looks at the box
 boot_timeout="${TERN_UPDATE_TIMEOUT:-900}" # seconds to wait for SSH after the reboot
 shell_timeout="${TERN_UPDATE_SHELL_TIMEOUT:-120}" # then for tern-shell to be active
+down_timeout="${TERN_UPDATE_DOWN_TIMEOUT:-180}" # seconds for the box to go down for the reboot
 
 # the box's facts, read-only: what the gate compares the update with
 box_facts() {
@@ -146,7 +147,7 @@ gate_run() {
   }
   ssh "${opts[@]}" "root@${TERN_HOST}" 'sync; (sleep 2; reboot) >/dev/null 2>&1 </dev/null &'
   echo "pi.sh: ${name} copied and checked; the Pi is rebooting to install it"
-  wait_for_box "${work}/candidate" "${facts}"
+  wait_for_box "${work}/candidate" "${facts}" "${name}"
 }
 
 # the typed confirmation: read from the terminal, never from a pipe or a script
@@ -167,7 +168,7 @@ confirm_force() {
 # after the reboot: wait for the box to go down and come back with the new version, SSH
 # answering and tern-shell active; only then is the image known-good
 wait_for_box() {
-  local candidate="$1" facts="$2" want old start now state
+  local candidate="$1" facts="$2" name="$3" want old start now state
   want="$(sed -n 's/^VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "${candidate}/os-release")"
   old="$(sed -n 's/^version=//p' "${facts}")"
   start="${SECONDS}"
@@ -177,8 +178,10 @@ wait_for_box() {
     sleep "${poll}"
     now="$(box_version)"
     [ -z "${now}" ] && break
-    if [ $((SECONDS - start)) -gt 180 ]; then
-      echo "pi.sh: the box is still up after 180 s: it did not reboot (still ${now}); nothing installed" >&2
+    if [ $((SECONDS - start)) -gt "${down_timeout}" ]; then
+      # the update must not be left to install at some later boot, unchecked by the wait here
+      ssh "${opts[@]}" "root@${TERN_HOST}" "rm -f '/storage/.update/${name}' '/storage/.update/.${name}.part'" || true
+      echo "pi.sh: the box is still up after ${down_timeout} s: it did not reboot (still ${now}); the copy was removed, nothing installed" >&2
       exit 6
     fi
   done
