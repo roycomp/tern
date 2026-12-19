@@ -28,7 +28,7 @@ use crate::library::words;
 use crate::pictures::Pictures;
 use crate::scene::{Backdrop, Fit, GlyphQuad, Kind, Layer, PicKey, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
-use crate::view::{Morph, View};
+use crate::view::{TitleScreen, View};
 
 /// The frame's side margins (inside a TV's overscan-safe area).
 pub const MARGIN: f32 = 96.0;
@@ -1296,7 +1296,7 @@ pub(crate) fn kept_letters(a: &[char], b: &[char]) -> Vec<(usize, usize)> {
 /// other while the rest fade out (the old word's, first) and in (the new one's, last),
 /// carried along by the width's change. Its width.
 #[allow(clippy::too_many_arguments)]
-fn morph_button(
+pub(crate) fn morph_button(
     layer: &mut Layer,
     fonts: &Fonts,
     from: &str,
@@ -1530,20 +1530,6 @@ impl<'a> Words<'a> {
     }
 }
 
-/// The hero's words for `item` at opacity `a` (the ratings' icons white when `mono`).
-#[allow(clippy::too_many_arguments)]
-fn hero_words(
-    layer: &mut Layer,
-    fonts: &Fonts,
-    art: Art,
-    item: &lib::Item,
-    a: f32,
-    dy: f32,
-    mono: bool,
-) {
-    hero_text(layer, fonts, art, &Words::of(item), a, dy, mono, 2);
-}
-
 /// A title's words at opacity `a`, `dy` below the hero's place: its logo (else its title in
 /// large type, the two cross-fading as the logo comes), its facts and ratings on one line,
 /// `lines` lines of its overview.
@@ -1564,7 +1550,9 @@ pub(crate) fn hero_text(
 /// As [`hero_text`], its overview `grow` of the way (0 to 1) from its `lines` lines to its
 /// whole (a film's screen's, [`detail::plot_lines`]): the lines it hadn't come in one after
 /// another, a line it had cut cross-fading into the whole's. How much lower than the
-/// hero's its overview's foot (and so what is under it) now is.
+/// hero's its overview's foot (and so what is under it) now is. Everything of it, the haze
+/// included, is a function of `grow` with no step: the haze's size goes from the card's to
+/// the screen's as `grow` does, whatever line comes or goes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn grown_text(
     layer: &mut Layer,
@@ -1581,9 +1569,11 @@ pub(crate) fn grown_text(
     if a <= 0.01 {
         return 0.0;
     }
+    let grow = grow.clamp(0.0, 1.0);
     // the haze goes under everything of the words: its size is known once they are laid
     // out, so its place in the layer is kept
     let haze_at = layer.shapes.len();
+    // the words' right edge on the card and on the screen (the haze's, `grow` between)
     let mut right = MARGIN;
     let logo = w.logo;
     let shown = match logo {
@@ -1616,6 +1606,7 @@ pub(crate) fn grown_text(
     if logo.is_some() {
         right = right.max(MARGIN + LOGO[2]);
     }
+    let (mut card_right, mut page_right) = (right, right);
     // the facts, then the ratings on the same line
     // (on a film's screen the content's whole width: the hero's line, cut, cross-fading
     // into the whole one as it grows)
@@ -1624,13 +1615,12 @@ pub(crate) fn grown_text(
     let lead = if rw > 0.0 { rw + RATINGS_LEAD } else { 0.0 };
     let fit = |width: f32| fonts.fit(Face::Body, &w.facts, (width - lead).max(200.0));
     let (card, page) = (fit(FACTS_W), fit(VIEW_W - 2.0 * MARGIN));
-    let grow = grow.clamp(0.0, 1.0);
     let both = if card == page || grow <= 0.0 {
-        [(card, 1.0), (String::new(), 0.0)]
+        [(card.clone(), 1.0), (String::new(), 0.0)]
     } else if grow >= 1.0 {
-        [(page, 1.0), (String::new(), 0.0)]
+        [(page.clone(), 1.0), (String::new(), 0.0)]
     } else {
-        [(card, 1.0 - grow), (page, grow)]
+        [(card.clone(), 1.0 - grow), (page.clone(), grow)]
     };
     let mut fw = 0.0;
     for (facts, ink) in &both {
@@ -1648,7 +1638,17 @@ pub(crate) fn grown_text(
         );
         fw += tw * ink;
     }
-    right = right.max(MARGIN + fw);
+    // a line's right end with the ratings after it
+    let ends = |tw: f32| {
+        let x = if tw > 0.0 {
+            MARGIN + tw + RATINGS_LEAD
+        } else {
+            MARGIN
+        };
+        if rated.is_some() { x + rw } else { MARGIN + tw }
+    };
+    card_right = card_right.max(ends(fonts.measure(Face::Body, &card)));
+    page_right = page_right.max(ends(fonts.measure(Face::Body, &page)));
     if let Some(r) = rated {
         let x = if fw > 0.0 {
             MARGIN + fw + RATINGS_LEAD
@@ -1656,14 +1656,20 @@ pub(crate) fn grown_text(
             MARGIN
         };
         ratings(layer, fonts, r, mono, Face::Body, x, HERO_FACTS + dy, a);
-        right = right.max(x + rw);
     }
+    let widest = |ls: &[String]| {
+        ls.iter()
+            .map(|l| MARGIN + fonts.measure(Face::Body, l))
+            .fold(MARGIN, f32::max)
+    };
     let mut foot = HERO_FACTS;
     let mut lower = 0.0;
     match w.overview {
         Some(o) if grow > 0.0 => {
             let was = fonts.wrap(Face::Body, o, OVERVIEW_W, lines);
             let (whole, cut) = detail::plot_lines(fonts, o);
+            card_right = card_right.max(widest(&was));
+            page_right = page_right.max(widest(&whole));
             let open = was.len() as f32 + (whole.len() as f32 - was.len() as f32) * grow;
             let last = whole.len().saturating_sub(1);
             // the hero's lines the whole (wider) doesn't have, going
@@ -1706,7 +1712,7 @@ pub(crate) fn grown_text(
                     None => (open - n as f32).clamp(0.0, 1.0),
                 };
                 if ink * fade > 0.0 {
-                    let lw = text(
+                    text(
                         layer,
                         fonts,
                         Face::Body,
@@ -1715,20 +1721,17 @@ pub(crate) fn grown_text(
                         y,
                         grey(1.0, 0.68 * a * ink * fade),
                     );
-                    right = right.max(MARGIN + lw);
                 }
             }
             foot = HERO_OVERVIEW + (open.max(1.0) - 1.0) * OVERVIEW_LINE;
             lower = (open - lines as f32).max(0.0) * OVERVIEW_LINE;
         }
         Some(o) => {
-            for (n, l) in fonts
-                .wrap(Face::Body, o, OVERVIEW_W, lines)
-                .iter()
-                .enumerate()
-            {
+            let was = fonts.wrap(Face::Body, o, OVERVIEW_W, lines);
+            card_right = card_right.max(widest(&was));
+            for (n, l) in was.iter().enumerate() {
                 foot = HERO_OVERVIEW + n as f32 * OVERVIEW_LINE;
-                let lw = text(
+                text(
                     layer,
                     fonts,
                     Face::Body,
@@ -1737,11 +1740,11 @@ pub(crate) fn grown_text(
                     HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE,
                     grey(1.0, 0.68 * a),
                 );
-                right = right.max(MARGIN + lw);
             }
         }
         None => {}
     }
+    let right = card_right + (page_right - card_right) * grow;
     // from the logo's place (the title's top, without one) to the last line's descenders
     let top = if logo.is_some() {
         LOGO[1]
@@ -1766,53 +1769,100 @@ pub(crate) fn haze(rect: [f32; 4], a: f32) -> Shape {
     )
 }
 
-/// The hero: its words (cross-fading from the hero before it as it changes, `mix` 0 to 1),
-/// then Play (Resume, for an item in progress) and Details; the next hero's logo asked
-/// ahead, unseen.
+/// What a hero shows (a shelf's, Explore's): the title's words, the one before it and how
+/// far the change from it has come (0 to 1: the words cross-fade), the next one's logo
+/// (asked ahead, unseen), Play's word and whether it can play.
+pub(crate) struct HeroShows<'a> {
+    pub now: Words<'a>,
+    pub was: Option<Words<'a>>,
+    pub mix: f32,
+    pub upcoming_logo: Option<PictureId>,
+    pub play: &'static str,
+    pub playable: bool,
+}
+
+/// A title's screen that holds the hero's cluster as it morphs (opened by the hero's
+/// Details, or going back to it), by what it does with the cluster: a film's carries it to
+/// its top half, its overview opening and its Details becoming Options; an Explore title's
+/// the same, its buttons cross-fading into the screen's (Request); a show's lifts it out of
+/// the frame's top as it fades, the episodes coming up under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    Film,
+    Title,
+    Show,
+}
+
+impl Held {
+    pub(crate) fn of(t: &crate::view::TitleScreen) -> Held {
+        match t {
+            crate::view::TitleScreen::Film(_) => Held::Film,
+            crate::view::TitleScreen::Title(_) => Held::Title,
+            crate::view::TitleScreen::Show(_) => Held::Show,
+        }
+    }
+}
+
+/// How much of an Explore title's own buttons (Request, and the rest) shows as its details
+/// open from Explore's hero, `p` of the way: they come in over the middle of the way, once
+/// the hero's Play and Details ([`go_out`]) are gone, so the two rows are never drawn over
+/// each other; going back, the same backwards.
+pub(crate) fn come_in(p: f32) -> f32 {
+    smooth(0.35, 0.7, p)
+}
+
+/// How much of the hero's Play and Details shows as an Explore title's details open from
+/// it, `p` of the way: gone over the first third.
+pub(crate) fn go_out(p: f32) -> f32 {
+    1.0 - smooth(0.0, 0.35, p)
+}
+
+/// How much of the hero's cluster shows as a show's screen held from it is `p` open: it
+/// fades out as it lifts.
+pub(crate) fn lifted(p: f32) -> f32 {
+    1.0 - smooth(0.0, 0.7, p)
+}
+
+/// The hero (its words cross-fading from the one before as it changes; Play, or Resume, and
+/// Details), `dy` below its place; `held`, the title's screen holding it and how far open
+/// that is (0 to 1: the hero's own place at 0).
 #[allow(clippy::too_many_arguments)]
 fn hero(
     layer: &mut Layer,
     fonts: &Fonts,
     view: &View,
     art: Art,
-    item: &lib::Item,
-    was: Option<&lib::Item>,
-    mix: f32,
-    upcoming: Option<&lib::Item>,
-    play: &str,
+    shows: &HeroShows,
     dy: f32,
     mono: bool,
+    held: Option<(Held, f32)>,
 ) {
-    match was.filter(|_| mix < 0.5) {
-        Some(w) => hero_words(layer, fonts, art, w, 1.0 - 2.0 * mix, dy, mono),
-        None if was.is_some() => hero_words(
-            layer,
-            fonts,
-            art,
-            item,
-            (2.0 * mix - 1.0).min(1.0),
-            dy,
-            mono,
-        ),
-        None => {}
-    }
-    // back from its film's screen: the cluster coming down from the screen's top half to
-    // its place, the overview closing to its two lines, the buttons with it
-    let grow = if was.is_none() {
-        1.0 - view.morphing(Morph::ToHero)
-    } else {
-        0.0
+    let (s0, g0) = (layer.shapes.len(), layer.glyphs.len());
+    let held = held.filter(|(_, p)| *p > 0.0);
+    // a film's screen and an Explore title's carry the cluster to their top half, its
+    // overview opening; a show's lifts it away
+    let (grow, dy) = match held {
+        Some((Held::Film | Held::Title, p)) => (p, dy + (detail::REST_DY - dy) * p),
+        Some((Held::Show, p)) => (0.0, dy + (detail::REST_DY - dy) * p),
+        None => (0.0, dy),
     };
-    let dy = dy + (detail::REST_DY - dy) * grow;
-    let lower = if was.is_none() {
-        grown_text(layer, fonts, art, &Words::of(item), 1.0, dy, mono, 2, grow)
-    } else {
-        0.0
-    };
-    if let Some(id) = upcoming
-        .and_then(|u| u.artwork.as_deref())
-        .and_then(|w| w.logo)
+    let mut lower = 0.0;
+    match shows
+        .was
+        .as_ref()
+        .filter(|_| shows.mix < 0.5 && held.is_none())
     {
+        Some(w) => hero_text(layer, fonts, art, w, 1.0 - 2.0 * shows.mix, dy, mono, 2),
+        None => {
+            let a = if shows.was.is_some() && held.is_none() {
+                (2.0 * shows.mix - 1.0).min(1.0)
+            } else {
+                1.0
+            };
+            lower = grown_text(layer, fonts, art, &shows.now, a, dy, mono, 2, grow);
+        }
+    }
+    if let Some(id) = shows.upcoming_logo {
         picture(
             layer,
             art,
@@ -1824,7 +1874,93 @@ fn hero(
             0.0,
         );
     }
-    hero_buttons(layer, fonts, view, play, true, dy + lower);
+    let (b0, c0) = (layer.shapes.len(), layer.glyphs.len());
+    // Details: Options becoming Details again as a film's screen closes into the card
+    let morph = match held {
+        Some((Held::Film, p)) => 1.0 - p,
+        Some((Held::Title | Held::Show, _)) | None => 1.0,
+    };
+    hero_buttons(
+        layer,
+        fonts,
+        view,
+        shows.play,
+        shows.playable,
+        dy + lower,
+        morph,
+    );
+    match held {
+        // an Explore title's buttons come in where these go (the screen draws them)
+        Some((Held::Title, p)) => dim_since(layer, b0, c0, go_out(p)),
+        Some((Held::Show, p)) => dim_since(layer, s0, g0, lifted(p)),
+        Some((Held::Film, _)) | None => {}
+    }
+}
+
+/// The hero's cluster of the tab shown (a shelf's, Explore's), in a layer of its own: held
+/// ([`HERO_HOLD`]), with the focus on it, through the change to the screen its Details
+/// opens, which draws it in the same place. `held`: the title's screen holding it and how
+/// far open (`View::held_closing` going back; a show's screen draws it as it comes). None
+/// with no hero.
+pub(crate) fn hero_layer(
+    fonts: &Fonts,
+    home: &Home,
+    view: &View,
+    art: Art,
+    held: Option<(Held, f32)>,
+) -> Option<Layer> {
+    let (shows, fade) = match home.tab.shelf() {
+        Some(k) => {
+            let c = home.content.get(k)?;
+            let item = home.hero()?;
+            let was = row_item(c, view.hero_was[k]).filter(|w| w.id != item.id);
+            let upcoming = row_item(c, home.upcoming_hero(k));
+            let shows = HeroShows {
+                now: Words::of(item),
+                was: was.map(Words::of),
+                mix: view.hero_mix[k].value.clamp(0.0, 1.0),
+                upcoming_logo: upcoming
+                    .and_then(|u| u.artwork.as_deref())
+                    .and_then(|w| w.logo),
+                play: home.hero_play().map_or(crate::home::PLAY, |(w, _)| w),
+                playable: true,
+            };
+            (shows, FADE)
+        }
+        None if home.tab == Tab::Explore => (explore::hero_shows(home, view)?, explore::PAGE_FADE),
+        None => return None,
+    };
+    let mut h = Layer {
+        // nothing under the bar as the page rises; none while a title's screen carries the
+        // cluster above it
+        fade: if held.is_some_and(|(_, p)| p > 0.0) {
+            None
+        } else {
+            Some(fade)
+        },
+        ..Layer::new()
+    };
+    if matches!(home.focus, Focus::Hero(_)) {
+        h.hold = HERO_HOLD;
+    }
+    // it sits just above the rows, and moves up with them
+    hero(
+        &mut h,
+        fonts,
+        view,
+        art,
+        &shows,
+        view.peek.value,
+        home.ratings_mono,
+        held,
+    );
+    Some(h)
+}
+
+/// The title's screen going back into the hero's cluster, holding it, and how far open it
+/// still is.
+pub(crate) fn held_closing(view: &View) -> Option<(Held, f32)> {
+    view.held_closing().map(|(t, p)| (Held::of(t), p))
 }
 
 /// The hero's Play button's word: Resume for an item in progress.
@@ -1836,7 +1972,7 @@ pub(crate) fn play_word(item: Option<&lib::Item>) -> &'static str {
 }
 
 /// The hero's two buttons, `dy` below their place: Play (its word `play`, dimmed unless
-/// `playable`) and Details.
+/// `playable`) and Details (`morph` of the way from Options: 1, Details).
 pub(crate) fn hero_buttons(
     layer: &mut Layer,
     fonts: &Fonts,
@@ -1844,6 +1980,7 @@ pub(crate) fn hero_buttons(
     play: &str,
     playable: bool,
     dy: f32,
+    morph: f32,
 ) {
     let by = HERO_BUTTONS + dy;
     let ink = if playable { 1.0 } else { DIMMED };
@@ -1865,7 +2002,7 @@ pub(crate) fn hero_buttons(
         MARGIN + w + 22.0,
         by,
         view.hero[1].value,
-        view.morphing(Morph::ToHero),
+        morph,
     );
 }
 
@@ -2005,34 +2142,8 @@ fn shelf(
         return Vec::new();
     }
     // the hero in a layer of its own: held, with the focus on it, through the change to
-    // its film's screen, which draws it in the same place
-    let held = home.hero().map(|item| {
-        let mut h = Layer {
-            fade: Some(FADE),
-            ..Layer::new()
-        };
-        if matches!(home.focus, Focus::Hero(_)) {
-            h.hold = HERO_HOLD;
-        }
-        let was = row_item(c, view.hero_was[k]).filter(|w| w.id != item.id);
-        let upcoming = row_item(c, home.upcoming_hero(k));
-        let play = home.hero_play().map_or(crate::home::PLAY, |(w, _)| w);
-        hero(
-            &mut h,
-            fonts,
-            view,
-            art,
-            item,
-            was,
-            view.hero_mix[k].value.clamp(0.0, 1.0),
-            upcoming,
-            play,
-            // it sits just above the rows, and moves up with them
-            view.peek.value,
-            home.ratings_mono,
-        );
-        h
-    });
+    // the screen its Details opens, which draws it in the same place
+    let held = hero_layer(fonts, home, view, art, held_closing(view));
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
         Focus::Row { .. }
@@ -2604,7 +2715,17 @@ pub fn scene_with(
     }
     if d > 0.0 {
         layers.extend(detail::layers(fonts, home, view, art, d));
-        layers.extend(explore::detail_layers(fonts, home, art, d));
+        layers.extend(explore::detail_layers(fonts, home, view, art, d));
+    }
+    // a title's screen going back (Back from it): its lower part going down out of the
+    // frame, its cluster to the hero's place (the hero's own, held, draws it there)
+    if let Some((t, p)) = view.closing() {
+        let cluster = !view.morph_held;
+        layers.extend(match t {
+            TitleScreen::Film(v) => detail::screen(fonts, home, art, v, p, 1.0, cluster),
+            TitleScreen::Title(v) => explore::title_screen(fonts, home, view, art, v, p, 1.0),
+            TitleScreen::Show(v) => show::screen(fonts, home, view, art, v, p, 1.0, false),
+        });
     }
     // the wizard over everything: Home fades out beneath it, its bar too (and under a
     // wizard's part on the TV, Settings' pane, the bar)

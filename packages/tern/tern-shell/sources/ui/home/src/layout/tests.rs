@@ -1212,7 +1212,11 @@ fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_stays_
     let ink = play_ink(&s, &f).expect("Play drawn");
     assert!((ink - 0.45).abs() < 0.01, "dimmed: {ink}");
     // the switch: its own layer, held through a change of half, above the hero's words
-    let switch = s.layers.iter().find(|l| l.hold != 0).expect("the switch");
+    let switch = s
+        .layers
+        .iter()
+        .find(|l| l.hold != 0 && l.hold != HERO_HOLD)
+        .expect("the switch");
     assert!(switch.alpha > 0.99);
     let top = |l: &Layer| l.shapes.iter().map(|s| s.y).fold(f32::MAX, f32::min);
     let bottom = |l: &Layer| {
@@ -1224,7 +1228,8 @@ fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_stays_
     };
     let words_top = s
         .layers
-        .first()
+        .iter()
+        .find(|l| l.hold == HERO_HOLD)
         .map(|l| l.glyphs.iter().map(|g| g.y).fold(f32::MAX, f32::min))
         .unwrap_or(0.0);
     assert!(
@@ -1247,7 +1252,7 @@ fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_stays_
     let switch = on_row
         .layers
         .iter()
-        .find(|l| l.hold != 0)
+        .find(|l| l.hold != 0 && l.hold != HERO_HOLD)
         .expect("the switch");
     assert!(switch.alpha > 0.99);
     assert_eq!((top(switch), bottom(switch)), place);
@@ -2185,9 +2190,8 @@ fn the_film_s_screen_starts_as_the_hero_s_card_and_rests_in_two_halves() {
     assert!(ga.len() > 150, "the words: {}", ga.len());
     assert_eq!(ka, kb);
     assert_eq!(ga, gb);
-    // the pane below the frame, out of sight
-    let ([_, py, _, _], _) = pane(&start).expect("the pane");
-    assert!(py >= VIEW_H, "{py}");
+    // the pane not drawn yet: it would be below the frame
+    assert!(pane(&start).is_none());
     // at rest, at 1080p and at 2160p (each place twice its 1080p one)
     let rest = scene(&screen, &settled(&screen), &f, NOW, Transfer::Sdr);
     halves(&rest, 1.0);
@@ -2214,7 +2218,7 @@ fn the_film_s_screen_starts_as_the_hero_s_card_and_rests_in_two_halves() {
 fn halves(s: &Scene, scale: f32) {
     use super::detail::{HALF, PANEL_FOOT, TOP};
     let (w, h) = (VIEW_W * scale, VIEW_H * scale);
-    let l = held(s);
+    let l = cluster(s);
     let top_half = l
         .glyphs
         .iter()
@@ -2254,7 +2258,12 @@ fn halves(s: &Scene, scale: f32) {
     let words = s
         .layers
         .iter()
-        .find(|l| l.rises)
+        .find(|l| {
+            l.rises
+                && l.shapes
+                    .iter()
+                    .any(|x| x.kind == Kind::Glass && x.w > 1000.0)
+        })
         .map(|l| l.glyphs.clone())
         .unwrap_or_default();
     assert!(words.len() > 50, "{}", words.len());
@@ -2855,7 +2864,7 @@ fn the_cluster_rises_and_the_pane_comes_up_from_below_as_details_becomes_options
         v.step(t);
         let s = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
         let y = second_button(&held(&s)).y;
-        let ([_, py, _, _], a) = pane(&s).expect("the pane");
+        let ([_, py, _, _], a) = pane(&s).unwrap_or(([0.0, VIEW_H + 60.0, 0.0, 0.0], 1.0));
         // both only go up, together; the pane moves, it doesn't fade
         assert!(y <= was_y + 0.01, "{ms} ms");
         assert!(py <= was_p + 0.01, "{ms} ms");
@@ -3176,4 +3185,361 @@ fn a_library_show_s_request_more_sits_at_its_bar_s_right_and_the_bar_makes_room(
     ends.sort_by(f32::total_cmp);
     ends.dedup_by(|a, b| (*a - *b).abs() < 1.0);
     assert!(ends.len() >= 3, "Options, the bar, Request more: {ends:?}");
+}
+
+/// The front end's loop, a millisecond a frame: Home, its view, the clock and the frame
+/// last drawn (what fades out at a change of screen).
+struct Run {
+    h: Home,
+    v: View,
+    t: Duration,
+    last: Scene,
+}
+
+impl Run {
+    fn new(h: Home, f: &Fonts) -> Run {
+        let mut v = settled(&h);
+        v.restart(NOW);
+        let last = scene(&h, &v, f, NOW, Transfer::Sdr);
+        Run { h, v, t: NOW, last }
+    }
+
+    /// The next frame, as the front draws it.
+    fn frame(&mut self, f: &Fonts) -> Scene {
+        self.t += Duration::from_millis(1);
+        self.v.sync(&self.h, self.t);
+        if self.v.leaving() {
+            self.v.leave(Some(self.last.clone()));
+        }
+        self.v.step(self.t);
+        let s = self
+            .v
+            .blend(scene(&self.h, &self.v, f, self.t, Transfer::Sdr));
+        self.last = s.clone();
+        s
+    }
+
+    fn key(&mut self, k: Key) {
+        self.h.key(k, false, self.t);
+    }
+
+    /// How far open the film's screen is (going back: the one going).
+    fn open(&self) -> f32 {
+        match self.v.closing() {
+            Some((_, p)) => p,
+            None => self
+                .v
+                .openness(self.h.detail.as_ref().is_some_and(|d| d.open)),
+        }
+    }
+
+    /// Frames until nothing moves (`max` at most), each with how far open it was.
+    fn settle(&mut self, f: &Fonts, max: usize) -> Vec<(f32, Scene)> {
+        let mut out = Vec::new();
+        for _ in 0..max {
+            let s = self.frame(f);
+            out.push((self.open(), s));
+            if !self.v.animating() {
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// The cluster a title's screen and its hero share in `s`: the hero's held one, else the
+/// screen's own (it rises, and isn't the pane).
+fn cluster(s: &Scene) -> Layer {
+    if let Some(l) = s.layers.iter().find(|l| l.hold == HERO_HOLD) {
+        return l.clone();
+    }
+    s.layers
+        .iter()
+        .find(|l| {
+            l.rises
+                && !l
+                    .shapes
+                    .iter()
+                    .any(|x| x.kind == Kind::Glass && x.w > 1000.0)
+        })
+        .cloned()
+        .expect("the cluster")
+}
+
+/// What moves through a title's screen's morph, in `s`: Play's capsule, the second
+/// button's (Details or Options), the haze under the words, the pane (where it would be
+/// below the frame, while not drawn).
+fn shared_rects(s: &Scene) -> Vec<[f32; 4]> {
+    let l = cluster(s);
+    let mut buttons: Vec<[f32; 4]> = l
+        .shapes
+        .iter()
+        .filter(|x| x.kind == Kind::Glass && (x.h - BUTTON_H).abs() < BUTTON_H * 0.1)
+        .map(|x| [x.x, x.y, x.w, x.h])
+        .collect();
+    buttons.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(buttons.len(), 2, "Play and the second button");
+    let haze = l
+        .shapes
+        .iter()
+        .find(|x| x.kind == Kind::Shadow)
+        .map(|x| [x.x, x.y, x.w, x.h])
+        .expect("the haze");
+    let below = super::detail::panel_top(0.0);
+    let pane = pane(s).map_or(
+        [MARGIN, below, VIEW_W - 2.0 * MARGIN, super::detail::PANEL_H],
+        |p| p.0,
+    );
+    vec![buttons[0], buttons[1], haze, pane]
+}
+
+/// What the cluster draws, to compare two frames: its shapes (kind, place, opacity) and its
+/// glyphs (place, glyph, ink), those that show, in an order of their own.
+type Drawn = (Vec<(String, [i64; 5])>, Vec<[i64; 7]>);
+
+fn drawn(l: &Layer) -> Drawn {
+    let r = |v: f32| (v * 100.0).round() as i64;
+    let mut shapes: Vec<(String, [i64; 5])> = l
+        .shapes
+        .iter()
+        .filter(|x| x.opacity > 0.001)
+        .map(|x| {
+            (
+                format!("{:?}", x.kind),
+                [r(x.x), r(x.y), r(x.w), r(x.h), r(x.opacity)],
+            )
+        })
+        .collect();
+    shapes.sort();
+    let mut glyphs: Vec<[i64; 7]> = l
+        .glyphs
+        .iter()
+        .filter(|g| g.color[3] > 0.002)
+        .map(|g| {
+            [
+                r(g.x),
+                r(g.y),
+                i64::from(g.atlas[0]),
+                i64::from(g.atlas[1]),
+                // ink to a hundredth
+                (g.color[3] * 100.0).round() as i64,
+                0,
+                0,
+            ]
+        })
+        .collect();
+    glyphs.sort();
+    (shapes, glyphs)
+}
+
+/// Every rectangle of `frames` moves one way only through them (from `from` on), and by no
+/// more in a millisecond than the hero's spring moves its whole way at its fastest (its
+/// peak speed is ω/e of the way a second; a margin for the words' whole pixels).
+fn smooth_through(frames: &[(f32, Scene)], from: usize) {
+    // the cluster and the pane move, never fade
+    for (p, s) in frames {
+        assert_eq!(cluster(s).alpha, 1.0, "the cluster at {p}");
+        assert!(pane(s).is_none_or(|(_, a)| a == 1.0), "the pane at {p}");
+    }
+    let rects: Vec<Vec<[f32; 4]>> = frames.iter().map(|(_, s)| shared_rects(s)).collect();
+    let fast = crate::motion::speed::HERO_MOVE / std::f32::consts::E / 1000.0;
+    // each one's whole way, shut to open (a part of it may be all a path goes)
+    let f = fonts();
+    let (card, screen) = hero_and_screen();
+    let (a, b) = (
+        shared_rects(&scene(&card, &settled(&card), &f, NOW, Transfer::Sdr)),
+        shared_rects(&scene(&screen, &settled(&screen), &f, NOW, Transfer::Sdr)),
+    );
+    for e in 0..rects[0].len() {
+        for c in 0..4 {
+            let path: Vec<f32> = rects.iter().map(|r| r[e][c]).collect();
+            let way = path
+                .last()
+                .map_or(0.0, |b| b - path[from.min(path.len() - 1)]);
+            let reach = path
+                .iter()
+                .fold((a[e][c] - b[e][c]).abs(), |m, v| m.max((v - path[0]).abs()))
+                .max(1.0);
+            // turned round at `from`, it may go on the old way a little (it keeps its speed)
+            // before it comes back: one turn at most, then one way only
+            let mut turns = 0;
+            let mut last_way = 0.0f32;
+            for (i, w) in path.windows(2).enumerate() {
+                let step = w[1] - w[0];
+                assert!(
+                    step.abs() <= fast * reach * 1.15 + 1.0,
+                    "element {e}.{c}: a step of {step} at frame {i} (of {reach} in all)"
+                );
+                if step.abs() < 0.01 {
+                    continue;
+                }
+                if i >= from && last_way != 0.0 && step * last_way < 0.0 {
+                    turns += 1;
+                }
+                if i < from {
+                    assert!(
+                        from > 0 || step * way >= -0.01,
+                        "element {e}.{c} turns back at frame {i}: {step} against {way}"
+                    );
+                }
+                last_way = step;
+            }
+            let allowed = if from > 0 { 1 } else { 0 };
+            assert!(turns <= allowed, "element {e}.{c} turns {turns} times");
+        }
+    }
+}
+
+/// `s` and `card` show the same: every layer's shapes and glyphs where they are, at the
+/// same opacity, and the same background.
+fn alike(s: &Scene, card: &Scene) {
+    assert_eq!(places(s), places(card));
+    let alphas = |s: &Scene| -> Vec<i64> {
+        s.layers
+            .iter()
+            .map(|l| (l.alpha * 1000.0).round() as i64)
+            .collect()
+    };
+    assert_eq!(alphas(s), alphas(card));
+    assert_eq!(s.background, card.background);
+}
+
+/// The film's screen opened from the hero at `p` of the way, drawn as it opens.
+fn opened_at(card: &Home, screen: &Home, f: &Fonts, p: f32) -> Scene {
+    let mut v = settled(card);
+    v.step(NOW);
+    v.sync(screen, NOW);
+    v.morph.value = p;
+    scene(screen, &v, f, NOW, Transfer::Sdr)
+}
+
+#[test]
+fn back_from_a_film_s_details_is_its_opening_run_backwards_with_no_step() {
+    let f = fonts();
+    let (card, screen) = hero_and_screen();
+    let mut run = Run::new(hero_and_screen().0, &f);
+    let rest_card = run.frame(&f);
+    run.key(Key::Select);
+    let opening = run.settle(&f, 3000);
+    assert!(opening.len() > 100, "{}", opening.len());
+    smooth_through(&opening, 0);
+    assert!(opening.iter().all(|(_, s)| cluster(s).alpha == 1.0));
+    // Back: the film's screen goes back into the hero's card
+    run.key(Key::Back);
+    assert!(run.h.detail.is_none());
+    let closing = run.settle(&f, 3000);
+    assert!(closing.len() > 100, "{}", closing.len());
+    assert_eq!(
+        run.h.focus,
+        Focus::Hero(crate::home::HeroButton::Details),
+        "the focus back on Details"
+    );
+    // its first frame takes up where the screen at rest was, no step
+    let rest = shared_rects(&opening.last().expect("frames").1);
+    let first = shared_rects(&closing[0].1);
+    for (a, b) in rest.iter().zip(&first) {
+        for c in 0..4 {
+            assert!((a[c] - b[c]).abs() < 4.0, "{a:?} then {b:?}");
+        }
+    }
+    smooth_through(&closing, 0);
+    // every frame of it is the opening's frame as far open, to the hundredth of a pixel
+    let mut checked = 0;
+    for (p, s) in closing.iter().step_by(7) {
+        if *p <= 0.0 || *p >= 1.0 {
+            continue;
+        }
+        let open = opened_at(&card, &screen, &f, *p);
+        assert_eq!(drawn(&cluster(s)), drawn(&cluster(&open)), "at {p}");
+        // nothing of it hidden under the bar's fade as it comes down from the top half, and
+        // none of it faded: the one cluster, held
+        assert_eq!(cluster(s).fade, None, "at {p}");
+        assert_eq!(cluster(s).alpha, 1.0, "at {p}");
+        assert_eq!(pane(s).map(|x| x.0), pane(&open).map(|x| x.0), "at {p}");
+        checked += 1;
+    }
+    assert!(checked > 20, "{checked}");
+    // and its last frame is the card as it was
+    alike(&closing.last().expect("frames").1, &rest_card);
+}
+
+#[test]
+fn back_or_details_part_way_turns_the_morph_round_from_where_it_is() {
+    let f = fonts();
+    let (card, _) = hero_and_screen();
+    let mut run = Run::new(card, &f);
+    let rest_card = run.frame(&f);
+    run.key(Key::Select);
+    let mut frames = Vec::new();
+    while run.open() < 0.4 {
+        let s = run.frame(&f);
+        frames.push((run.open(), s));
+    }
+    // Back part way through the opening: it goes back from there
+    let turned = frames.len();
+    run.key(Key::Back);
+    frames.extend(run.settle(&f, 3000));
+    smooth_through(&frames, turned + 1);
+    alike(&frames.last().expect("frames").1, &rest_card);
+    // Details again part way through going back: it opens again from there
+    run.key(Key::Select);
+    run.settle(&f, 3000);
+    let rest_screen = run.last.clone();
+    run.key(Key::Back);
+    let mut frames = Vec::new();
+    while run.open() > 0.5 {
+        let s = run.frame(&f);
+        frames.push((run.open(), s));
+    }
+    let turned = frames.len();
+    run.key(Key::Select);
+    assert!(run.h.detail.as_ref().is_some_and(|d| d.open));
+    frames.extend(run.settle(&f, 3000));
+    smooth_through(&frames, turned + 1);
+    assert_eq!(
+        shared_rects(&frames.last().expect("frames").1),
+        shared_rects(&rest_screen)
+    );
+}
+
+#[test]
+fn a_film_from_a_tile_shows_its_hero_and_its_details_slide_in_and_out_on_details_and_back() {
+    let f = fonts();
+    let mut h = home(10);
+    h.key(Key::Down, false, NOW);
+    h.key(Key::Down, false, NOW);
+    let mut run = Run::new(h, &f);
+    run.key(Key::Select);
+    let d = run.h.detail.as_ref().expect("the film's screen");
+    assert!(!d.open && !d.from_hero, "its hero first, not its details");
+    run.settle(&f, 3000);
+    let hero = run.last.clone();
+    // the title's hero: Play and Details, its cluster where the hero's is, nothing below
+    assert!(pane(&hero).is_none());
+    assert_eq!(
+        second_button(&cluster(&hero)).y,
+        HERO_BUTTONS + super::detail::DOWN
+    );
+    // Details: the details slide in, nothing cross-fades
+    run.key(Key::Right);
+    run.settle(&f, 3000);
+    let on_details = run.last.clone();
+    run.key(Key::Select);
+    let opening = run.settle(&f, 3000);
+    assert!(opening.len() > 100);
+    for (_, s) in &opening {
+        assert!(s.layers.iter().all(|l| l.alpha > 0.999), "nothing fades");
+    }
+    smooth_through(&opening, 0);
+    halves(&run.last, 1.0);
+    // Back: the exact reverse, to the title's hero as it was
+    run.key(Key::Back);
+    assert!(run.h.detail.as_ref().is_some_and(|d| !d.open));
+    let closing = run.settle(&f, 3000);
+    smooth_through(&closing, 0);
+    assert_eq!(
+        shared_rects(&closing.last().expect("frames").1),
+        shared_rects(&on_details)
+    );
+    alike(&closing.last().expect("frames").1, &on_details);
 }

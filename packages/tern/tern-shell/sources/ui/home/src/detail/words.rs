@@ -49,6 +49,45 @@ pub fn film_facts(d: &Details, file: Option<&FileInfo>) -> Vec<Fact> {
     out
 }
 
+/// An Explore title's facts (one the library hasn't), those it has, in order: a film's as
+/// [`film_facts`], a show's creators, seasons, years and certification; then who is in it.
+pub fn title_facts(shows: bool, d: &Details) -> Vec<Fact> {
+    let mut out = if shows {
+        let mut out = Vec::new();
+        let by: Vec<&String> = if d.creators.is_empty() {
+            d.directors.iter().collect()
+        } else {
+            d.creators.iter().collect()
+        };
+        if !by.is_empty() {
+            let names: Vec<&str> = by.iter().map(|s| s.as_str()).collect();
+            out.push(("Created by", names.join(", ")));
+        }
+        if let Some(n) = d.seasons.filter(|n| *n > 0) {
+            out.push(("Seasons", n.to_string()));
+        }
+        if let Some(y) = d.year {
+            let years = match d.last_year {
+                Some(last) if last != y => format!("{y}\u{2013}{last}"),
+                Some(_) => y.to_string(),
+                None => format!("{y}\u{2013}"),
+            };
+            out.push(("Aired", years));
+        }
+        if let Some(c) = d.certification.as_ref().filter(|c| !c.trim().is_empty()) {
+            out.push(("Rated", c.clone()));
+        }
+        out
+    } else {
+        film_facts(d, None)
+    };
+    if !d.cast.is_empty() {
+        let names: Vec<&str> = d.cast.iter().take(6).map(|c| c.name.as_str()).collect();
+        out.push(("With", names.join(", ")));
+    }
+    out
+}
+
 /// A container's name: `Matroska`, `MP4`.
 pub fn container(name: &str) -> String {
     let first = name.split(',').next().unwrap_or(name);

@@ -107,6 +107,9 @@ pub struct ShowView {
     pub menu: Option<Options>,
     /// The show's artwork to choose from, over the screen.
     pub art: Option<ArtView>,
+    /// Opened by a hero's Details: the hero's cluster held as the screen comes
+    /// (`crate::view::Morph`).
+    pub from_hero: bool,
 }
 
 /// Where the episode to watch next is: the one in progress, else the first not watched,
@@ -155,6 +158,7 @@ impl ShowView {
             more_offered: false,
             menu: None,
             art: None,
+            from_hero: false,
         };
         Some((v, Step::Ask(show)))
     }

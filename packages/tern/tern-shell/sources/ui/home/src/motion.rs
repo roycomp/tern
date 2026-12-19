@@ -35,6 +35,9 @@ pub struct Spring {
     pub velocity: f32,
     pub target: f32,
     omega: f32,
+    /// What counts as "there", in its own units: the distance and the speed under which it
+    /// rests on its target.
+    rest: (f32, f32),
 }
 
 /// Close enough to call it settled: a twentieth of a pixel, and slower than a pixel a second.
@@ -49,6 +52,18 @@ impl Spring {
             velocity: 0.0,
             target: value,
             omega,
+            rest: (SETTLE_DISTANCE, SETTLE_SPEED),
+        }
+    }
+
+    /// As [`Spring::new`], for a fraction (0 to 1) that carries something across hundreds
+    /// of pixels (a screen's morph): it rests only within a ten-thousandth of its target (a
+    /// tenth of a pixel over 1000), not a twentieth of the whole way, so nothing jumps the
+    /// last stretch as it comes to rest.
+    pub fn fraction(value: f32, omega: f32) -> Spring {
+        Spring {
+            rest: (1e-4, 2e-3),
+            ..Spring::new(value, omega)
         }
     }
 
@@ -86,7 +101,7 @@ impl Spring {
     }
 
     pub fn settled(&self) -> bool {
-        (self.value - self.target).abs() < SETTLE_DISTANCE && self.velocity.abs() < SETTLE_SPEED
+        (self.value - self.target).abs() < self.rest.0 && self.velocity.abs() < self.rest.1
     }
 }
 
@@ -128,6 +143,25 @@ mod tests {
         let path = run(&mut s, 0.125);
         assert!(*path.last().expect("frames") > 60.0, "{path:?}");
         assert!(path[0] > 1.0 && path[0] < 15.0, "eases in: {}", path[0]);
+    }
+
+    #[test]
+    fn a_fraction_comes_to_rest_with_no_step_over_a_thousand_pixels() {
+        let mut s = Spring::fraction(0.0, speed::HERO_MOVE);
+        s.to(1.0);
+        let mut was = 0.0;
+        for _ in 0..240 {
+            s.step(FRAME);
+            // never back; and the frame that comes to rest moves under a pixel over 1000
+            // (the spring's own step, then a tenth of a pixel onto the target)
+            assert!((s.value - was) * 1000.0 >= -0.001);
+            if s.settled() {
+                assert!((1.0 - was) * 1000.0 < 1.0, "{was}");
+                break;
+            }
+            was = s.value;
+        }
+        assert!(s.settled(), "at rest within four seconds");
     }
 
     #[test]

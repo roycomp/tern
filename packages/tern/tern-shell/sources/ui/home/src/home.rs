@@ -1869,13 +1869,46 @@ impl Home {
             if repeat {
                 return Vec::new();
             }
-            if matches!(Cmd::of(key), Cmd::Back) {
-                self.explore_detail = None;
-                self.requests.close();
-                return Vec::new();
-            }
-            if !matches!(Cmd::of(key), Cmd::Ok) {
-                return Vec::new();
+            let (open, on_details, from_hero) = (d.open, d.on_details, d.from_hero);
+            match Cmd::of(key) {
+                // back from the details to the title's hero, when the screen began as it
+                Cmd::Back if open && !from_hero => {
+                    if let Some(d) = self.explore_detail.as_mut() {
+                        d.open = false;
+                    }
+                    return Vec::new();
+                }
+                Cmd::Back => {
+                    self.explore_detail = None;
+                    self.requests.close();
+                    return Vec::new();
+                }
+                Cmd::Left | Cmd::Right => {
+                    if let Some(d) = self.explore_detail.as_mut() {
+                        d.on_details = Cmd::of(key) == Cmd::Right;
+                    }
+                    return Vec::new();
+                }
+                Cmd::Ok if on_details && !open => {
+                    if let Some(d) = self.explore_detail.as_mut() {
+                        d.open = true;
+                    }
+                    return Vec::new();
+                }
+                Cmd::Ok if on_details => {
+                    self.toast("A title not in your library has no options", now);
+                    return Vec::new();
+                }
+                Cmd::Ok => {}
+                Cmd::Up
+                | Cmd::Down
+                | Cmd::Play
+                | Cmd::PlayPause
+                | Cmd::Pause
+                | Cmd::Stop
+                | Cmd::Forward
+                | Cmd::Rewind
+                | Cmd::Other => return Vec::new(),
             }
             self.requests.follow(Some((kind, tmdb)));
             if self.requests.more(kind, tmdb) {
@@ -2459,18 +2492,20 @@ impl Home {
                 }
             }
             Cmd::Ok if b == HeroButton::Details => {
-                // the hero's own screen, in progress or not
-                if self.tab == Tab::Explore {
-                    if let Some(e) = self.explore.hero_item().cloned() {
-                        return self.open_explore(e, Open::Details, now);
+                // the hero's own screen, in progress or not, its cluster held as it comes
+                let out = if self.tab == Tab::Explore {
+                    match self.explore.hero_item().cloned() {
+                        Some(e) => self.open_explore(e, Open::Details, now),
+                        None => return Vec::new(),
                     }
-                } else if let Some(i) = self.hero().cloned() {
-                    let out = self.open_details(&i, now);
-                    if let Some(d) = self.detail.as_mut() {
-                        d.opened_from_hero();
+                } else {
+                    match self.hero().cloned() {
+                        Some(i) => self.open_details(&i, now),
+                        None => return Vec::new(),
                     }
-                    return out;
-                }
+                };
+                self.opened_from_hero();
+                return out;
             }
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
                 if self.tab == Tab::Explore {
@@ -2838,6 +2873,20 @@ impl Home {
         }
     }
 
+    /// The title's screen just opened was opened by the hero's Details: the hero's cluster
+    /// is held as it comes (`crate::view::Morph`), a film's Details becoming its Options.
+    fn opened_from_hero(&mut self) {
+        if let Some(d) = self.detail.as_mut() {
+            d.opened_from_hero();
+        } else if let Some(e) = self.explore_detail.as_mut() {
+            e.from_hero = true;
+            e.open = true;
+            e.on_details = true;
+        } else if let Some(v) = self.show.as_mut() {
+            v.from_hero = true;
+        }
+    }
+
     /// An item's details (the hero's Details): a film's own screen, a show's seasons and
     /// episodes; an episode's not yet.
     fn open_details(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
@@ -2994,6 +3043,11 @@ impl Home {
         tmdb: u64,
         details: Result<Box<lib::Details>, lib::ExploreError>,
     ) -> bool {
+        if let Ok(d) = &details {
+            // the hero's words for that title say what its screen said, so the screen goes
+            // back into the hero's card with nothing of its words changing
+            self.explore.last_details = Some((kind, tmdb, d.clone()));
+        }
         self.explore_detail
             .as_mut()
             .is_some_and(|d| d.answered(kind, tmdb, details))
@@ -3007,7 +3061,11 @@ impl Home {
         if let Some(p) = self.explore.pending.filter(|p| p.id == item.id) {
             self.explore.pending = None;
             if self.tab == Tab::Explore && !self.covered() && self.focus == p.focus {
-                return (true, self.open_library(item, p.open, now));
+                let out = self.open_library(item, p.open, now);
+                if p.open == Open::Details && matches!(p.focus, Focus::Hero(_)) {
+                    self.opened_from_hero();
+                }
+                return (true, out);
             }
         }
         (changed, Vec::new())

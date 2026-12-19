@@ -26,7 +26,7 @@ use crate::scene::{Kind, Layer, Shape};
 use crate::seasons::SeasonPicker;
 use crate::text::{Face, Fonts};
 
-use crate::view::{Morph, View};
+use crate::view::View;
 
 use super::{
     Art, BAR_PAD, BUTTON_H, DETAILS, HERO_BUTTONS, HERO_HOLD, Icon, LENS, LOGO, MARGIN, OPTIONS,
@@ -65,31 +65,56 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     if let Some(choose) = &v.art {
         return chooser(fonts, &v.item, choose, art, a);
     }
+    screen(fonts, home, art, v, view.openness(v.open), a, true)
+}
+
+/// A film's screen `v`, `p` of the way open, at opacity `a`. At 0 the title's hero: its
+/// cluster at the hero's place (where Home's is with the rows peeking), Play and Details,
+/// the pane below the frame; at 1 its details: the cluster in the top half, its overview
+/// whole, Details become Options, the pane in the bottom half. Between, everything slides
+/// on the hero's spring (`crate::view::View::openness`). Opened by a hero's Details the
+/// cluster is the hero's, held; going back into it (`crate::view::View::closing`) the
+/// hero draws it, so only the pane is drawn here (without its `cluster`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn screen(
+    fonts: &Fonts,
+    home: &Home,
+    art: Art,
+    v: &DetailView,
+    p: f32,
+    a: f32,
+    cluster: bool,
+) -> Vec<Layer> {
     let mut l = Layer {
         alpha: a,
         hold: if v.from_hero { HERO_HOLD } else { 0 },
+        rises: true,
         ..Layer::new()
-    };
-    // from the hero's Details: the cluster rises from the hero's place to the top half and
-    // its overview opens from the hero's two lines as the button becomes Options; the pane
-    // comes up from below the frame meanwhile
-    let p = if v.from_hero {
-        view.morphing(Morph::ToDetail)
-    } else {
-        1.0
     };
     let dy = DOWN + (REST_DY - DOWN) * p;
     let words = Words::of(&v.item);
     let lower = grown_text(&mut l, fonts, art, &words, 1.0, dy, home.ratings_mono, 2, p);
     let by = HERO_BUTTONS + dy + lower;
     let ox = buttons(&mut l, fonts, v, by, p);
-    let top = HALF + (VIEW_H + SHADOW_ROOM - HALF) * (1.0 - p);
-    let mut out = vec![l, panel(fonts, home, v, top, a)];
-    if let Some(m) = &v.menu {
+    let mut out = Vec::new();
+    if cluster {
+        out.push(l);
+    }
+    // the pane only once something of it is in the frame
+    if p > 0.0 {
+        out.push(panel(fonts, home, v, panel_top(p), a));
+    }
+    if let Some(m) = v.menu.as_ref().filter(|_| cluster) {
         let (_, h) = options_size(fonts, m);
         out.push(options_menu(fonts, m, ox, by - 16.0 - h, a));
     }
     out
+}
+
+/// The top of a title's screen's lower part (a film's pane, an Explore title's), its screen
+/// `p` of the way open: below the frame's foot (its shadow too) at 0, the halves' line at 1.
+pub(super) fn panel_top(p: f32) -> f32 {
+    HALF + (VIEW_H + SHADOW_ROOM - HALF) * (1.0 - p.clamp(0.0, 1.0))
 }
 
 /// How far above the pane its shadow reaches (it starts below the frame's foot by this).
@@ -132,8 +157,8 @@ pub(super) fn plot_lines(fonts: &Fonts, overview: &str) -> (Vec<String>, bool) {
 
 /// A fact's pitch, its label's width; a heading's baseline and the first fact's below the
 /// pane's top; the room round the pane's words; between its two columns.
-const FACT_PITCH: f32 = 34.0;
-const LABEL_W: f32 = 150.0;
+pub(super) const FACT_PITCH: f32 = 34.0;
+pub(super) const LABEL_W: f32 = 150.0;
 const HEAD_Y: f32 = 50.0;
 const FACT_TOP: f32 = 92.0;
 const PANE_PAD: f32 = 36.0;
@@ -141,14 +166,14 @@ const COL_GAP: f32 = 60.0;
 /// The pane's height: the bottom half, inside the safe area.
 pub(super) const PANEL_H: f32 = PANEL_FOOT - HALF;
 /// The facts a column holds at most: as many as the pane's height has room for.
-const FACT_LINES: usize = 1 + ((PANEL_H - FACT_TOP - PANE_PAD) / FACT_PITCH) as usize;
+pub(super) const FACT_LINES: usize = 1 + ((PANEL_H - FACT_TOP - PANE_PAD) / FACT_PITCH) as usize;
 /// Audio tracks listed at most (the rest said in a count).
-const AUDIO_LINES: usize = 3;
+pub(super) const AUDIO_LINES: usize = 3;
 
 /// Facts in a column from `x`, the first's baseline at `y`, its values `w` wide at most
 /// past their labels: a long name and the subtitles over two lines; at most `max` lines.
 /// The lines used.
-fn facts(
+pub(super) fn facts(
     l: &mut Layer,
     fonts: &Fonts,
     facts: &[(&'static str, String)],
@@ -167,7 +192,10 @@ fn facts(
             text(l, fonts, Face::Small, label, x, base, grey(1.0, 0.6));
         }
         let room = w - LABEL_W;
-        let wraps = matches!(*label, "File" | "Subtitles" | "Writers" | "Writer");
+        let wraps = matches!(
+            *label,
+            "File" | "Subtitles" | "Writers" | "Writer" | "With" | "Created by"
+        );
         let lines = if wraps {
             fonts.wrap(Face::Body, value, room, 2.min(max - n))
         } else {
@@ -189,22 +217,47 @@ fn facts(
     n
 }
 
-/// The film's information at opacity `a`, its top at `top` ([`HALF`] at rest): one glass
-/// pane over the content's width and [`PANEL_H`] tall, the film on the left, its file on
-/// the right, each column held to the pane's room.
+/// A title's screen's pane, its top at `top` ([`HALF`] at rest), in `l`: one glass pane
+/// over the content's width and [`PANEL_H`] tall, its two columns headed by `heads`.
+pub(super) struct Pane {
+    /// Each column's left edge.
+    pub x: [f32; 2],
+    pub col_w: f32,
+    /// The first fact's baseline.
+    pub first: f32,
+}
+
+pub(super) fn pane(l: &mut Layer, fonts: &Fonts, top: f32, heads: [&str; 2]) -> Pane {
+    let (px, py, pw, ph) = (MARGIN, top, VIEW_W - 2.0 * MARGIN, PANEL_H);
+    l.shapes
+        .push(shadow([px, py, pw, ph], 40.0, 30.0, 12.0, grey(0.0, 0.32)));
+    l.shapes.push(glass(px, py, pw, ph, 40.0, 0.0, TINT));
+    let col_w = (pw - 2.0 * PANE_PAD - COL_GAP) * 0.5;
+    let x = [px + PANE_PAD, px + PANE_PAD + col_w + COL_GAP];
+    for (x, head) in x.iter().zip(heads) {
+        text(l, fonts, Face::Heading, head, *x, py + HEAD_Y, WHITE);
+    }
+    Pane {
+        x,
+        col_w,
+        first: py + FACT_TOP,
+    }
+}
+
+/// The film's information at opacity `a`, its top at `top` ([`HALF`] at rest): the
+/// [`pane`], the film on the left, its file on the right, each column held to the pane's
+/// room.
 pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32) -> Layer {
     let mut l = Layer {
         alpha: a,
         rises: true,
         ..Layer::new()
     };
-    let (px, py, pw, ph) = (MARGIN, top, VIEW_W - 2.0 * MARGIN, PANEL_H);
-    let col_w = (pw - 2.0 * PANE_PAD - COL_GAP) * 0.5;
-    let (x0, x1) = (px + PANE_PAD, px + PANE_PAD + col_w + COL_GAP);
-    let head = py + HEAD_Y;
-    let first = py + FACT_TOP;
-    text(&mut l, fonts, Face::Heading, "The film", x0, head, WHITE);
-    text(&mut l, fonts, Face::Heading, "The file", x1, head, WHITE);
+    let Pane {
+        x: [x0, x1],
+        col_w,
+        first,
+    } = pane(&mut l, fonts, top, ["The film", "The file"]);
     let file = match &v.file {
         Some(FileState::Ready(f)) => Some(f.as_ref()),
         Some(FileState::Reading | FileState::Failed(_)) | None => None,
@@ -285,13 +338,6 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
             );
         }
     }
-    l.shapes.splice(
-        0..0,
-        [
-            shadow([px, py, pw, ph], 40.0, 30.0, 12.0, grey(0.0, 0.32)),
-            glass(px, py, pw, ph, 40.0, 0.0, TINT),
-        ],
-    );
     l
 }
 

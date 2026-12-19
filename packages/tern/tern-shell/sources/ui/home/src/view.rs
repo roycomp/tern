@@ -21,7 +21,7 @@ use crate::home::{ExploreAt, Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
 use crate::motion::{Spring, speed};
 use crate::player::{Control, ListKind};
-use crate::scene::{Layer, Scene, Shape, VIEW_H};
+use crate::scene::{Layer, Scene, Shape};
 
 /// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
 /// index), the full list's (`FULL`, 0, its index).
@@ -415,14 +415,94 @@ impl WizSprings {
     }
 }
 
-/// Which way the hero's card and a film's screen opened from its Details change into each
-/// other: the shared cluster stays put, the Details button morphing into Options (or back).
+/// Which way a title's screen (a film's, a title's not in the library, a show's: the
+/// screens that open in place, [`TitleScreen`]) and what it was opened from change into each
+/// other: its cluster slides between the hero's place and its top part, the screen's lower
+/// part (a film's information, a show's episodes) comes up from below the frame or goes
+/// back down out of it, on the hero's spring. Opened by a hero's Details the hero's cluster
+/// is held ([`View::morph_held`]): it moves, and its Details morphs into Options; opened
+/// from a tile, the cluster fades in as it rises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Morph {
-    /// The hero's Details chosen: its film's screen comes.
+    /// A title's screen coming.
     ToDetail,
-    /// Back from that screen: the hero's card again.
+    /// Back from it: the screen it was opened from again.
     ToHero,
+}
+
+/// A title's screen as it was shown, kept to draw it going as the morph runs backwards
+/// (Back from it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TitleScreen {
+    Film(Box<crate::detail::DetailView>),
+    Title(Box<crate::explore::ExploreDetail>),
+    Show(Box<crate::show::ShowView>),
+}
+
+impl TitleScreen {
+    /// Whether `home` shows this same screen as it is (nothing to copy).
+    fn same(&self, home: &Home) -> bool {
+        match (self, Screen::of(home)) {
+            (TitleScreen::Film(d), Screen::Detail(_)) => home.detail.as_ref() == Some(d.as_ref()),
+            (TitleScreen::Title(e), Screen::ExploreDetail) => {
+                home.explore_detail.as_ref() == Some(e.as_ref())
+            }
+            (TitleScreen::Show(v), Screen::Show) => home.show.as_ref() == Some(v.as_ref()),
+            (TitleScreen::Film(_) | TitleScreen::Title(_) | TitleScreen::Show(_), _) => false,
+        }
+    }
+
+    /// The title's screen `home` shows, copied; none for another screen.
+    fn of(home: &Home) -> Option<TitleScreen> {
+        match Screen::of(home) {
+            Screen::Detail(_) => home.detail.clone().map(|d| TitleScreen::Film(Box::new(d))),
+            Screen::ExploreDetail => home
+                .explore_detail
+                .clone()
+                .map(|e| TitleScreen::Title(Box::new(e))),
+            Screen::Show => home.show.clone().map(|v| TitleScreen::Show(Box::new(v))),
+            Screen::Down
+            | Screen::Player
+            | Screen::Chooser
+            | Screen::Full
+            | Screen::Browser(_)
+            | Screen::Tab(..) => None,
+        }
+    }
+
+    /// Whether its details show (a show's screen has no hero of its own: always).
+    pub fn open(&self) -> bool {
+        match self {
+            TitleScreen::Film(d) => d.open,
+            TitleScreen::Title(e) => e.open,
+            TitleScreen::Show(_) => true,
+        }
+    }
+
+    /// Whether the title's screen `home` shows has its details showing; none for another
+    /// screen (or a title's under its artwork chooser).
+    fn open_in(home: &Home) -> Option<bool> {
+        match Screen::of(home) {
+            Screen::Detail(_) => home.detail.as_ref().map(|d| d.open),
+            Screen::ExploreDetail => home.explore_detail.as_ref().map(|e| e.open),
+            Screen::Show => Some(true),
+            Screen::Down
+            | Screen::Player
+            | Screen::Chooser
+            | Screen::Full
+            | Screen::Browser(_)
+            | Screen::Tab(..) => None,
+        }
+    }
+
+    /// Whether it was opened by a hero's Details.
+    pub fn by_hero(&self) -> bool {
+        match self {
+            TitleScreen::Film(d) => d.from_hero,
+            TitleScreen::Title(e) => e.from_hero,
+            TitleScreen::Show(v) => v.from_hero,
+        }
+    }
 }
 
 /// What is on screen, as far as a change of it is a change of screen (Settings and the
@@ -447,6 +527,20 @@ pub enum Screen {
 }
 
 impl Screen {
+    /// A title's screen ([`TitleScreen`]): it opens and closes by the morph.
+    fn titled(self) -> bool {
+        matches!(
+            self,
+            Screen::Detail(_) | Screen::ExploreDetail | Screen::Show
+        )
+    }
+
+    /// A screen a title's screen is opened from, and goes back to, by the morph: a tab, a
+    /// shelf's full list, a folder (not the player, nor the artwork chooser it covers).
+    fn opens_titles(self) -> bool {
+        matches!(self, Screen::Tab(..) | Screen::Full | Screen::Browser(_))
+    }
+
     pub fn of(home: &Home) -> Screen {
         if home.going_down.is_some() {
             Screen::Down
@@ -587,12 +681,21 @@ pub struct View {
     /// as it fades in, the same wherever a screen changes.
     screen: Screen,
     pub turn: Spring,
-    /// The hero's card and a film's screen opened from it morphing into each other (0 to 1,
-    /// at the hero's pace), and which way; none for any other change.
+    /// A title's screen and what it was opened from morphing into each other (0 to 1, at
+    /// the hero's pace), and which way; none for any other change. Turned round part way
+    /// (Back while it opens, Details again while it closes), it goes back from where it is,
+    /// at the speed it had.
     pub morph: Spring,
     pub morph_way: Option<Morph>,
-    /// Whether the film's screen shown (at the last sync) was opened from the hero.
-    from_hero: bool,
+    /// Whether the morph under way holds the hero's cluster (the screen opened by a hero's
+    /// Details, or going back to it); else the screen's own cluster fades as it moves.
+    pub morph_held: bool,
+    /// The title's screen shown, as of the last sync: kept to draw it going.
+    shown_title: Option<TitleScreen>,
+    /// The title's screen going (Back from it), drawn as the morph runs backwards.
+    closing: Option<TitleScreen>,
+    /// Whether the title's screen shown had its details showing (as of the last sync).
+    shown_open: Option<bool>,
     ghost: Option<Kept>,
     /// A turn has begun and waits for what was on screen ([`View::leaving`]).
     leaving: bool,
@@ -606,25 +709,6 @@ pub struct View {
     show_open: bool,
     last: Option<Duration>,
 }
-
-/// A layer `m` of the way (0 to 1) from where it is to just below the frame's foot (its
-/// highest shape's top, its shadow's reach under it, past the foot at `m` = 1).
-fn sink(l: &mut Layer, m: f32) {
-    let top = l.shapes.iter().map(|x| x.y).fold(f32::MAX, f32::min);
-    if top >= VIEW_H {
-        return;
-    }
-    let by = (VIEW_H + SINK_ROOM - top) * m.clamp(0.0, 1.0);
-    for x in &mut l.shapes {
-        x.y += by;
-    }
-    for g in &mut l.glyphs {
-        g.y = (g.y + by).round();
-    }
-}
-
-/// How far past the frame's foot a sunk layer's top goes (its shadow's reach above it).
-const SINK_ROOM: f32 = 80.0;
 
 fn springs<const N: usize>(omega: f32) -> [Spring; N] {
     [Spring::new(0.0, omega); N]
@@ -692,9 +776,12 @@ impl View {
             wiz: WizSprings::new(),
             screen: Screen::of(home),
             turn: Spring::new(1.0, speed::FADE),
-            morph: Spring::new(1.0, speed::HERO_MOVE),
+            morph: Spring::fraction(1.0, speed::HERO_MOVE),
             morph_way: None,
-            from_hero: false,
+            morph_held: false,
+            shown_title: None,
+            closing: None,
+            shown_open: None,
             ghost: None,
             leaving: false,
             shown_tab: home.tab,
@@ -790,25 +877,60 @@ impl View {
 
     /// Whether a screen is fading out ([`View::blend`] draws it).
     pub fn turning(&self) -> bool {
-        self.ghost.is_some() && (self.turn.value.clamp(0.0, 1.0) < 0.999 || self.sinking())
+        self.ghost.is_some() && self.turn.value.clamp(0.0, 1.0) < 0.999
     }
 
-    /// Whether a film's screen is going back into the hero's card: its information
-    /// ([`Layer::rises`]) going down out of the frame, kept until it is out.
-    fn sinking(&self) -> bool {
-        self.morph_way == Some(Morph::ToHero)
+    /// The morph run `way`: from where the other way had come if it was under way (turned
+    /// round part way, at the speed it had), else from its start.
+    fn run_morph(&mut self, way: Morph) {
+        if self.morph_way.is_some_and(|w| w != way) {
+            self.morph.value = 1.0 - self.morph.value.clamp(0.0, 1.0);
+            self.morph.velocity = -self.morph.velocity;
+        } else {
+            self.morph.snap(0.0);
+        }
+        self.morph.to(1.0);
+        self.morph_way = Some(way);
+    }
+
+    /// How far open the title's screen shown is (0: its hero; 1: its details), `open` its
+    /// own state: where the morph has it while it runs.
+    pub fn openness(&self, open: bool) -> f32 {
+        let m = self.morph.value.clamp(0.0, 1.0);
+        match self.morph_way {
+            Some(Morph::ToDetail) => m,
+            Some(Morph::ToHero) => 1.0 - m,
+            None if open => 1.0,
+            None => 0.0,
+        }
+    }
+
+    /// The title's screen going while the morph runs backwards, and how far open it still
+    /// is (1 to 0): the layout draws it there, its lower part going down out of the frame,
+    /// its cluster to the hero's place (the hero's own, when held).
+    pub fn closing(&self) -> Option<(&TitleScreen, f32)> {
+        let screen = self.closing.as_ref()?;
+        (self.morph_way == Some(Morph::ToHero))
+            .then(|| (screen, 1.0 - self.morph.value.clamp(0.0, 1.0)))
+    }
+
+    /// The hero's cluster held by a title's screen going back into it: the screen and how
+    /// far open it still is (1 to 0).
+    pub fn held_closing(&self) -> Option<(&TitleScreen, f32)> {
+        self.closing().filter(|_| self.morph_held)
     }
 
     /// `own` with the screen before it fading out beneath it, while the change lasts. A
     /// layer both have alike stays as it is (two that hold the same key: the new one), and so
     /// does Home's bar when both have one (and the one before was fully there); the
-    /// background too when both show the same pictures.
+    /// background too when both show the same pictures. While a title's screen morphs, what
+    /// of it moves ([`Layer::rises`]) is drawn where the morph has it, by the screen coming
+    /// or (going) by [`View::closing`]: none of it is kept from the frame before.
     pub fn blend(&self, mut own: Scene) -> Scene {
         let t = self.turn.value.clamp(0.0, 1.0);
-        let Some(ghost) = self.ghost.as_ref().filter(|_| t < 0.999 || self.sinking()) else {
+        let Some(ghost) = self.ghost.as_ref().filter(|_| t < 0.999) else {
             return own;
         };
-        // what rises comes up and goes down with the morph instead of fading
         let moving = self.morph_way.is_some();
         let bar = own.layers.iter().any(|l| l.steady)
             && ghost.layers.iter().any(|l| l.steady && l.alpha >= 0.999);
@@ -826,12 +948,11 @@ impl View {
                 same[i] = true;
                 continue;
             }
-            let mut g = g.clone();
-            if g.rises && self.sinking() {
-                sink(&mut g, self.morphing(Morph::ToHero));
-            } else {
-                g.alpha *= 1.0 - t;
+            if g.rises && moving {
+                continue;
             }
+            let mut g = g.clone();
+            g.alpha *= 1.0 - t;
             if g.alpha > 0.001 {
                 under.push(g);
             }
@@ -865,23 +986,40 @@ impl View {
     /// The targets for Home as it is now.
     pub fn sync(&mut self, home: &Home, now: Duration) {
         let screen = Screen::of(home);
-        let from_hero = home.detail.as_ref().is_some_and(|d| d.from_hero);
+        let open = TitleScreen::open_in(home);
         if screen != self.screen {
-            // the hero's card and its film's screen: the cluster stays, the button morphs
-            self.morph_way = match (self.screen, screen) {
-                (Screen::Tab(..), Screen::Detail(false)) if from_hero => Some(Morph::ToDetail),
-                (Screen::Detail(_), Screen::Tab(..))
-                    if self.from_hero && matches!(home.focus, Focus::Hero(_)) =>
-                {
-                    Some(Morph::ToHero)
-                }
-                _ => None,
-            };
-            if self.morph_way.is_some() {
-                self.morph.snap(0.0);
-                self.morph.to(1.0);
+            // a title's screen opened by a hero's Details, or going back into it: it morphs;
+            // any other change cross-fades (a title's hero opened from a tile, and left)
+            let on_hero = matches!(home.focus, Focus::Hero(_));
+            let way = if screen.titled() && self.screen.opens_titles() {
+                let held = TitleScreen::of(home).is_some_and(|t| t.by_hero());
+                (held && on_hero).then_some(Morph::ToDetail)
+            } else if self.screen.titled() && screen.opens_titles() {
+                let held = self
+                    .shown_title
+                    .as_ref()
+                    .is_some_and(|t| t.by_hero() && t.open());
+                (held && on_hero && matches!(screen, Screen::Tab(..))).then_some(Morph::ToHero)
             } else {
-                self.morph.snap(1.0);
+                None
+            };
+            match way {
+                Some(way) => {
+                    self.run_morph(way);
+                    self.morph_held = true;
+                    self.closing = if way == Morph::ToHero {
+                        self.shown_title.take()
+                    } else {
+                        None
+                    };
+                }
+                // a title's screen's menu opening or closing: the morph goes on
+                None if screen.titled() && self.screen.titled() => {}
+                None => {
+                    self.morph.snap(1.0);
+                    self.morph_way = None;
+                    self.closing = None;
+                }
             }
             // what is on screen now is what fades out: the front end gives it
             self.screen = screen;
@@ -889,14 +1027,28 @@ impl View {
             self.leaving = true;
             self.turn.snap(0.0);
             self.turn.to(1.0);
-        } else if self.turn.settled() && !self.sinking() {
-            self.ghost = None;
+        } else {
+            if self.turn.settled() {
+                self.ghost = None;
+            }
+            // the same title's screen: its details opening (Details) or shutting (Back to
+            // its hero) morph in place, nothing cross-fading
+            if let (Some(now), Some(was)) = (open, self.shown_open)
+                && now != was
+            {
+                self.run_morph(if now { Morph::ToDetail } else { Morph::ToHero });
+                self.morph_held = false;
+                self.closing = None;
+            }
         }
+        self.shown_open = open;
         if self.morph.settled() {
             self.morph_way = None;
+            self.closing = None;
         }
-        if home.detail.is_some() {
-            self.from_hero = from_hero;
+        // the title's screen shown, copied when it changed
+        if !self.shown_title.as_ref().is_some_and(|t| t.same(home)) {
+            self.shown_title = TitleScreen::of(home);
         }
         let in_bar = match home.focus {
             Focus::Bar(i) => Some(i),

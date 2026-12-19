@@ -23,9 +23,9 @@ use crate::text::{Face, Fonts};
 use crate::view::{EXPLORE, View};
 
 use super::{
-    Art, BOTTOM_ROOM, BUTTON_H, CAPTION, COL, DIMMED, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK,
-    POSTER_H, POSTER_W, ROW_GAP, TILE_GROW, TINT, WHITE, Words, below_alpha, button_ink, dim_since,
-    glass, grey, hero_buttons, hero_text, plain_ground_seeded, plain_picture, play_word, shadow,
+    Art, BOTTOM_ROOM, BUTTON_H, CAPTION, COL, DIMMED, HERO_BUTTONS, HeroShows, LENS, MARGIN,
+    POSTER_ASK, POSTER_H, POSTER_W, ROW_GAP, TILE_GROW, TINT, WHITE, Words, below_alpha,
+    button_ink, dim_since, glass, grey, plain_ground_seeded, plain_picture, play_word, shadow,
     text, tile_state,
 };
 
@@ -132,6 +132,14 @@ fn title_words<'a>(
         }
         return w;
     }
+    // the fuller details its screen had, once it was opened
+    let details = details.or_else(|| {
+        home.explore
+            .last_details
+            .as_ref()
+            .filter(|(kind, tmdb, _)| (*kind, *tmdb) == (e.kind, e.tmdb_id))
+            .map(|(_, _, d)| d.as_ref())
+    });
     let ratings = details
         .map(|d| &d.ratings)
         .filter(|r| !r.is_empty())
@@ -175,41 +183,22 @@ pub fn backdrop(home: &Home, view: &View, art: Art, a: f32) -> Vec<Shape> {
     out
 }
 
-/// The hero: the shown title's words, cross-fading from the one before (of the same half),
-/// and its buttons, Play dimmed for a title the library hasn't; `dy` below its place.
-fn hero(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: Art, dy: f32) {
-    let Some(h) = home.explore.hero_item() else {
-        return;
-    };
-    let mix = view.explore_mix.value.clamp(0.0, 1.0);
+/// What the hero shows: the shown title's words, cross-fading from the one before (of the
+/// same half), Play dimmed for a title the library hasn't. None with no hero.
+pub(super) fn hero_shows<'a>(home: &'a Home, view: &View) -> Option<HeroShows<'a>> {
+    let h = home.explore.hero_item()?;
     let was = view
         .explore_was
         .filter(|(half, t)| *half == home.explore.half && Some(*t) != Some(h.tmdb_id))
         .and_then(|(_, t)| home.explore.find(t));
-    let mono = home.ratings_mono;
-    let words_of = |e| title_words(home, e, None);
-    match was.filter(|_| mix < 0.5) {
-        Some(w) => hero_text(
-            layer,
-            fonts,
-            art,
-            &words_of(w),
-            1.0 - 2.0 * mix,
-            dy,
-            mono,
-            2,
-        ),
-        None => {
-            let a = if was.is_some() {
-                (2.0 * mix - 1.0).min(1.0)
-            } else {
-                1.0
-            };
-            hero_text(layer, fonts, art, &words_of(h), a, dy, mono, 2);
-        }
-    }
-    let play = play_word(home.explore.library_item(h));
-    hero_buttons(layer, fonts, view, play, h.in_library.is_some(), dy);
+    Some(HeroShows {
+        now: title_words(home, h, None),
+        was: was.map(|w| title_words(home, w, None)),
+        mix: view.explore_mix.value.clamp(0.0, 1.0),
+        upcoming_logo: None,
+        play: play_word(home.explore.library_item(h)),
+        playable: h.in_library.is_some(),
+    })
 }
 
 /// The switch between the halves, just under the quad-bar at a fixed place: its own layer
@@ -252,8 +241,15 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
     let peek = view.peek.value;
     let half = home.explore.half.min(1);
     let mut riders = Vec::new();
-    // the hero sits just above the rows, and moves up with them
-    hero(layer, fonts, home, view, art, peek);
+    // the hero in a layer of its own, held through the change to the screen its Details
+    // opens; it sits just above the rows, and moves up with them
+    riders.extend(super::hero_layer(
+        fonts,
+        home,
+        view,
+        art,
+        super::held_closing(view),
+    ));
     let focused = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, col }) if home.overlay.is_none() => Some((row, col)),
         Focus::Explore(_)
@@ -604,60 +600,84 @@ pub(super) fn capsule(
     (l, x + total)
 }
 
-/// How far below the hero's place an Explore title's screen's words sit.
-const DETAIL_DOWN: f32 = 330.0;
-/// Its overview's lines (Request and the line under it below them).
-const DETAIL_LINES: usize = 3;
-
-/// An Explore title not in the library, on its own screen (`crate::explore::ExploreDetail`):
-/// the look of a film's screen (its backdrop, its title, facts and ratings, its overview)
-/// with Request where Play would be (`crate::requests`: the line under it says how the
-/// request stands) and no Options, marked "Not in your library"; who it is by and with once its
-/// details came (a show's creators). A show's facts: its
-/// seasons, its years ("2019–2023", "2019–" while it runs), its genres.
-pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
+/// An Explore title not in the library, on its own screen (`crate::explore::ExploreDetail`),
+/// at opacity `a`, laid out as a film's screen ([`title_screen`]).
+pub fn detail_layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<Layer> {
     let Some(v) = &home.explore_detail else {
         return Vec::new();
     };
+    title_screen(fonts, home, view, art, v, view.openness(v.open), a)
+}
+
+/// An Explore title's screen `v`, `p` of the way open (as a film's screen's,
+/// `super::detail::screen`), at opacity `a`: in the top half its cluster (its title, facts
+/// and ratings on the content's width, its whole overview) over Request where Play would be
+/// (`crate::requests`), Request more for a show with seasons not all there, and a dark
+/// capsule, "Not in your library"; in the bottom half a pane: the title (who made it and
+/// is in it, its length or seasons and years, its certification and ratings) and where its
+/// request stands (the instance's state and what it means). Opened by the hero's Details the
+/// hero's cluster is held: its words carried up, its Play and Details cross-fading into
+/// these buttons; from a poster it fades in as it rises. Going back (`View::closing`) the
+/// same backwards; with the hero's held, its words are the hero's own and only these
+/// buttons and the pane are drawn here.
+pub fn title_screen(
+    fonts: &Fonts,
+    home: &Home,
+    view: &View,
+    art: Art,
+    v: &crate::explore::ExploreDetail,
+    p: f32,
+    a: f32,
+) -> Vec<Layer> {
+    use super::detail::{DOWN, REST_DY, panel_top};
+    let p = p.clamp(0.0, 1.0);
+    // the hero's own cluster draws the words as the screen goes back into it
+    let words_here = !(v.from_hero && view.held_closing().is_some());
     let mut l = Layer {
         alpha: a,
+        hold: if v.from_hero && words_here {
+            super::HERO_HOLD
+        } else {
+            0
+        },
+        rises: true,
         ..Layer::new()
     };
+    let dy = DOWN + (REST_DY - DOWN) * p;
     let w = title_words(home, &v.item, v.details.as_deref());
-    hero_text(
-        &mut l,
-        fonts,
-        art,
-        &w,
-        1.0,
-        DETAIL_DOWN,
-        home.ratings_mono,
-        DETAIL_LINES,
-    );
-    // under the overview's last line: who it is by and with, or why that can't be had
-    let lines = w.overview.map_or(0, |o| {
-        fonts
-            .wrap(Face::Body, o, super::OVERVIEW_W, DETAIL_LINES)
-            .len()
-    });
-    let base = super::HERO_OVERVIEW + DETAIL_DOWN + lines as f32 * super::OVERVIEW_LINE + 14.0;
-    let people = v
-        .details
-        .as_deref()
-        .and_then(|d| words::explore_people(v.item.kind, d));
-    let why = v.failed.map(|e| words::explore_refusal(v.item.kind, e));
-    if let Some(p) = people.or(why) {
-        let p = fonts.fit(Face::Body, &p, 1500.0);
-        text(&mut l, fonts, Face::Body, &p, MARGIN, base, grey(1.0, 0.62));
+    let lower = if words_here {
+        super::grown_text(&mut l, fonts, art, &w, 1.0, dy, home.ratings_mono, 2, p)
+    } else {
+        // as the hero's own (`super::grown_text`) has it
+        let mut scratch = Layer::new();
+        super::grown_text(
+            &mut scratch,
+            fonts,
+            art,
+            &w,
+            1.0,
+            dy,
+            home.ratings_mono,
+            2,
+            p,
+        )
+    };
+    let y = HERO_BUTTONS + dy + lower;
+    // the hero's Play and Details going as these come, held from the hero
+    let held = v.from_hero && p < 1.0;
+    if held && words_here {
+        let (s0, g0) = (l.shapes.len(), l.glyphs.len());
+        let play = play_word(home.explore.library_item(&v.item));
+        super::hero_buttons(&mut l, fonts, view, play, false, dy + lower, 1.0);
+        dim_since(&mut l, s0, g0, super::go_out(p));
     }
-    let y = (base + 30.0).max(HERO_BUTTONS + DETAIL_DOWN);
-    // where Play would be: Request, the screen's one button (focused), what it is beside it,
-    // the request's state on the line under them
+    let (s0, g0) = (l.shapes.len(), l.glyphs.len());
+    // where Play would be: Request (its state's word), then Request more for a show with
+    // seasons not all there, then Details (Options, once open), then what it is
     let b = home.requests.button(v.item.kind, v.item.tmdb_id);
     let ink = if b.active { 1.0 } else { DIMMED };
-    // a show Sonarr has, some seasons of it not all there: Request more beside its state,
-    // the focused one
     let more = home.requests.more(v.item.kind, v.item.tmdb_id);
+    let lit = |on: bool| if on { 1.0 } else { 0.0 };
     let bw = button_ink(
         &mut l,
         fonts,
@@ -665,20 +685,39 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
         &b.label,
         MARGIN,
         y,
-        if more { 0.0 } else { 1.0 },
+        lit(!v.on_details && !more),
         ink,
     );
-    let mut chip_x = MARGIN + bw + 22.0;
+    let mut x = MARGIN + bw + 22.0;
     let mut menu_x = MARGIN;
     if more {
-        menu_x = chip_x;
-        let mw = button_ink(&mut l, fonts, None, REQUEST_MORE, chip_x, y, 1.0, 1.0);
-        chip_x += mw + 22.0;
+        menu_x = x;
+        let mw = button_ink(
+            &mut l,
+            fonts,
+            None,
+            REQUEST_MORE,
+            x,
+            y,
+            lit(!v.on_details),
+            1.0,
+        );
+        x += mw + 22.0;
     }
+    x += super::morph_button(
+        &mut l,
+        fonts,
+        super::DETAILS,
+        super::OPTIONS,
+        x,
+        y,
+        lit(v.on_details),
+        p,
+    ) + 22.0;
     let word = "Not in your library";
     let ww = fonts.measure(Face::Label, word) + 48.0;
     let h = 52.0;
-    let (cx, cy) = (chip_x, y + (BUTTON_H - h) * 0.5);
+    let (cx, cy) = (x, y + (BUTTON_H - h) * 0.5);
     l.shapes
         .push(Shape::new(Kind::Fill, cx, cy, ww, h, h * 0.5).color(grey(0.0, 0.5)));
     text(
@@ -690,29 +729,122 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
         cy + h * 0.5 + 9.0,
         grey(1.0, 0.9),
     );
-    let hint = fonts.fit(Face::Body, &b.hint, 1500.0);
-    text(
-        &mut l,
-        fonts,
-        Face::Body,
-        &hint,
-        MARGIN,
-        y + BUTTON_H + 40.0,
-        grey(1.0, 0.72),
-    );
-    let mut out = vec![l];
-    // the seasons to request, over the words above the buttons
-    if let Some(p) = &home.requests.pick {
-        let (_, h) = super::detail::seasons_size(fonts, p);
-        out.push(super::detail::seasons_menu(
+    // the request's state under the buttons on the title's hero (in the pane once open)
+    let hint = if v.from_hero { 0.0 } else { super::go_out(p) };
+    if hint > 0.0 {
+        let line = fonts.fit(Face::Body, &b.hint, 1500.0);
+        text(
+            &mut l,
             fonts,
-            p,
-            menu_x,
-            y - 16.0 - h,
-            a,
-        ));
+            Face::Body,
+            &line,
+            MARGIN,
+            y + BUTTON_H + 40.0,
+            grey(1.0, 0.72 * hint),
+        );
+    }
+    if held {
+        dim_since(&mut l, s0, g0, super::come_in(p));
+    }
+    let mut out = vec![l];
+    if p > 0.0 {
+        out.push(title_pane(fonts, home, v, &b, panel_top(p), a));
+    }
+    // the seasons to request: over the words above the buttons on the title's hero, under
+    // them over the pane once open
+    if let Some(pick) = &home.requests.pick {
+        let (_, mh) = super::detail::seasons_size(fonts, pick);
+        let my = if p < 0.5 {
+            y - 16.0 - mh
+        } else {
+            y + BUTTON_H + 16.0
+        };
+        out.push(super::detail::seasons_menu(fonts, pick, menu_x, my, a));
     }
     out
+}
+
+/// An Explore title's pane at `top`: on the left what TMDB says of it (or that it is being
+/// asked, or why it can't be), its ratings under; on the right where its request stands, the
+/// instance's state and the line saying what it means.
+fn title_pane(
+    fonts: &Fonts,
+    home: &Home,
+    v: &crate::explore::ExploreDetail,
+    b: &crate::requests::Button,
+    top: f32,
+    a: f32,
+) -> Layer {
+    use super::detail::{FACT_LINES, FACT_PITCH, LABEL_W, Pane, facts, pane};
+    let mut l = Layer {
+        alpha: a,
+        rises: true,
+        ..Layer::new()
+    };
+    let shows = v.item.kind == Of::Shows;
+    let heads = [if shows { "The show" } else { "The film" }, "Your request"];
+    let Pane {
+        x: [x0, x1],
+        col_w,
+        first,
+    } = pane(&mut l, fonts, top, heads);
+    let d = v.details.as_deref().or_else(|| {
+        home.explore
+            .last_details
+            .as_ref()
+            .filter(|(kind, tmdb, _)| (*kind, *tmdb) == (v.item.kind, v.item.tmdb_id))
+            .map(|(_, _, d)| d.as_ref())
+    });
+    let rows = d
+        .map(|d| crate::detail::words::title_facts(shows, d))
+        .unwrap_or_default();
+    let used = facts(&mut l, fonts, &rows, x0, first, col_w, FACT_LINES - 1);
+    let ratings = d
+        .map(|d| &d.ratings)
+        .filter(|r| !r.is_empty())
+        .or(Some(&v.item.ratings).filter(|r| !r.is_empty()));
+    if let Some(r) = ratings {
+        let base = first + used as f32 * FACT_PITCH;
+        text(
+            &mut l,
+            fonts,
+            Face::Small,
+            "Ratings",
+            x0,
+            base,
+            grey(1.0, 0.6),
+        );
+        super::ratings(
+            &mut l,
+            fonts,
+            r,
+            home.ratings_mono,
+            Face::Body,
+            x0 + LABEL_W,
+            base,
+            1.0,
+        );
+    }
+    if rows.is_empty() {
+        // asked, or why it can't be had
+        let why = match v.failed {
+            Some(e) => words::explore_refusal(v.item.kind, e),
+            None => "Asking TMDB\u{2026}".to_string(),
+        };
+        let at = first + if ratings.is_some() { FACT_PITCH } else { 0.0 };
+        for (n, line) in fonts.wrap(Face::Body, &why, col_w, 3).iter().enumerate() {
+            let y = at + n as f32 * FACT_PITCH;
+            text(&mut l, fonts, Face::Body, line, x0, y, grey(1.0, 0.72));
+        }
+    }
+    let arr = crate::requests::Arr::of(v.item.kind).name();
+    let state = [(arr, b.label.clone())];
+    let n = facts(&mut l, fonts, &state, x1, first, col_w, 1);
+    for (i, line) in fonts.wrap(Face::Body, &b.hint, col_w, 3).iter().enumerate() {
+        let y = first + (n + i) as f32 * FACT_PITCH + 10.0;
+        text(&mut l, fonts, Face::Body, line, x1, y, grey(1.0, 0.72));
+    }
+    l
 }
 
 /// The button of a show with seasons not all there.

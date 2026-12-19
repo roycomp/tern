@@ -79,6 +79,11 @@ pub struct DetailView {
     /// Opened by the hero's Details: the hero's cluster stays where it was and its Details
     /// button becomes Options, which keeps the focus (`crate::view::Morph`).
     pub from_hero: bool,
+    /// Its details showing (the two halves), reached only by its Details button: opened from
+    /// a tile the screen is first the title's hero (its cluster at the hero's place, Play and
+    /// Details), opened by a hero's Details it is open at once. Its second button reads
+    /// Details while it is shut, Options while it is open.
+    pub open: bool,
     /// The file as the core read it; none until it is asked (as the screen opens).
     pub file: Option<FileState>,
 }
@@ -205,6 +210,7 @@ impl DetailView {
             menu: None,
             art: None,
             from_hero: false,
+            open: false,
             file: None,
         }
     }
@@ -243,6 +249,7 @@ impl DetailView {
     /// Opened by the hero's Details: the focus stays on the button it morphs into.
     pub fn opened_from_hero(&mut self) {
         self.from_hero = true;
+        self.open = true;
         self.button = Button::Options;
     }
 
@@ -311,9 +318,17 @@ impl DetailView {
         match key {
             Key::Left => self.button = Button::Play,
             Key::Right => self.button = Button::Options,
+            // Details: the details come; Options, once they show: its menu
+            Key::Select if self.button == Button::Options && !self.open => self.open = true,
             Key::Select if self.button == Button::Options => self.open_menu(),
             Key::Select | Key::Play | Key::PlayPause => return Step::Play(self.item.clone()),
+            // back from the details to the title's hero, when the screen began as it
+            Key::Back if self.open && !self.from_hero => self.open = false,
             Key::Back | Key::Exit => return Step::Close,
+            Key::Menu | Key::Info if !self.open => {
+                self.button = Button::Options;
+                self.open = true;
+            }
             Key::Menu | Key::Info => {
                 self.button = Button::Options;
                 self.open_menu();
@@ -394,20 +409,41 @@ mod tests {
         DetailView::open(films(1, 1).remove(0))
     }
 
+    /// The screen with its details showing (its Details chosen).
+    fn opened() -> DetailView {
+        let mut v = view();
+        v.open = true;
+        v
+    }
+
     #[test]
     fn the_buttons_play_and_open_the_menu_and_back_leaves() {
         let mut v = view();
+        // from a tile: the title's hero, its details shut
+        assert!(!v.open);
         assert_eq!(v.button, Button::Play);
         assert_eq!(v.key(Key::Select, false), Step::Play(v.item.clone()));
         v.key(Key::Right, false);
         assert_eq!(v.button, Button::Options);
         // Play plays from either button
         assert_eq!(v.key(Key::Play, false), Step::Play(v.item.clone()));
+        // Details: the details come, nothing else; the focus stays on it (now Options)
+        assert_eq!(v.key(Key::Select, false), Step::Nothing);
+        assert!(v.open && v.menu.is_none());
+        assert_eq!(v.button, Button::Options);
+        // Options: its menu
         assert_eq!(v.key(Key::Select, false), Step::Nothing);
         assert_eq!(row(&v), Some(0));
-        // Back closes the menu, then the screen
+        // Back closes the menu, then the details (back to the title's hero), then the screen
         assert_eq!(v.key(Key::Back, false), Step::Nothing);
         assert_eq!(v.menu, None);
+        assert_eq!(v.key(Key::Back, false), Step::Nothing);
+        assert!(!v.open);
+        assert_eq!(v.key(Key::Back, false), Step::Close);
+        // opened by a hero's Details: open at once, and Back leaves
+        let mut v = view();
+        v.opened_from_hero();
+        assert!(v.open);
         assert_eq!(v.key(Key::Back, false), Step::Close);
         // a held OK does nothing more
         assert_eq!(v.key(Key::Select, true), Step::Nothing);
@@ -416,7 +452,7 @@ mod tests {
 
     #[test]
     fn the_menu_marks_and_removes_only_when_asked_twice() {
-        let mut v = view();
+        let mut v = opened();
         v.key(Key::Right, false);
         v.key(Key::Select, false);
         assert_eq!(word(&v, Choice::Watched), "Mark as watched");
@@ -451,7 +487,7 @@ mod tests {
 
     #[test]
     fn artwork_is_asked_then_chosen_from_two_rows() {
-        let mut v = view();
+        let mut v = opened();
         v.item.matched = MatchState::Matched;
         let id = v.item.id;
         v.key(Key::Right, false);
@@ -493,12 +529,13 @@ mod tests {
         );
         v.key(Key::Up, false);
         assert_eq!(v.art.as_ref().map(|a| (a.row, a.col)), Some((0, [2, 1])));
-        // Back: the film's screen again, then out
+        // Back: the film's screen again, its hero, then out
         assert_eq!(v.key(Key::Back, false), Step::Nothing);
         assert!(v.art.is_none() && v.menu.is_none());
+        assert_eq!(v.key(Key::Back, false), Step::Nothing);
         assert_eq!(v.key(Key::Back, false), Step::Close);
         // a failure is shown, and only Back leaves it
-        let mut v = view();
+        let mut v = opened();
         v.item.matched = MatchState::Matched;
         v.key(Key::Right, false);
         v.key(Key::Select, false);
@@ -541,9 +578,13 @@ mod tests {
         assert_eq!(v.ask_file(), Step::AskFileInfo(id));
         assert!(v.file_answered(id, Err(LibraryError::Probe(ProbeError::NotMedia))));
         assert_eq!(v.ask_file(), Step::Nothing);
-        // the menu opens over Options; Back closes it, then the screen
+        // Menu opens the details, then the menu over Options; Back closes it, the details,
+        // then the screen
+        v.key(Key::Menu, false);
+        assert!(v.open && v.menu.is_none());
         v.key(Key::Menu, false);
         assert!(v.menu.is_some());
+        v.key(Key::Back, false);
         v.key(Key::Back, false);
         assert_eq!(v.key(Key::Back, false), Step::Close);
     }

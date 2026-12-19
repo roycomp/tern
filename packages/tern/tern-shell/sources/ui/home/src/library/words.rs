@@ -253,24 +253,6 @@ pub fn explore_facts(kind: Kind, year: Option<u16>, d: Option<&Details>) -> Stri
     parts.join("  \u{b7}  ")
 }
 
-/// Who an Explore title is by and with, from its fuller details: `Directed by A · With B, C,
-/// D` (a show's `Created by A`); none before they came.
-pub fn explore_people(kind: Kind, d: &Details) -> Option<String> {
-    let mut parts = Vec::new();
-    if !d.directors.is_empty() {
-        let by = match kind {
-            Kind::Films => "Directed by",
-            Kind::Shows => "Created by",
-        };
-        parts.push(format!("{by} {}", d.directors.join(", ")));
-    }
-    if !d.cast.is_empty() {
-        let names: Vec<&str> = d.cast.iter().take(4).map(|c| c.name.as_str()).collect();
-        parts.push(format!("With {}", names.join(", ")));
-    }
-    (!parts.is_empty()).then(|| parts.join("  \u{b7}  "))
-}
-
 /// The overview the hero shows: an episode's own, else its show's; a film's.
 pub fn overview(item: &Item) -> Option<&str> {
     let (title, own) = about(item);

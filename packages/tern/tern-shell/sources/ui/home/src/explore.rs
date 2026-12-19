@@ -178,6 +178,15 @@ pub struct ExploreDetail {
     pub details: Option<Box<Details>>,
     /// Why they can't be had (what the list carried stays).
     pub failed: Option<ExploreError>,
+    /// Opened by the hero's Details: the hero's cluster held as the screen comes
+    /// (`crate::view::Morph`).
+    pub from_hero: bool,
+    /// Its details showing (the two halves), reached only by its Details button (as a
+    /// film's screen's, `crate::detail::DetailView::open`).
+    pub open: bool,
+    /// The focus on the Details button (Options, once open); else on Request (or Request
+    /// more).
+    pub on_details: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,6 +205,9 @@ pub struct ExploreView {
     pub by_setting: RatingSource,
     /// OK on a library title before its item came: opened when it comes.
     pub pending: Option<Pending>,
+    /// The fuller details of the last title not in the library whose screen was opened (its
+    /// kind and TMDB id): its hero's words say them too.
+    pub last_details: Option<(Kind, u64, Box<Details>)>,
 }
 
 impl ExploreView {
@@ -208,6 +220,7 @@ impl ExploreView {
             asking: Vec::new(),
             by_setting,
             pending: None,
+            last_details: None,
         }
     }
 
@@ -477,6 +490,9 @@ impl ExploreDetail {
             item,
             details: None,
             failed: None,
+            from_hero: false,
+            open: false,
+            on_details: false,
         }
     }
 

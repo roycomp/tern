@@ -277,7 +277,14 @@ fn a_removal_is_said_as_asked_and_a_refusal_says_why() {
     let title = title.expect("a film's screen");
     press(
         &mut h,
-        &[Key::Right, Key::Select, Key::Down, Key::Down, Key::Select],
+        &[
+            Key::Right,
+            Key::Select,
+            Key::Select,
+            Key::Down,
+            Key::Down,
+            Key::Select,
+        ],
     );
     let asked = press(&mut h, &[Key::Select]);
     let request = LibraryRequest::Remove { item: ItemId(2) };
@@ -336,8 +343,9 @@ fn ok_on_a_tile_opens_its_screen_which_plays_it_and_back_stops_and_returns() {
     assert!(press(&mut h, &[Key::Back]).is_empty());
     assert!(h.detail.is_none());
     assert_eq!(h.focus, focus);
-    // its Options: marked watched, then removed (asked twice), each asked of the core
-    press(&mut h, &[Key::Select, Key::Right, Key::Select]);
+    // its Details, then Options: marked watched, then removed (asked twice), each asked of
+    // the core
+    press(&mut h, &[Key::Select, Key::Right, Key::Select, Key::Select]);
     assert_eq!(
         press(&mut h, &[Key::Select]),
         vec![Action::Library(LibraryRequest::SetWatched {
