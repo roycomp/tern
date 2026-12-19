@@ -2101,12 +2101,12 @@ fn held(s: &Scene) -> Layer {
     l
 }
 
-/// The second button's glass (Details or Options) in `l`'s button row.
+/// The second button's glass (Details or Options) in `l`: the rightmost of the button
+/// row's capsules (as tall as a button, grown or not).
 fn second_button(l: &Layer) -> Shape {
-    let row = HERO_BUTTONS + ROWS_PEEK;
     *l.shapes
         .iter()
-        .filter(|x| x.kind == Kind::Glass && x.y > row - 10.0)
+        .filter(|x| x.kind == Kind::Glass && (x.h - BUTTON_H).abs() < BUTTON_H * 0.1)
         .max_by(|a, b| a.x.total_cmp(&b.x))
         .expect("two buttons")
 }
@@ -2144,40 +2144,25 @@ fn hero_and_screen() -> (Home, Home) {
 }
 
 #[test]
-fn the_hero_s_card_and_its_film_s_screen_put_what_they_share_in_the_same_place() {
+fn the_film_s_screen_starts_as_the_hero_s_card_and_rests_in_two_halves() {
     let f = fonts();
     let (card, screen) = hero_and_screen();
     let a = held(&scene(&card, &settled(&card), &f, NOW, Transfer::Sdr));
-    // the screen as it comes (its morph at its start), and settled
+    // the screen as it comes (its morph at its start)
     let mut v = settled(&card);
     v.step(NOW);
     v.sync(&screen, NOW);
     assert_eq!(v.morphing(Morph::ToDetail), 0.0);
-    let b = held(&scene(&screen, &v, &f, NOW, Transfer::Sdr));
-    let rest = held(&scene(&screen, &settled(&screen), &f, NOW, Transfer::Sdr));
+    let start = scene(&screen, &v, &f, NOW, Transfer::Sdr);
+    let b = held(&start);
     let row = HERO_BUTTONS + ROWS_PEEK;
-    let (sa, sb) = (second_button(&a), second_button(&rest));
-    // the second button starts where it did, the same height; only its width is its word's
-    // and, with the overview whole, how far down it is
-    let grow = 1.05;
-    // its left edge before the focus grows it about its middle
-    let left = |x: &Shape| x.x + x.w * (1.0 - 1.0 / grow) * 0.5;
-    assert!((left(&sa) - left(&sb)).abs() < 0.01);
-    let o = screen
-        .detail
-        .as_ref()
-        .and_then(|d| crate::library::words::overview(&d.item))
-        .expect("an overview");
-    let n = super::detail::plot_lines(&f, o).0.len();
-    assert!(n > 2, "{n}");
-    // lower by the lines it gained, less what the page went up to keep the buttons in view
-    let lower = (n - 2) as f32 * OVERVIEW_LINE;
-    let foot = sa.y + (sa.h + sa.h / grow) * 0.5;
-    let up = (foot + lower - super::detail::PAGE_FOOT).max(0.0);
-    assert!((sa.y + lower - up - sb.y).abs() < 0.01, "{} {}", sa.y, sb.y);
-    assert_eq!(sa.h, sb.h);
-    let wide = |w: &str| (30.0 + f.measure(Face::Label, w) + 30.0) * grow;
-    assert!((sa.w - wide(DETAILS)).abs() < 0.01 && (sb.w - wide(OPTIONS)).abs() < 0.01);
+    let (sa, sb) = (second_button(&a), second_button(&b));
+    // the second button starts where it was, the same size: Details
+    assert_eq!(
+        (sa.x, sa.y, sa.w, sa.h),
+        (sb.x, sb.y, sb.w, sb.h),
+        "Details' capsule"
+    );
     // as it comes, everything else alike, to the pixel: the logo or title, the facts and
     // ratings, the overview's lines and breaks, the haze, Play's capsule and word
     let ours = |l: &Layer| -> (Vec<Shape>, Vec<GlyphQuad>) {
@@ -2200,24 +2185,87 @@ fn the_hero_s_card_and_its_film_s_screen_put_what_they_share_in_the_same_place()
     assert!(ga.len() > 150, "the words: {}", ga.len());
     assert_eq!(ka, kb);
     assert_eq!(ga, gb);
-    // at 2160p each place is twice its 1080p one: alike there as well
-    for (x, y) in ga.iter().zip(&gb) {
-        assert_eq!((x.x * 2.0, x.y * 2.0), (y.x * 2.0, y.y * 2.0));
-    }
-    // settled: the logo or title, the facts and the overview's first line where they were
-    let above = |l: &Layer| -> Vec<GlyphQuad> {
-        l.glyphs
+    // the pane below the frame, out of sight
+    let ([_, py, _, _], _) = pane(&start).expect("the pane");
+    assert!(py >= VIEW_H, "{py}");
+    // at rest, at 1080p and at 2160p (each place twice its 1080p one)
+    let rest = scene(&screen, &settled(&screen), &f, NOW, Transfer::Sdr);
+    halves(&rest, 1.0);
+    halves(&rest, 2.0);
+    // the cluster's words are the card's, higher by as much as the logo's box went up
+    let l = held(&rest);
+    let up = LOGO[1] + ROWS_PEEK - super::detail::TOP;
+    let logo = |l: &Layer| -> Vec<f32> {
+        l.shapes
             .iter()
-            .filter(|g| g.y < HERO_OVERVIEW + ROWS_PEEK && g.color[3] > 0.0)
-            .copied()
+            .filter(|x| x.pic.is_some() && x.opacity > 0.0)
+            .map(|x| x.y)
             .collect()
     };
-    let (ta, tr) = (above(&a), above(&rest));
-    assert!(ta.len() > 100, "{}", ta.len());
-    // (up as far as the page went, to the pixel)
-    for (x, y) in ta.iter().zip(&tr) {
-        assert_eq!((x.x, x.w, x.h), (y.x, y.w, y.h));
-        assert!((x.y - up.round() - y.y).abs() <= 1.0, "{} {}", x.y, y.y);
+    for (x, y) in logo(&a).iter().zip(&logo(&l)) {
+        assert!((x - up - y).abs() < 0.01, "{x} {y}");
+    }
+}
+
+/// A film's screen at rest in `s`, at `scale` times 1080p: its cluster (logo or title,
+/// facts, overview, Play and Options) whole in the top half, under the safe area; its pane
+/// exactly the bottom half within the margins; nothing over the other, nothing off the
+/// frame.
+fn halves(s: &Scene, scale: f32) {
+    use super::detail::{HALF, PANEL_FOOT, TOP};
+    let (w, h) = (VIEW_W * scale, VIEW_H * scale);
+    let l = held(s);
+    let top_half = l
+        .glyphs
+        .iter()
+        .filter(|g| g.color[3] > 0.0)
+        .map(|g| (g.x, g.y, g.w, g.h))
+        .chain(
+            l.shapes
+                .iter()
+                .filter(|x| x.kind == Kind::Glass || x.pic.is_some())
+                .filter(|x| x.opacity > 0.0)
+                .map(|x| (x.x, x.y, x.w, x.h)),
+        );
+    let mut foot: f32 = 0.0;
+    for (x, y, gw, gh) in top_half {
+        let (x, y, gw, gh) = (x * scale, y * scale, gw * scale, gh * scale);
+        assert!(y >= TOP * scale - 1.0, "{y}");
+        assert!(x >= 0.0 && x + gw <= w, "{x}");
+        foot = foot.max(y + gh);
+    }
+    let b = second_button(&l);
+    // Options in the top half, its capsule whole
+    assert!((b.y + b.h) * scale <= HALF * scale, "{}", b.y + b.h);
+    let ([px, py, pw, ph], alpha) = pane(s).expect("the pane");
+    assert_eq!(alpha, 1.0);
+    assert_eq!(
+        [px, py, pw, ph].map(|v| v * scale),
+        [MARGIN, HALF, VIEW_W - 2.0 * MARGIN, PANEL_FOOT - HALF].map(|v| v * scale)
+    );
+    assert_eq!(HALF * 2.0, VIEW_H);
+    assert!(
+        foot <= py * scale,
+        "the cluster over the pane: {foot} {}",
+        py * scale
+    );
+    assert!((py + ph) * scale <= h);
+    // the pane's words inside it; every word on whole pixels, inside the frame
+    let words = s
+        .layers
+        .iter()
+        .find(|l| l.rises)
+        .map(|l| l.glyphs.clone())
+        .unwrap_or_default();
+    assert!(words.len() > 50, "{}", words.len());
+    for g in &words {
+        assert!(g.y >= py && g.y + g.h <= py + ph, "{} {}", g.y, py + ph);
+        assert!(g.x >= px && g.x + g.w <= px + pw, "{}", g.x);
+    }
+    for g in s.layers.iter().flat_map(|l| &l.glyphs) {
+        assert_eq!(g.y, g.y.round());
+        assert!(g.x * scale >= 0.0 && (g.x + g.w) * scale <= w);
+        assert!(g.y * scale >= 0.0 && (g.y + g.h) * scale <= h);
     }
 }
 
@@ -2727,74 +2775,55 @@ fn a_film_s_screen_asks_its_file_at_once() {
 }
 
 #[test]
-fn a_film_s_page_is_words_then_buttons_then_its_information_with_no_cast() {
-    use super::detail::{PAGE_FOOT, PLOT_LINES};
+fn a_film_s_screen_is_its_cluster_over_its_information_all_at_once_with_no_cast() {
+    use super::detail::PLOT_LINES;
     let f = fonts();
+    // more than the hero's
+    const { assert!(PLOT_LINES > 2) };
     for plot in [
         "One line of a plot.".to_string(),
-        "A plot that runs on for a good many lines. ".repeat(12),
+        "A plot that runs on for a good many lines. ".repeat(8),
         "A plot far too long to show whole on the page. ".repeat(60),
     ] {
         let mut h = film_screen(&plot);
-        for scrolled in [false, true] {
-            if scrolled {
-                h.key(Key::Down, false, NOW);
-            }
-            let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-            let words = said(&h, &f);
-            for w in [
-                "Options",
-                "The film",
-                "The file",
-                "Petra Vale",
-                "A film.mkv",
-            ] {
-                assert!(words.iter().any(|t| t == w), "{w}: {words:?}");
-            }
-            for w in ["Cast", "Person 0"] {
-                assert!(!words.iter().any(|t| t == w), "{w}");
-            }
-            // no portrait asked
-            assert!(
-                !s.layers
-                    .iter()
-                    .flat_map(|l| &l.shapes)
-                    .any(|x| x.pic.is_some_and(|p| p.key.picture.0 >= 500))
-            );
-            let l = held(&s);
-            // Options' glass (the only glass in the cluster's layer are its buttons)
-            let b = *l
-                .shapes
-                .iter()
-                .filter(|x| x.kind == Kind::Glass)
-                .max_by(|a, b| a.x.total_cmp(&b.x))
-                .expect("two buttons");
-            let ([px, py, pw, ph], alpha) = pane(&s).expect("the pane");
-            assert_eq!(alpha, 1.0);
-            // the buttons under every word of the overview, the pane under the buttons,
-            // across the content's width
-            let words_foot = l
-                .glyphs
-                .iter()
-                .filter(|g| g.y < b.y && g.color[3] > 0.0)
-                .map(|g| g.y + g.h)
-                .fold(0.0, f32::max);
-            assert!(words_foot <= b.y, "{words_foot} {}", b.y);
-            assert!(py >= b.y + b.h, "{py}");
-            assert_eq!((px, pw), (MARGIN, VIEW_W - 2.0 * MARGIN));
-            // the buttons on screen, at the top and scrolled
-            assert!(b.y >= 0.0 && b.y + b.h <= VIEW_H, "{}", b.y);
-            if scrolled {
-                // the pane whole above the foot (the page scrolled no further)
-                assert!(py + ph <= PAGE_FOOT + 0.5, "{}", py + ph);
-            }
-            // every word on whole pixels, so at 2160p too, inside the frame's width
-            for g in s.layers.iter().flat_map(|l| &l.glyphs) {
-                assert_eq!(g.y, g.y.round());
-                assert!(g.x >= 0.0 && g.x + g.w <= VIEW_W);
-            }
+        let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+        let words = said(&h, &f);
+        for w in [
+            "Options",
+            "The film",
+            "The file",
+            "Petra Vale",
+            "A film.mkv",
+        ] {
+            assert!(words.iter().any(|t| t == w), "{w}: {words:?}");
         }
-        // a plot too long is cut at its twelfth line
+        for w in ["Cast", "Person 0"] {
+            assert!(!words.iter().any(|t| t == w), "{w}");
+        }
+        // no portrait asked
+        assert!(
+            !s.layers
+                .iter()
+                .flat_map(|l| &l.shapes)
+                .any(|x| x.pic.is_some_and(|p| p.key.picture.0 >= 500))
+        );
+        halves(&s, 1.0);
+        // the buttons under every word of the overview
+        let l = held(&s);
+        let b = second_button(&l);
+        let words_foot = l
+            .glyphs
+            .iter()
+            .filter(|g| g.y < b.y && g.color[3] > 0.0)
+            .map(|g| g.y + g.h)
+            .fold(0.0, f32::max);
+        assert!(words_foot <= b.y, "{words_foot} {}", b.y);
+        // Down and Up move nothing: the same frame
+        for k in [Key::Down, Key::Up] {
+            h.key(k, false, NOW);
+            assert_eq!(scene(&h, &settled(&h), &f, NOW, Transfer::Sdr), s);
+        }
+        // a plot too long for the half is cut, with more lines than the hero's
         let o = h
             .detail
             .as_ref()
@@ -2803,35 +2832,71 @@ fn a_film_s_page_is_words_then_buttons_then_its_information_with_no_cast() {
         let (lines, cut) = super::detail::plot_lines(&f, o);
         assert!(lines.len() <= PLOT_LINES);
         assert_eq!(cut, plot.len() > 2000);
+        if cut {
+            assert_eq!(lines.len(), PLOT_LINES);
+        }
     }
 }
 
 #[test]
-fn the_overview_opens_and_the_pane_fades_in_as_details_becomes_options() {
+fn the_cluster_rises_and_the_pane_comes_up_from_below_as_details_becomes_options() {
     let f = fonts();
     let (card, _) = hero_and_screen();
-    let h = film_screen(&"A plot that runs on for a good many lines. ".repeat(12));
+    let h = film_screen(&"A plot that runs on for a good many lines. ".repeat(8));
     let mut v = settled(&card);
     v.step(NOW);
+    let shown = scene(&card, &v, &f, NOW, Transfer::Sdr);
     v.sync(&h, NOW);
-    let mut was_y = 0.0;
-    let mut was_a = 0.0;
+    v.leave(Some(shown));
+    let (mut was_y, mut was_p) = (f32::MAX, f32::MAX);
+    let mut mid = 0;
     for ms in [0u64, 40, 80, 120, 200, 300, 3000] {
         let t = NOW + Duration::from_millis(ms);
         v.step(t);
-        let s = scene(&h, &v, &f, t, Transfer::Sdr);
+        let s = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
         let y = second_button(&held(&s)).y;
-        let a = pane(&s).map_or(0.0, |p| p.1);
-        // the buttons only go down, the pane only comes in, after they are mostly there
-        assert!(y >= was_y - 0.01, "{ms} ms");
-        assert!(a >= was_a - 0.001, "{ms} ms");
-        if v.morphing(Morph::ToDetail) < 0.6 {
-            assert_eq!(a, 0.0, "{ms} ms");
+        let ([_, py, _, _], a) = pane(&s).expect("the pane");
+        // both only go up, together; the pane moves, it doesn't fade
+        assert!(y <= was_y + 0.01, "{ms} ms");
+        assert!(py <= was_p + 0.01, "{ms} ms");
+        assert_eq!(a, 1.0, "{ms} ms");
+        if py < VIEW_H && py > super::detail::HALF + 1.0 {
+            mid += 1;
         }
-        was_y = y;
-        was_a = a;
+        (was_y, was_p) = (y, py);
     }
-    assert_eq!(was_a, 1.0);
+    assert!(mid >= 2, "frames part way: {mid}");
+    assert_eq!(was_p, super::detail::HALF);
+    // Back: the pane goes down out of the frame, the cluster down to the card's place
+    let t = NOW + Duration::from_secs(5);
+    let shown = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
+    let mut h = h;
+    h.key(Key::Back, false, t);
+    v.sync(&h, t);
+    assert_eq!(v.morph_way, Some(Morph::ToHero));
+    v.leave(Some(shown));
+    let (mut was_y, mut was_p) = (0.0, super::detail::HALF);
+    for ms in [0u64, 40, 80, 120, 200, 300] {
+        let t = t + Duration::from_millis(ms);
+        v.step(t);
+        v.sync(&h, t);
+        let s = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
+        let y = second_button(&held(&s)).y;
+        assert!(y >= was_y - 0.01, "{ms} ms");
+        was_y = y;
+        if let Some(([_, py, _, _], a)) = pane(&s) {
+            assert!(py >= was_p - 0.01, "{ms} ms");
+            assert_eq!(a, 1.0);
+            was_p = py;
+        }
+    }
+    let t = t + Duration::from_secs(3);
+    v.step(t);
+    v.sync(&h, t);
+    let s = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
+    assert!(pane(&s).is_none_or(|p| p.0[1] >= VIEW_H), "gone");
+    let row = HERO_BUTTONS + ROWS_PEEK;
+    assert!((second_button(&held(&s)).y - row).abs() < 4.0);
 }
 
 /// A frame of `h` at `t` with the pictures as the front has them, the store's asks answered

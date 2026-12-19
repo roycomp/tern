@@ -951,14 +951,14 @@ and when on the home screen ... something fairly discreet." Built from the core'
 
 ## A film's own screen (the user, 2026-12-16)
 
-**The hero's card and the film's screen share their places** (the user, 2026-12-18). The
-film's screen draws the hero's cluster exactly where the card has it with the focus on the
-hero (the rows dropped to peek: `ROWS_PEEK` below the hero's place, `layout::detail::DOWN`):
-logo or title, facts and ratings, the overview's two lines and breaks, the haze, and the
-button row. Going from the card to the screen moves nothing both show: the bars and the rows
-fade out, nothing else changes but the second button. A test asserts it from the layout
-(`the_hero_s_card_and_its_film_s_screen_put_what_they_share_in_the_same_place`), and the
-1080p and 2160p frames of the two differ only in that button.
+**The hero's card and the film's screen start alike** (the user, 2026-12-18; moved by
+design since 2026-12-19). From the hero's Details the film's screen's first frame draws the
+hero's cluster exactly where the card has it with the focus on the hero (the rows dropped
+to peek: `ROWS_PEEK` below the hero's place, `layout::detail::DOWN`): logo or title, facts
+and ratings, the overview's two lines and breaks, the haze, and the button row. From there
+the cluster rises to the screen's top half (below). A test asserts the first frame from the
+layout and the resting halves at 1080p and 2160p
+(`the_film_s_screen_starts_as_the_hero_s_card_and_rests_in_two_halves`).
 
 **Details becomes Options** by a morph, not a cross-fade: one capsule whose width goes from
 Details' to Options' along the hero's spring (`View::morph`, `speed::HERO_MOVE`, about 0.5 s),
@@ -972,8 +972,8 @@ a background that shows the same picture doesn't cross-fade either (a picture as
 unseen, no longer counts). Explore's hero and a show's screen still cross-fade.
 
 - Selecting a film opens its own screen, not playback: the hero's look (logo, facts,
-  overview) at the bottom left over its fanart, with Play and Options. A film in progress
-  plays at once when selected, as before.
+  overview) at the top over its fanart, with Play and Options, its information under
+  it. A film in progress plays at once when selected, as before.
 - Options: mark watched/unwatched; choose the poster and fanart; remove from Tern's
   library. Removing is Tern-side only (nothing on the source is ever written or deleted)
   and does not outlast a library update: a title still on the source comes back.
@@ -991,36 +991,49 @@ forget the side to side split. do top and bottom instead. with the further detai
 the full description. you can also remove the functionality that wraps the info line under
 the clearlogo as it can use the full width of the movie. keep the play and options buttons
 visible on the details page though."; an earlier same-day version with a Down state of two
-halves was replaced). As built:
+halves was replaced). That second version, one page scrolled by Down to the
+information, was replaced in turn.
 
-- **One page**, reached at once by the hero's Details (or OK on a film's tile), on the
-  content's full width, top to bottom: the logo (or title) and the facts line where the
-  hero has them (one line, as the hero's), the **whole overview** (wrapped as the hero
-  wraps it, 1040 px; twelve lines at most, a longer one cut with an ellipsis, its last line
-  at 35 % of its ink and the one before at 70 %), **Play and Options** (always shown, the
-  focus on them as before), then **the information**.
-- **The information** is one glass pane across the content (96 to 1824), 48 px under the
-  buttons, two columns 60 px apart: **the film** (Director(s), Writer(s), Runtime,
-  Released "11 March 2016", Rated, Ratings; TMDB's, those it hasn't left out) and **the
-  file** as the core reads it (`LibraryRequest::FileInfo`, **asked as the screen opens**):
-  File (two lines at most), Container ("Matroska · 58.4 GB"), Video ("HEVC Main 10 ·
-  10-bit"), Picture ("3840×2160 · 23.976 fps"), Range ("Dolby Vision 8.1 (HDR10 base) ·
-  HDR10+", "HDR10", "HLG", "SDR"), Audio (a track a line; past three, "and 2 more"),
-  Subtitles; "Reading the file…" meanwhile; a file that can't be read says why in plain
-  words. Labels Semilight 22 at 60 %, values Semilight 26, 36 px apart; the pane as tall
-  as its longer column (four facts at least, so it doesn't jump as the file comes).
-- **From the hero's Details** nothing the two share jumps: the screen starts exactly as the
-  card (a layout test holds them alike to the pixel at 1080p and 2160p), then, on the
-  hero's morph spring while Details becomes Options, the overview opens from its two
-  lines (the second, cut, cross-fading into the whole's; the others coming in one after
-  another), the buttons going down with it; the pane fades in over the morph's last 40 %.
-  **Back** runs it backwards: the card's overview closes to its two lines and its buttons
-  rise as Options becomes Details again.
-- **The page stays in view**: at its top, a page whose buttons would run past 1016 px goes
-  up by as much as it grows (the logo with it), so Play and Options are always on screen.
-  The pane is under them, its top peeking at the frame's foot or below it: **Down** scrolls
-  the page (Home's move spring) until the pane's foot is at 1016 px; the buttons keep the
-  focus and their keys there; **Up** or Back scroll back (Back then leaves).
+Third version (2026-12-19; the user: "the details page is still wrong. i shouldnt need
+to click down. clicking the options button should change the screen to the details view
+as i described it before. everything on one page with no need to press down. the hero
+view should slide up to the top and the description expand to its full text. the further
+details should slide up from below and take up half the screen."). As built:
+
+- **One screen in two halves, all of it at once**: nothing scrolls and no key is needed
+  to see any of it. Reached by the hero's Details (or OK on a film's tile).
+- **The top half**: the logo's box at 64 px (inside the safe area; the bars hidden), the
+  facts line with its ratings on the content's whole width (96 to 1824), the **whole
+  overview** wrapped to the content's width (1728 px), as many lines as the half holds over
+  the buttons (`PLOT_LINES`, 4 at 1080p: the buttons' foot at most 24 px above the halves'
+  line); a longer one is cut with an ellipsis, its last line at 35 % of its ink and the
+  one before at 70 %. **Play and Options** under it, always shown, the focus on them.
+- **The bottom half**: the information, one glass pane exactly from the halves' line
+  (540) to 1016 (inside the safe area), across the content (96 to 1824), two columns
+  60 px apart: **the film** (Director(s), Writer(s), Runtime, Released "11 March 2016",
+  Rated, Ratings; TMDB's, those it hasn't left out) and **the file** as the core reads it
+  (`LibraryRequest::FileInfo`, **asked as the screen opens**): File (two lines at most),
+  Container ("Matroska · 58.4 GB"), Video ("HEVC Main 10 · 10-bit"), Picture ("3840×2160 ·
+  23.976 fps"), Range ("Dolby Vision 8.1 (HDR10 base) · HDR10+", "HDR10", "HLG", "SDR"),
+  Audio (a track a line; past three, "and 2 more"), Subtitles (two lines at most);
+  "Reading the file…" meanwhile; a file that can't be read says why in plain words. Labels
+  Semilight 22 at 60 %, values Semilight 26, 34 px apart; each column held to the pane's
+  room (eleven lines).
+- **From the hero's Details**, on the hero's morph spring while Details becomes Options:
+  the cluster slides up from the hero's place to the top half; its facts line, cut to the
+  hero's width, cross-fades into the whole line; the overview opens from its two lines to
+  the whole (a line the whole begins with cross-fades in place, the rest of it coming in;
+  a line whose breaks differ goes out over the first half and the whole's comes in over
+  the second, so no two lines are ever drawn over each other; the lines past the hero's
+  come in one after another); the buttons ride under it. At the same time the pane
+  **comes up from below the frame** into the bottom half: it moves, it doesn't fade
+  (`Layer::rises`).
+- **Back** runs it backwards: the pane goes down out of the frame (`View::blend` sinks the
+  screen's pane, kept until it is out), the cluster slides back down to the hero's place,
+  the overview closes to its two lines, Options becomes Details again.
+- **Up and Down do nothing** on the screen (nothing is above or below the buttons; the
+  focus stays where it is). Left and Right move between Play and Options, OK acts (Options
+  opens the film's Options menu, as before), Play plays, Back leaves.
 - **No cast row**: the core's credits are left as they are (Explore's people line names the
   cast); the screen shows no portraits and asks for none.
 - **A show's screen** has no information part yet: its screen is the seasons and episodes

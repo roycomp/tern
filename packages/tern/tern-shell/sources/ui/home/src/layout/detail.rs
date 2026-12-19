@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! A film's own screen drawn (`crate::detail`), one page on the frame's full width: what the
-//! hero shows of it (its logo or title and its facts line where the hero has them), its
-//! whole overview ([`plot_lines`]), Play and Options under it, and under those its
-//! information ([`panel`]): a glass pane of two columns, the film (its people, length, date,
-//! certification and ratings) and its file (name, container and size, video, dynamic range,
-//! audio tracks, subtitles). Opened by the hero's Details the overview opens from the hero's
-//! two lines as Details becomes Options, the buttons going down with it, the pane fading in
-//! once they are in place; a page whose buttons would run past the frame's foot goes up
-//! as it grows, by as much. Down scrolls the page so the pane is in view. The Options menu
-//! ([`options_menu`]) and the artwork chooser ([`chooser`]) are a show's too.
+//! A film's own screen drawn (`crate::detail`), on the frame's full width in two halves,
+//! all of it at once (nothing scrolls). The top half: what the hero shows of it (its logo
+//! or title, its facts line on the content's whole width), its whole overview
+//! ([`plot_lines`]: as many lines as the half holds, the rest cut with a fade), Play and
+//! Options under it. The bottom half: its information ([`panel`]), a glass pane of two
+//! columns, the film (its people, length, date, certification and ratings) and its file
+//! (name, container and size, video, dynamic range, audio tracks, subtitles). Opened by
+//! the hero's Details the cluster rises from the hero's place to the top half on the
+//! hero's morph spring, its overview opening from the hero's two lines as Details becomes
+//! Options, while the pane comes up from below the frame into the bottom half; Back runs
+//! it backwards (`crate::view` sinks the pane). The Options menu ([`options_menu`]) and the
+//! artwork chooser ([`chooser`]) are a show's too.
 
 use tern_api::library::Item;
 
 use crate::detail::words as info_words;
-use crate::detail::{ArtView, Button, Choices, DetailView, FileState, Part};
+use crate::detail::{ArtView, Button, Choices, DetailView, FileState};
 use crate::home::Home;
 use crate::library::words;
 use crate::options::Options;
@@ -27,27 +29,34 @@ use crate::text::{Face, Fonts};
 use crate::view::{Morph, View};
 
 use super::{
-    Art, BAR_PAD, BUTTON_H, DETAILS, HERO_BUTTONS, HERO_HOLD, Icon, LENS, MARGIN, OPTIONS,
-    OVERVIEW_LINE, OVERVIEW_W, ROWS_PEEK, TINT, WHITE, Words, button, glass, grey, grown_text,
-    morph_button, picture, play_word, ratings, shadow, text, tick,
+    Art, BAR_PAD, BUTTON_H, DETAILS, HERO_BUTTONS, HERO_HOLD, Icon, LENS, LOGO, MARGIN, OPTIONS,
+    OVERVIEW_LINE, ROWS_PEEK, TINT, WHITE, Words, button, glass, grey, grown_text, morph_button,
+    picture, play_word, ratings, shadow, text, tick,
 };
 
-/// How far below the hero's place the words and buttons sit: where the hero's own are with
-/// the focus on it (the rows dropped to peek), so that going from the hero's card to its
-/// film's screen moves nothing the two share.
+/// How far below the hero's place its cluster sits as the screen comes: where the hero's
+/// own is with the focus on it (the rows dropped to peek), so that going from the hero's
+/// card to its film's screen starts with nothing the two share moved.
 pub(super) const DOWN: f32 = ROWS_PEEK;
+/// The top of the screen's top half (the logo's box) inside the frame's safe area.
+pub(super) const TOP: f32 = 64.0;
+/// How far below the hero's place (above it) the cluster sits at rest: its logo's box at
+/// [`TOP`].
+pub(crate) const REST_DY: f32 = TOP - LOGO[1];
+/// The halves' line: the pane's top at rest.
+pub(super) const HALF: f32 = VIEW_H * 0.5;
+/// The pane's foot, inside the frame's safe area.
+pub(super) const PANEL_FOOT: f32 = VIEW_H - 64.0;
+/// Between the buttons' foot and the halves' line, at least.
+const PANEL_GAP: f32 = 24.0;
+/// The overview's width on the screen: the content's.
+pub(super) const PLOT_W: f32 = VIEW_W - 2.0 * MARGIN;
+/// The overview's lines at most: as many as the top half holds over the buttons (the
+/// hero's two lines' room, plus one line's for each past them); the rest cut, with a fade.
+pub(super) const PLOT_LINES: usize =
+    2 + ((HALF - PANEL_GAP - (HERO_BUTTONS + REST_DY + BUTTON_H)) / OVERVIEW_LINE) as usize;
 const ROW_H: f32 = 60.0;
 const MENU_W: f32 = 400.0;
-
-/// The page scrolled all the way to its information, in the view's spring's units (a
-/// thousandth of the page's overflow each: the overflow is known only with the fonts).
-pub(super) const SCROLLED: f32 = 1000.0;
-/// The overview's lines at most (at the hero's width); the rest cut, with a fade.
-pub(super) const PLOT_LINES: usize = 12;
-/// Between the buttons' foot and the pane's top.
-const PANEL_GAP: f32 = 48.0;
-/// No word or pane below this with the page scrolled (inside the safe area).
-pub(super) const PAGE_FOOT: f32 = VIEW_H - 64.0;
 
 pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<Layer> {
     let Some(v) = &home.detail else {
@@ -61,76 +70,30 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
         hold: if v.from_hero { HERO_HOLD } else { 0 },
         ..Layer::new()
     };
-    // from the hero's Details: the overview opens from the hero's two lines as the button
-    // becomes Options
+    // from the hero's Details: the cluster rises from the hero's place to the top half and
+    // its overview opens from the hero's two lines as the button becomes Options; the pane
+    // comes up from below the frame meanwhile
     let p = if v.from_hero {
         view.morphing(Morph::ToDetail)
     } else {
         1.0
     };
+    let dy = DOWN + (REST_DY - DOWN) * p;
     let words = Words::of(&v.item);
-    let lower = grown_text(
-        &mut l,
-        fonts,
-        art,
-        &words,
-        1.0,
-        DOWN,
-        home.ratings_mono,
-        2,
-        p,
-    );
-    let by = HERO_BUTTONS + DOWN + lower;
+    let lower = grown_text(&mut l, fonts, art, &words, 1.0, dy, home.ratings_mono, 2, p);
+    let by = HERO_BUTTONS + dy + lower;
     let ox = buttons(&mut l, fonts, v, by, p);
-    let top = by + BUTTON_H + PANEL_GAP;
-    let (mut pane, ph) = panel(
-        fonts,
-        home,
-        v,
-        top,
-        a * (1.0 - (1.0 - p) / 0.4).clamp(0.0, 1.0),
-    );
-    // at its top: up by as much as the buttons would run past the foot as the overview
-    // opens (the buttons stay in view); scrolled: by as much as the whole page does
-    let at_top = (by + BUTTON_H - PAGE_FOOT).max(0.0);
-    let full = HERO_BUTTONS + DOWN + grown_lower(fonts, &words) + BUTTON_H + PANEL_GAP + ph;
-    let over = (full - PAGE_FOOT).max(at_top);
-    let s = view.detail_scroll.value.clamp(0.0, SCROLLED) / SCROLLED;
-    let up = at_top + (over - at_top) * s;
-    shift(&mut l, up);
-    shift(&mut pane, up);
-    let mut out = vec![l];
-    if pane.alpha > 0.0 {
-        out.push(pane);
-    }
+    let top = HALF + (VIEW_H + SHADOW_ROOM - HALF) * (1.0 - p);
+    let mut out = vec![l, panel(fonts, home, v, top, a)];
     if let Some(m) = &v.menu {
         let (_, h) = options_size(fonts, m);
-        let mut menu = options_menu(fonts, m, ox, by - 16.0 - h, a);
-        shift(&mut menu, up);
-        out.push(menu);
+        out.push(options_menu(fonts, m, ox, by - 16.0 - h, a));
     }
     out
 }
 
-/// A layer's shapes and words `up` pixels higher (words still on whole pixels).
-fn shift(l: &mut Layer, up: f32) {
-    if up <= 0.0 {
-        return;
-    }
-    for s in &mut l.shapes {
-        s.y -= up;
-    }
-    for g in &mut l.glyphs {
-        g.y = (g.y - up).round();
-    }
-}
-
-/// How much lower than the hero's the buttons are with the overview whole.
-fn grown_lower(fonts: &Fonts, w: &Words) -> f32 {
-    w.overview.map_or(0.0, |o| {
-        (plot_lines(fonts, o).0.len() as f32 - 2.0).max(0.0) * OVERVIEW_LINE
-    })
-}
+/// How far above the pane its shadow reaches (it starts below the frame's foot by this).
+const SHADOW_ROOM: f32 = 60.0;
 
 /// The screen's buttons, Play and Options, their top at `by`, in `l` (Options the hero's
 /// Details `p` of the way through its morph); Options' left edge.
@@ -157,38 +120,28 @@ fn buttons(l: &mut Layer, fonts: &Fonts, v: &DetailView, by: f32, p: f32) -> f32
     ox
 }
 
-/// How far a film's screen is scrolled (none at its top, [`SCROLLED`] at its information),
-/// for `crate::view`.
-pub(super) fn scroll(d: &DetailView) -> f32 {
-    match d.part {
-        Part::Buttons => 0.0,
-        Part::Info => SCROLLED,
-    }
-}
-
-/// A film's whole overview on its screen: wrapped as the hero wraps it, [`PLOT_LINES`] at
-/// most (the last cut with an ellipsis); and whether it was cut.
+/// A film's whole overview on its screen: wrapped to the content's width ([`PLOT_W`]),
+/// [`PLOT_LINES`] at most (the last cut with an ellipsis); and whether it was cut.
 pub(super) fn plot_lines(fonts: &Fonts, overview: &str) -> (Vec<String>, bool) {
-    let whole = fonts.wrap(Face::Body, overview, OVERVIEW_W, usize::MAX);
+    let whole = fonts.wrap(Face::Body, overview, PLOT_W, usize::MAX);
     if whole.len() <= PLOT_LINES {
         return (whole, false);
     }
-    (
-        fonts.wrap(Face::Body, overview, OVERVIEW_W, PLOT_LINES),
-        true,
-    )
+    (fonts.wrap(Face::Body, overview, PLOT_W, PLOT_LINES), true)
 }
 
 /// A fact's pitch, its label's width; a heading's baseline and the first fact's below the
 /// pane's top; the room round the pane's words; between its two columns.
-const FACT_PITCH: f32 = 36.0;
+const FACT_PITCH: f32 = 34.0;
 const LABEL_W: f32 = 150.0;
-const HEAD_Y: f32 = 56.0;
-const FACT_TOP: f32 = 104.0;
-const PANE_PAD: f32 = 44.0;
+const HEAD_Y: f32 = 50.0;
+const FACT_TOP: f32 = 92.0;
+const PANE_PAD: f32 = 36.0;
 const COL_GAP: f32 = 60.0;
-/// The facts a column holds at most.
-const FACT_LINES: usize = 11;
+/// The pane's height: the bottom half, inside the safe area.
+pub(super) const PANEL_H: f32 = PANEL_FOOT - HALF;
+/// The facts a column holds at most: as many as the pane's height has room for.
+const FACT_LINES: usize = 1 + ((PANEL_H - FACT_TOP - PANE_PAD) / FACT_PITCH) as usize;
 /// Audio tracks listed at most (the rest said in a count).
 const AUDIO_LINES: usize = 3;
 
@@ -236,16 +189,16 @@ fn facts(
     n
 }
 
-/// The film's information at opacity `a`, its top at `top`: one glass pane over the
-/// content's width, the film on the left, its file on the right, as tall as the longer
-/// column (four facts' room at least, so it doesn't jump as the file is read). The pane and
-/// its height.
-pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32) -> (Layer, f32) {
+/// The film's information at opacity `a`, its top at `top` ([`HALF`] at rest): one glass
+/// pane over the content's width and [`PANEL_H`] tall, the film on the left, its file on
+/// the right, each column held to the pane's room.
+pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32) -> Layer {
     let mut l = Layer {
         alpha: a,
+        rises: true,
         ..Layer::new()
     };
-    let (px, py, pw) = (MARGIN, top, VIEW_W - 2.0 * MARGIN);
+    let (px, py, pw, ph) = (MARGIN, top, VIEW_W - 2.0 * MARGIN, PANEL_H);
     let col_w = (pw - 2.0 * PANE_PAD - COL_GAP) * 0.5;
     let (x0, x1) = (px + PANE_PAD, px + PANE_PAD + col_w + COL_GAP);
     let head = py + HEAD_Y;
@@ -264,7 +217,6 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
         .unwrap_or_default();
     let used = facts(&mut l, fonts, &film, x0, first, col_w, FACT_LINES - 1);
     let rated = v.item.ratings().filter(|r| !r.is_empty());
-    let mut lines = used;
     if let Some(r) = rated {
         let base = first + used as f32 * FACT_PITCH;
         text(
@@ -286,13 +238,12 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
             base,
             1.0,
         );
-        lines += 1;
     }
     if film.is_empty() && rated.is_none() {
         let none = "TMDB hasn't told Tern about this film yet.";
         text(&mut l, fonts, Face::Body, none, x0, first, grey(1.0, 0.7));
     }
-    let file_lines = match &v.file {
+    match &v.file {
         Some(FileState::Ready(f)) => {
             let mut rows = info_words::file_facts(f);
             // the audio tracks past the third said in a count
@@ -305,7 +256,7 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
                     ("", format!("and {} more", tracks - (AUDIO_LINES - 1))),
                 );
             }
-            facts(&mut l, fonts, &rows, x1, first, col_w, FACT_LINES)
+            facts(&mut l, fonts, &rows, x1, first, col_w, FACT_LINES);
         }
         Some(FileState::Failed(e)) => {
             let why = info_words::file_failed(*e);
@@ -321,7 +272,6 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
                     grey(1.0, 0.82),
                 );
             }
-            rows.len()
         }
         Some(FileState::Reading) | None => {
             text(
@@ -333,11 +283,8 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
                 first,
                 grey(1.0, 0.7),
             );
-            1
         }
-    };
-    let lines = lines.max(file_lines).max(4);
-    let ph = FACT_TOP + FACT_PITCH * (lines as f32 - 1.0) + PANE_PAD;
+    }
     l.shapes.splice(
         0..0,
         [
@@ -345,7 +292,7 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
             glass(px, py, pw, ph, 40.0, 0.0, TINT),
         ],
     );
-    (l, ph)
+    l
 }
 
 /// An Options menu's width and height: [`MENU_W`] at least, wider for longer words.

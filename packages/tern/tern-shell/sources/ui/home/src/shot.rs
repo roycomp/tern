@@ -333,7 +333,6 @@ impl Shot {
             "art-detail-info" => Some(Shot::DetailInfo(InfoShot::Rest)),
             "art-detail-info-short" => Some(Shot::DetailInfo(InfoShot::ShortPlot)),
             "art-detail-info-plot" => Some(Shot::DetailInfo(InfoShot::LongPlot)),
-            "art-detail-info-scrolled" => Some(Shot::DetailInfo(InfoShot::Scrolled)),
             "notice-home" => Some(Shot::Notice {
                 player: false,
                 requested: false,
@@ -1637,7 +1636,6 @@ pub fn png(
         }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
         Shot::Notice { .. } => &[],
-        Shot::DetailInfo(InfoShot::Scrolled) => &[Key::Right, Key::Select, Key::Down],
         Shot::DetailInfo(_) => &[Key::Right, Key::Select],
         Shot::HeroMorph(_) => &[Key::Right],
         Shot::ArtChoose => &[
@@ -1827,7 +1825,7 @@ pub fn png(
                 match which {
                     InfoShot::ShortPlot => details.overview = Some(SHORT_PLOT.to_string()),
                     InfoShot::LongPlot => details.overview = Some(LONG_PLOT.to_string()),
-                    InfoShot::Rest | InfoShot::Scrolled => {}
+                    InfoShot::Rest => {}
                 }
             }
             read_file(&mut home);
@@ -2605,14 +2603,12 @@ mod tests;
 /// Which film's screen [`Shot::DetailInfo`] shows, and where on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InfoShot {
-    /// The made-up film, at the page's top.
+    /// The made-up film.
     Rest,
     /// An overview of one line.
     ShortPlot,
     /// An overview longer than the page shows whole (cut with a fade).
     LongPlot,
-    /// Down from the buttons: the page scrolled to its information.
-    Scrolled,
 }
 
 /// A made-up overview of six lines or so.

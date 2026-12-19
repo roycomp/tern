@@ -21,7 +21,7 @@ use crate::home::{ExploreAt, Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
 use crate::motion::{Spring, speed};
 use crate::player::{Control, ListKind};
-use crate::scene::{Layer, Scene, Shape};
+use crate::scene::{Layer, Scene, Shape, VIEW_H};
 
 /// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
 /// index), the full list's (`FULL`, 0, its index).
@@ -545,9 +545,6 @@ pub struct View {
     /// A show's episodes: its list's scroll (pixels); the season chooser's lens (the
     /// season's index) and whether the chooser has the focus (0 to 1).
     pub show_list: Spring,
-    /// How far a film's screen is scrolled down to its information (0: at its top; the
-    /// layout's `SCROLLED` all the way, a share of the page's overflow).
-    pub detail_scroll: Spring,
     pub season_lens: Spring,
     pub season_focus: Spring,
     /// The series' Options bubble's focus (0 to 1).
@@ -607,10 +604,27 @@ pub struct View {
     /// followed them (one opened: it comes in where it is).
     full_open: bool,
     show_open: bool,
-    /// A film's screen was open at the last sync.
-    detail_open: bool,
     last: Option<Duration>,
 }
+
+/// A layer `m` of the way (0 to 1) from where it is to just below the frame's foot (its
+/// highest shape's top, its shadow's reach under it, past the foot at `m` = 1).
+fn sink(l: &mut Layer, m: f32) {
+    let top = l.shapes.iter().map(|x| x.y).fold(f32::MAX, f32::min);
+    if top >= VIEW_H {
+        return;
+    }
+    let by = (VIEW_H + SINK_ROOM - top) * m.clamp(0.0, 1.0);
+    for x in &mut l.shapes {
+        x.y += by;
+    }
+    for g in &mut l.glyphs {
+        g.y = (g.y + by).round();
+    }
+}
+
+/// How far past the frame's foot a sunk layer's top goes (its shadow's reach above it).
+const SINK_ROOM: f32 = 80.0;
 
 fn springs<const N: usize>(omega: f32) -> [Spring; N] {
     [Spring::new(0.0, omega); N]
@@ -648,7 +662,6 @@ impl View {
             sort_lens: Spring::new(0.0, speed::MOVE),
             sort_focus: Spring::new(0.0, speed::FADE),
             show_list: Spring::new(0.0, speed::MOVE),
-            detail_scroll: Spring::new(0.0, speed::MOVE),
             season_lens: Spring::new(0.0, speed::MOVE),
             season_focus: Spring::new(0.0, speed::FADE),
             bubble_focus: Spring::new(0.0, speed::FADE),
@@ -689,7 +702,6 @@ impl View {
             shown_depth: 0,
             full_open: false,
             show_open: false,
-            detail_open: false,
             last: None,
         };
         v.sync(home, Duration::ZERO);
@@ -722,7 +734,6 @@ impl View {
                 &mut self.sort_lens,
                 &mut self.sort_focus,
                 &mut self.show_list,
-                &mut self.detail_scroll,
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
@@ -779,7 +790,13 @@ impl View {
 
     /// Whether a screen is fading out ([`View::blend`] draws it).
     pub fn turning(&self) -> bool {
-        self.ghost.is_some() && self.turn.value.clamp(0.0, 1.0) < 0.999
+        self.ghost.is_some() && (self.turn.value.clamp(0.0, 1.0) < 0.999 || self.sinking())
+    }
+
+    /// Whether a film's screen is going back into the hero's card: its information
+    /// ([`Layer::rises`]) going down out of the frame, kept until it is out.
+    fn sinking(&self) -> bool {
+        self.morph_way == Some(Morph::ToHero)
     }
 
     /// `own` with the screen before it fading out beneath it, while the change lasts. A
@@ -788,9 +805,11 @@ impl View {
     /// background too when both show the same pictures.
     pub fn blend(&self, mut own: Scene) -> Scene {
         let t = self.turn.value.clamp(0.0, 1.0);
-        let Some(ghost) = self.ghost.as_ref().filter(|_| t < 0.999) else {
+        let Some(ghost) = self.ghost.as_ref().filter(|_| t < 0.999 || self.sinking()) else {
             return own;
         };
+        // what rises comes up and goes down with the morph instead of fading
+        let moving = self.morph_way.is_some();
         let bar = own.layers.iter().any(|l| l.steady)
             && ghost.layers.iter().any(|l| l.steady && l.alpha >= 0.999);
         let mut under: Vec<Layer> = Vec::new();
@@ -808,11 +827,17 @@ impl View {
                 continue;
             }
             let mut g = g.clone();
-            g.alpha *= 1.0 - t;
-            under.push(g);
+            if g.rises && self.sinking() {
+                sink(&mut g, self.morphing(Morph::ToHero));
+            } else {
+                g.alpha *= 1.0 - t;
+            }
+            if g.alpha > 0.001 {
+                under.push(g);
+            }
         }
         for (l, same) in own.layers.iter_mut().zip(same) {
-            if !same && !(l.steady && bar) {
+            if !same && !(l.steady && bar) && !(l.rises && moving) {
                 l.alpha *= t;
             }
         }
@@ -864,7 +889,7 @@ impl View {
             self.leaving = true;
             self.turn.snap(0.0);
             self.turn.to(1.0);
-        } else if self.turn.settled() {
+        } else if self.turn.settled() && !self.sinking() {
             self.ghost = None;
         }
         if self.morph.settled() {
@@ -1065,18 +1090,6 @@ impl View {
                 self.sort_focus.to(0.0);
             }
         }
-        match &home.detail {
-            Some(d) => {
-                let down = layout::detail_scroll(d);
-                if !self.detail_open {
-                    // opened: it comes in where it is
-                    self.detail_open = true;
-                    self.detail_scroll.snap(down);
-                }
-                self.detail_scroll.to(down);
-            }
-            None => self.detail_open = false,
-        }
         match &home.show {
             Some(v) => {
                 let scroll = layout::episodes_scroll(v.focus);
@@ -1137,7 +1150,6 @@ impl View {
                 &mut self.sort_lens,
                 &mut self.sort_focus,
                 &mut self.show_list,
-                &mut self.detail_scroll,
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
@@ -1189,7 +1201,6 @@ impl View {
                 &self.sort_lens,
                 &self.sort_focus,
                 &self.show_list,
-                &self.detail_scroll,
                 &self.season_lens,
                 &self.season_focus,
                 &self.bubble_focus,

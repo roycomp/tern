@@ -15,10 +15,10 @@
 //! [`crate::options`]'s, a show's and its seasons' and episodes' too; the artwork chooser
 //! ([`ArtView`]) a show's too.
 //!
-//! Under the buttons the film's information: who made it, its length, its date and
-//! ratings, and its file as the core reads it (asked as the screen opens: [`FileState`]).
-//! Down from the buttons scrolls the page so the information is in view ([`Part::Info`]);
-//! the buttons keep the focus there. Up (or Back) scrolls back.
+//! Under the buttons, in the screen's bottom half, the film's information: who made it,
+//! its length, its date and ratings, and its file as the core reads it (asked as the
+//! screen opens: [`FileState`]). All of it shows at once: nothing scrolls, so Up and Down
+//! do nothing on the buttons (the focus stays where it is).
 
 use tern_api::input::Key;
 use tern_api::library::{
@@ -37,15 +37,7 @@ pub enum Button {
     Options,
 }
 
-/// Where the page is: at its top, or scrolled down to its information (the buttons keep
-/// the focus either way).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    Buttons,
-    Info,
-}
-
-/// What the screen knows of the film's file (asked when its information first shows).
+/// What the screen knows of the film's file (asked as the screen opens).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileState {
     /// Asked of the core, which reads the file.
@@ -63,7 +55,7 @@ pub enum Step {
     Remove(Item),
     /// The title's posters and backdrops are asked of the core.
     AskArtwork(ItemId),
-    /// What the film's file is, asked of the core (its information shows).
+    /// What the film's file is, asked of the core (as the screen opens).
     AskFileInfo(ItemId),
     /// One chosen: the title's poster or its backdrop.
     SetArtwork {
@@ -87,8 +79,6 @@ pub struct DetailView {
     /// Opened by the hero's Details: the hero's cluster stays where it was and its Details
     /// button becomes Options, which keeps the focus (`crate::view::Morph`).
     pub from_hero: bool,
-    /// At its top, or scrolled to the information.
-    pub part: Part,
     /// The file as the core read it; none until it is asked (as the screen opens).
     pub file: Option<FileState>,
 }
@@ -215,7 +205,6 @@ impl DetailView {
             menu: None,
             art: None,
             from_hero: false,
-            part: Part::Buttons,
             file: None,
         }
     }
@@ -237,7 +226,7 @@ impl DetailView {
     }
 
     /// The file, asked of the core unless it is being read or was (again after a read that
-    /// took too long, which the core may have done since).
+    /// took too long, which the core may have done since: a screen opened again asks).
     pub fn ask_file(&mut self) -> Step {
         let ask = match &self.file {
             None | Some(FileState::Failed(LibraryError::Probe(ProbeError::TimedOut))) => true,
@@ -248,50 +237,6 @@ impl DetailView {
             Step::AskFileInfo(self.item.id)
         } else {
             Step::Nothing
-        }
-    }
-
-    /// The keys with the page scrolled to its information: Up or Back scroll back, Down
-    /// does nothing more; the rest are the buttons' (which keep the focus), the menu
-    /// opening over its button at the page's top.
-    fn key_info(&mut self, key: Key) -> Step {
-        match key {
-            Key::Up | Key::Back | Key::Exit => {
-                self.part = Part::Buttons;
-                Step::Nothing
-            }
-            Key::Down => Step::Nothing,
-            Key::Left
-            | Key::Right
-            | Key::Select
-            | Key::Play
-            | Key::Pause
-            | Key::PlayPause
-            | Key::Stop
-            | Key::FastForward
-            | Key::Rewind
-            | Key::SkipForward
-            | Key::SkipBackward
-            | Key::Number(_)
-            | Key::Red
-            | Key::Green
-            | Key::Yellow
-            | Key::Blue
-            | Key::ChannelUp
-            | Key::ChannelDown
-            | Key::PageUp
-            | Key::PageDown
-            | Key::Menu
-            | Key::Info
-            | Key::Subtitle
-            | Key::Audio
-            | Key::Power => {
-                let step = self.key_buttons(key);
-                if self.menu.is_some() {
-                    self.part = Part::Buttons;
-                }
-                step
-            }
         }
     }
 
@@ -358,7 +303,6 @@ impl DetailView {
         }
         match self.menu.as_mut().map(|m| m.key(key)) {
             Some(picked) => self.picked(picked),
-            None if self.part == Part::Info => self.key_info(key),
             None => self.key_buttons(key),
         }
     }
@@ -374,11 +318,9 @@ impl DetailView {
                 self.button = Button::Options;
                 self.open_menu();
             }
-            Key::Down => {
-                self.part = Part::Info;
-                return self.ask_file();
-            }
+            // the whole screen shows at once: nothing above or below the buttons
             Key::Up
+            | Key::Down
             | Key::PageUp
             | Key::PageDown
             | Key::ChannelUp
@@ -570,41 +512,38 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_asked_once_and_down_scrolls_with_the_buttons_keeping_the_focus() {
+    fn the_file_is_asked_once_and_up_and_down_move_nothing() {
         let mut v = view();
         let id = v.item.id;
         // asked as the screen opens; not again while it is read
         assert_eq!(v.ask_file(), Step::AskFileInfo(id));
         assert_eq!(v.file, Some(FileState::Reading));
-        assert_eq!(v.key(Key::Down, false), Step::Nothing);
-        assert_eq!(v.part, Part::Info);
-        // the buttons still answer: Right to Options, Left to Play; Down does nothing more
-        assert_eq!(v.key(Key::Down, false), Step::Nothing);
-        v.key(Key::Right, false);
-        assert_eq!((v.button, v.part), (Button::Options, Part::Info));
+        assert_eq!(v.ask_file(), Step::Nothing);
+        // nothing scrolls: Up and Down leave the focus where it is, from either button
+        for b in [Key::Left, Key::Right] {
+            v.key(b, false);
+            let at = v.button;
+            for k in [Key::Down, Key::Up, Key::Down] {
+                assert_eq!(v.key(k, false), Step::Nothing);
+                assert_eq!(v.button, at);
+                assert!(v.menu.is_none());
+            }
+        }
+        // the buttons still answer
         v.key(Key::Left, false);
-        assert_eq!(v.button, Button::Play);
-        assert_eq!(v.key(Key::Play, false), Step::Play(v.item.clone()));
         assert_eq!(v.key(Key::Select, false), Step::Play(v.item.clone()));
-        // Up scrolls back
-        assert_eq!(v.key(Key::Up, false), Step::Nothing);
-        assert_eq!(v.part, Part::Buttons);
         // another item's answer isn't this screen's; this one's is kept
         let info = Err(LibraryError::Probe(ProbeError::TimedOut));
         assert!(!v.file_answered(ItemId(999), info.clone()));
         assert!(v.file_answered(id, info.clone()));
         assert!(!v.file_answered(id, info));
-        // too slow: asked again when Down scrolls to it; read: not again
-        assert_eq!(v.key(Key::Down, false), Step::AskFileInfo(id));
+        // too slow: asked again (the screen opened again); read: not again
+        assert_eq!(v.ask_file(), Step::AskFileInfo(id));
         assert!(v.file_answered(id, Err(LibraryError::Probe(ProbeError::NotMedia))));
-        // Back scrolls back first, then leaves
-        assert_eq!(v.key(Key::Back, false), Step::Nothing);
-        assert_eq!(v.part, Part::Buttons);
-        assert_eq!(v.key(Key::Down, false), Step::Nothing);
-        // the menu opens at the page's top
+        assert_eq!(v.ask_file(), Step::Nothing);
+        // the menu opens over Options; Back closes it, then the screen
         v.key(Key::Menu, false);
         assert!(v.menu.is_some());
-        assert_eq!(v.part, Part::Buttons);
         v.key(Key::Back, false);
         assert_eq!(v.key(Key::Back, false), Step::Close);
     }

@@ -203,6 +203,10 @@ pub struct Layer {
     /// its key, e.g. Explore's switch while the half changes): while one cross-fades into
     /// the other, the one coming in shows at once and the one going out not at all.
     pub hold: u8,
+    /// Comes up from below the frame as its screen morphs in from the hero's card, and goes
+    /// back down out of it as the screen morphs back (a film's information, `crate::view`'s
+    /// morph): it moves instead of cross-fading.
+    pub rises: bool,
 }
 
 impl Layer {
@@ -214,6 +218,7 @@ impl Layer {
             fade: None,
             steady: false,
             hold: 0,
+            rises: false,
         }
     }
 

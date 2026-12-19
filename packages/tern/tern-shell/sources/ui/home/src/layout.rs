@@ -1617,19 +1617,37 @@ pub(crate) fn grown_text(
         right = right.max(MARGIN + LOGO[2]);
     }
     // the facts, then the ratings on the same line
+    // (on a film's screen the content's whole width: the hero's line, cut, cross-fading
+    // into the whole one as it grows)
     let rated = w.ratings.filter(|r| !r.is_empty());
     let rw = rated.map_or(0.0, |r| ratings_width(fonts, r, Face::Body));
-    let room = FACTS_W - if rw > 0.0 { rw + RATINGS_LEAD } else { 0.0 };
-    let facts = fonts.fit(Face::Body, &w.facts, room.max(200.0));
-    let fw = text(
-        layer,
-        fonts,
-        Face::Body,
-        &facts,
-        MARGIN,
-        HERO_FACTS + dy,
-        grey(1.0, 0.80 * a),
-    );
+    let lead = if rw > 0.0 { rw + RATINGS_LEAD } else { 0.0 };
+    let fit = |width: f32| fonts.fit(Face::Body, &w.facts, (width - lead).max(200.0));
+    let (card, page) = (fit(FACTS_W), fit(VIEW_W - 2.0 * MARGIN));
+    let grow = grow.clamp(0.0, 1.0);
+    let both = if card == page || grow <= 0.0 {
+        [(card, 1.0), (String::new(), 0.0)]
+    } else if grow >= 1.0 {
+        [(page, 1.0), (String::new(), 0.0)]
+    } else {
+        [(card, 1.0 - grow), (page, grow)]
+    };
+    let mut fw = 0.0;
+    for (facts, ink) in &both {
+        if *ink <= 0.0 {
+            continue;
+        }
+        let tw = text(
+            layer,
+            fonts,
+            Face::Body,
+            facts,
+            MARGIN,
+            HERO_FACTS + dy,
+            grey(1.0, 0.80 * a * ink),
+        );
+        fw += tw * ink;
+    }
     right = right.max(MARGIN + fw);
     if let Some(r) = rated {
         let x = if fw > 0.0 {
@@ -1648,6 +1666,12 @@ pub(crate) fn grown_text(
             let (whole, cut) = detail::plot_lines(fonts, o);
             let open = was.len() as f32 + (whole.len() as f32 - was.len() as f32) * grow;
             let last = whole.len().saturating_sub(1);
+            // the hero's lines the whole (wider) doesn't have, going
+            for (n, had) in was.iter().enumerate().skip(whole.len()) {
+                let y = HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE;
+                let ink = grey(1.0, 0.68 * a * (1.0 - smooth(0.0, 0.5, grow)));
+                text(layer, fonts, Face::Body, had, MARGIN, y, ink);
+            }
             for (n, l) in whole.iter().enumerate() {
                 let y = HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE;
                 // cut: its last two lines fading, to say there is more
@@ -1659,7 +1683,15 @@ pub(crate) fn grown_text(
                 let ink = match was.get(n) {
                     Some(had) if had == l => 1.0,
                     Some(had) => {
-                        // the hero's line, cut short, going as the whole one comes
+                        // the hero's line going as the whole's comes: in place where the
+                        // whole's begins with it (the rest of it coming in after it);
+                        // else the one out before the other is in (the whole is wider, so
+                        // its breaks differ, and two lines over each other don't read)
+                        let (out, come) = if l.starts_with(had.trim_end_matches('\u{2026}')) {
+                            (1.0 - grow, grow)
+                        } else {
+                            (1.0 - smooth(0.0, 0.5, grow), smooth(0.5, 1.0, grow))
+                        };
                         text(
                             layer,
                             fonts,
@@ -1667,9 +1699,9 @@ pub(crate) fn grown_text(
                             had,
                             MARGIN,
                             y,
-                            grey(1.0, 0.68 * a * (1.0 - grow)),
+                            grey(1.0, 0.68 * a * out),
                         );
-                        grow
+                        come
                     }
                     None => (open - n as f32).clamp(0.0, 1.0),
                 };
@@ -1764,13 +1796,14 @@ fn hero(
         ),
         None => {}
     }
-    // back from its film's screen: the overview closing to its two lines, the buttons
-    // rising with it
+    // back from its film's screen: the cluster coming down from the screen's top half to
+    // its place, the overview closing to its two lines, the buttons with it
     let grow = if was.is_none() {
         1.0 - view.morphing(Morph::ToHero)
     } else {
         0.0
     };
+    let dy = dy + (detail::REST_DY - dy) * grow;
     let lower = if was.is_none() {
         grown_text(layer, fonts, art, &Words::of(item), 1.0, dy, mono, 2, grow)
     } else {
@@ -2324,12 +2357,6 @@ fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Laye
         WHITE,
     );
     Some(l)
-}
-
-/// How far a film's screen is scrolled down to its information (0 or
-/// [`detail::SCROLLED`]: the view's spring runs between them), for the view.
-pub fn detail_scroll(d: &crate::detail::DetailView) -> f32 {
-    detail::scroll(d)
 }
 
 /// The arrival notice's capsule: its height, the room round its words, its words' widest.
