@@ -141,3 +141,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | 316257e broke the box: image built under umask 077; build now forces umask 022; recovery via .update | `journal.md:3033` 2026-12-19 — Why 316257e broke the box | [build](workflows/build.md) | — |
 | Box reflashed by the user (7312b9e); new host key; checks clean | `journal.md:3046` 2026-12-19 — The box reflashed by the user | — | — |
 | Details only from Details, slide everywhere; Back smooth (causes of the jank) | `journal.md:3054` 2026-12-19 — Details only from a Details button … | [design](ui/design.md) | `docs/logs/2026-12-19-details-everywhere.md` |
+| 1577587-home built and installed | `journal.md:3070` 2026-12-19 — 1577587-home built and installed | — | `docs/logs/2026-12-19-pi-update-1577587.log` |

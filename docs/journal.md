@@ -3066,3 +3066,12 @@ for a new session now says `CLAUDE.md` is already loaded.
   Options; the panel shows facts and the request's state) all slide; a show from a hero's
   Details lifts the block as its episodes rise (a show from a tile still fades).
 - Log: 2026-12-19-details-everywhere.md.
+
+## 2026-12-19 — 1577587-home built and installed
+
+- Asked: "build and flash it". Built (exit 0, checksum OK; SYSTEM's owner-only entries are
+  the three intended ones), installed with `pi.sh update` at 02:10 UTC, back at 02:11 on
+  1577587: details only from Details, sliding everywhere, Back smooth.
+- Read-only checks: tern-shell active, 0 restarts, 0 panics, no failed units; ssh=on,
+  password=changed; the scan clean on 3 places; the hooks' listener open; load low; no
+  kernel errors.
