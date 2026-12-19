@@ -143,3 +143,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | Details only from Details, slide everywhere; Back smooth (causes of the jank) | `journal.md:3054` 2026-12-19 — Details only from a Details button … | [design](ui/design.md) | `docs/logs/2026-12-19-details-everywhere.md` |
 | 1577587-home built and installed | `journal.md:3070` 2026-12-19 — 1577587-home built and installed | — | `docs/logs/2026-12-19-pi-update-1577587.log` |
 | Whole file names wrap; Movies' Recently added slides to the hero; no jump mid-slide | `journal.md:3079` 2026-12-19 — Whole file names; … | [design](ui/design.md) | `docs/logs/2026-12-19-details-everywhere.md` |
+| Film versions and collections in the core (ADR-0018); batched review 8491376..5dc21de | `journal.md:3091` 2026-12-19 — Film versions and collections (core) … | [0018](decisions/0018-versions-and-collections.md) | `docs/logs/2026-12-19-versions-collections-core.md` |

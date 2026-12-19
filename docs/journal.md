@@ -3087,3 +3087,24 @@ for a new session now says `CLAUDE.md` is already loaded.
   rows cross-fade; Back slides it down; TV's path untouched (tested). eb9bb61: the slide has
   its own spring, so Details or Back pressed mid-slide continue from where the block is.
 - Log: 2026-12-19-details-everywhere.md (rounds 2 and 3).
+
+## 2026-12-19 — Film versions and collections (core); a batched review
+
+- Asked: several versions of one film with a selector that morphs out of Play (none for one
+  version); collections shown in place of their films, opening a view with the collection's
+  hero above and its films in a row below.
+- Core 66c05c5, c940090, da1e218, b95d8cb, 5dc21de (ADR-0018): more edition names and Plex
+  `{edition-…}` tags; schema 16 with `store::films` and the `/collection/{id}` fetch; one
+  title per TMDB id with `Details::versions` (label from edition, else distinguishing tags,
+  else the file name; plain/Theatrical first; resume and watched per file; the film's state
+  from the version played last); a collection is an `Item` (a `Title::Film` with the
+  collection's name) shown in place of its films when 2+ are on the box, placed at its
+  newest film in Recently added and its best in Top rated; Continue keeps the film itself.
+  The flaky `explore_lists_come_with_the_library_s_film` traced to a fetch round under the
+  old country (`explore_wanted`) and fixed.
+- tern-reviewer over 8491376..5dc21de: no panic path, unsafe, layering breach or share
+  write; flagged "3 places" and the arr services in journal lines as private: judged not
+  (the three places are every box's defaults, Shares, Videos and USB; Radarr and Sonarr
+  are the feature itself). Fixes sent to shell-dev: rows reading the whole library per row,
+  `List::truncated`, duplicate version labels, ADR-0018 marking the 2+ rule as Claude's
+  choice. Log: 2026-12-19-review-batch-5dc21de.md, -versions-collections-core.md.
