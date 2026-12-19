@@ -3122,3 +3122,17 @@ for a new session now says `CLAUDE.md` is already loaded.
   its hero above, its films in a row below. The details panel gains Collection and Versions
   lines. Open for the user: the version list from a tile's OK, a Details on a collection's
   hero, the top bars on the collection view. Log: 2026-12-19-versions-collections-ui.md.
+
+## 2026-12-19 — e7b46c3-home built and installed (versions and collections)
+
+- Asked: "when its done build and flash it". The first build failed (E0432): the
+  versions/collections shots used tern-api's fake core, a dev-only feature, which the
+  workspace's checks enable through tests and examples; ui-dev rewrote the shots by hand
+  (e7b46c3) and checked with the image's own flags (`check -p tern-shell --release
+  --no-default-features --features home`, and `check -p tern-home-ui --lib`): the lib-only
+  check is what catches this kind of break.
+- Built (exit 0, checksum OK, SYSTEM's owner-only entries the three intended), installed at
+  11:20 UTC, back at 11:21 on e7b46c3. Read-only checks: tern-shell active, 0 restarts,
+  0 panics, no failed units; ssh=on, password=changed; scan clean; three TMDB calls failed
+  in the first seconds (DNS not ready), then schema 16's refetch of every film finished
+  within three minutes; load low; no kernel errors.
