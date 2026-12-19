@@ -13,7 +13,9 @@
 //!      search-nokey|settings-requests|settings-hook|settings-hook-on|settings-hook-failed|
 //!      wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|wizard-change|
 //!      wizard-password|wizard-summary|settings-ssh|
-//!      slide-<movies|tile|search|explore|title|show>-<open|close>-<percent>]
+//!      slide-<movies|tile|search|explore|title|show>-<open|close>-<percent>|
+//!      versions-<hero|detail>-<percent>|collection-card|collection-view|collection-view-<n>|
+//!      collection-info]
 //!     [out.png] [frost percent]
 //! ```
 //!
@@ -228,7 +230,9 @@ fn main() -> ExitCode {
              explore|explore-mono|explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|\
              explore-downloading|explore-downloaded-show|seasons-new|seasons-explore|seasons-explore-open|settings-pick|settings-pick-failed|\
              explore-detail-show|wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|\
-             wizard-change|wizard-password|wizard-summary|settings-ssh] \
+             wizard-change|wizard-password|wizard-summary|settings-ssh|\
+             versions-hero-<pct>|versions-detail-<pct>|collection-card|collection-view|\
+             collection-view-<n>|collection-info] \
              [out.png] [frost percent]"
         );
         return ExitCode::from(2);

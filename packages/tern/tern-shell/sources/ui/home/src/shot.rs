@@ -208,6 +208,8 @@ pub enum Shot {
     /// ([`SlideShot`]): the frame `pct` percent through the change (going back: the
     /// opening's frame as far open, `pct` percent through going back).
     Slide(SlideShot, u8, bool),
+    /// A film's versions and collections ([`versions::VersionsShot`]).
+    Versions(versions::VersionsShot),
     /// Its artwork to choose from.
     ArtChoose,
     /// The full list of films as posters.
@@ -322,6 +324,9 @@ impl SlideShot {
 
 impl Shot {
     pub fn parse(s: &str) -> Option<Shot> {
+        if let Some(v) = versions::VersionsShot::parse(s) {
+            return Some(Shot::Versions(v));
+        }
         // slide-<place>-<open|close>-<percent>
         if let Some(rest) = s.strip_prefix("slide-") {
             let mut it = rest.split('-');
@@ -1283,6 +1288,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::DetailInfo(_)
         | Shot::HeroMorph(_)
         | Shot::Slide(..)
+        | Shot::Versions(_)
         | Shot::ArtChoose
         | Shot::ArtAll
         | Shot::Row
@@ -1533,6 +1539,7 @@ pub fn png(
     let reference = match shot {
         Shot::GlassRef => Some(glass_reference as fn(&Fonts, f32, Transfer) -> Scene),
         Shot::GlassRef2 => Some(glass_reference_2 as fn(&Fonts, f32, Transfer) -> Scene),
+        Shot::Versions(_) => None,
         Shot::Row
         | Shot::LibraryRow
         | Shot::LibraryAll
@@ -1606,6 +1613,9 @@ pub fn png(
             percent: p,
             fixed: false,
         });
+    }
+    if let Shot::Versions(v) = shot {
+        return versions::png(home, v, &fonts, pictures);
     }
     if shot == Shot::LibraryScanning {
         for kind in crate::library::KINDS {
@@ -1691,7 +1701,7 @@ pub fn png(
             &[Key::Up, Key::Right, Key::Select]
         }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
-        Shot::Notice { .. } => &[],
+        Shot::Notice { .. } | Shot::Versions(_) => &[],
         Shot::DetailInfo(_) => &[Key::Right, Key::Select],
         Shot::HeroMorph(_) | Shot::Slide(SlideShot::Movies, ..) => &[Key::Right],
         Shot::Slide(
@@ -1879,6 +1889,7 @@ pub fn png(
             }
         }
         Shot::ArtRow(_)
+        | Shot::Versions(_)
         | Shot::ArtHero
         | Shot::LateBackdrop(_)
         | Shot::ArtTv
@@ -2847,6 +2858,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
 
 #[cfg(test)]
 mod tests;
+mod versions;
 
 /// Which film's screen [`Shot::DetailInfo`] shows, and where on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
