@@ -2722,10 +2722,16 @@ pub fn scene_with(
     if let Some((t, p)) = view.closing() {
         let cluster = !view.morph_held;
         layers.extend(match t {
-            TitleScreen::Film(v) => detail::screen(fonts, home, art, v, p, 1.0, cluster),
+            TitleScreen::Film(v) => detail::screen(fonts, home, art, v, p, 1.0, cluster, 0.0),
             TitleScreen::Title(v) => explore::title_screen(fonts, home, view, art, v, p, 1.0),
             TitleScreen::Show(v) => show::screen(fonts, home, view, art, v, p, 1.0, false),
         });
+    }
+    // a film's hero that slid in from Recently added going (Back from it): its cluster on
+    // its way back down out of the frame
+    if let Some((TitleScreen::Film(v), s)) = view.sliding_out().filter(|(_, s)| *s > 0.0) {
+        let drop = detail::slide_drop(s);
+        layers.extend(detail::screen(fonts, home, art, v, 0.0, 1.0, true, drop));
     }
     // the wizard over everything: Home fades out beneath it, its bar too (and under a
     // wizard's part on the TV, Settings' pane, the bar)

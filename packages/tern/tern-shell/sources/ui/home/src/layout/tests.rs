@@ -960,7 +960,7 @@ fn posters_are_plain_square_pictures_and_the_hero_s_backdrop_the_frame() {
 #[test]
 fn a_change_of_screen_cross_fades_the_same_everywhere() {
     let fonts = fonts();
-    let mut home = crate::testing::home_with(10, 0);
+    let mut home = on_top_rated();
     let mut view = View::new(&home);
     let t0 = Duration::from_secs(1);
     // the last frame drawn, as the front end keeps it
@@ -970,7 +970,8 @@ fn a_change_of_screen_cross_fades_the_same_everywhere() {
     let (own, shown) = frame(&home, &mut view, t0);
     assert_eq!(own, shown, "at rest: the screen as it is");
     // a film's own screen opens, and closes again: each a turn
-    for (n, keys) in [&[Key::Down, Key::Down, Key::Select][..], &[Key::Back][..]]
+    // (Top rated's: Recently added's slides in)
+    for (n, keys) in [&[Key::Select][..], &[Key::Back][..]]
         .into_iter()
         .enumerate()
     {
@@ -995,8 +996,11 @@ fn a_change_of_screen_cross_fades_the_same_everywhere() {
         assert!(!view.animating());
     }
     // a tab to its full list and back: the bar stays as it is all along
-    home.key(Key::Up, false, t0);
-    home.key(Key::Up, false, t0);
+    for _ in 0..4 {
+        if !matches!(home.focus, Focus::Bar(_)) {
+            home.key(Key::Up, false, t0);
+        }
+    }
     let at = t0 + Duration::from_secs(60);
     frame(&home, &mut view, at);
     frame(&home, &mut view, at + Duration::from_secs(5));
@@ -1036,15 +1040,14 @@ fn turn_frame(
 #[test]
 fn a_screen_left_mid_turn_fades_from_where_it_was() {
     let fonts = fonts();
-    let mut home = crate::testing::home_with(10, 0);
+    let mut home = on_top_rated();
     let mut view = View::new(&home);
     let mut last = None;
     let t0 = Duration::from_secs(1);
     turn_frame(&home, &mut view, &fonts, t0, &mut last);
     // a film's screen opens; frames until it is about half there
-    for k in [Key::Down, Key::Down, Key::Select] {
-        home.key(k, false, t0);
-    }
+    // (Top rated's: Recently added's slide in)
+    home.key(Key::Select, false, t0);
     assert!(home.detail.is_some());
     let mut at = t0 + Duration::from_secs(1);
     view.restart(at - Duration::from_millis(16));
@@ -3542,4 +3545,207 @@ fn a_film_from_a_tile_shows_its_hero_and_its_details_slide_in_and_out_on_details
         shared_rects(&on_details)
     );
     alike(&closing.last().expect("frames").1, &on_details);
+}
+
+/// `h` with the focus on Recently added's first film of its own (past what is in progress)
+/// on Movies, reached by the keys.
+fn on_recently_added(mut h: Home) -> Home {
+    for _ in 0..40 {
+        if let Focus::Row { row, col } = h.focus
+            && h.shown()
+                .and_then(|c| c.rows.get(row))
+                .is_some_and(|r| r.which == tern_api::library::Row::RecentlyAdded && col >= r.lead)
+        {
+            return h;
+        }
+        let k = if matches!(h.focus, Focus::Row { .. }) {
+            Key::Right
+        } else {
+            Key::Down
+        };
+        h.key(k, false, NOW);
+    }
+    panic!("no Recently added at {:?}", h.focus);
+}
+
+/// The cluster's lowest second button's top, Details' (the cluster's place).
+fn details_top(s: &Scene) -> f32 {
+    second_button(&cluster(s)).y
+}
+
+#[test]
+fn a_film_from_recently_added_slides_its_hero_in_and_back_out_the_way_it_came() {
+    let f = fonts();
+    let row = on_recently_added(home(10));
+    let focus = row.focus;
+    let mut hero_home = on_recently_added(home(10));
+    hero_home.key(Key::Select, false, NOW);
+    let mut run = Run::new(on_recently_added(home(10)), &f);
+    let rest_row = run.frame(&f);
+    run.key(Key::Select);
+    let d = run.h.detail.as_ref().expect("the film's hero");
+    assert!(d.slides && !d.open && !d.from_hero, "its hero, sliding");
+    let mut opening = Vec::new();
+    for _ in 0..3000 {
+        let s = run.frame(&f);
+        if opening.is_empty() {
+            assert_eq!(run.v.morph_way, Some(Morph::SlideIn));
+        }
+        opening.push((run.v.slid(), s));
+        if !run.v.animating() {
+            break;
+        }
+    }
+    assert!(opening.len() > 100, "{}", opening.len());
+    // it comes from below the frame, rising one way, never faded, no step
+    let top = super::detail::DOWN + HERO_BUTTONS;
+    let reach = details_top(&opening[0].1) - top;
+    assert!(
+        details_top(&opening[0].1) > VIEW_H,
+        "below the frame at first"
+    );
+    let fast = crate::motion::speed::HERO_MOVE / std::f32::consts::E / 1000.0;
+    for w in opening.windows(2) {
+        let (a, b) = (details_top(&w[0].1), details_top(&w[1].1));
+        assert!(b <= a + 0.01, "it goes back down: {a} then {b}");
+        assert!(a - b <= fast * reach * 1.15 + 1.0, "a step of {}", a - b);
+        assert_eq!(cluster(&w[1].1).alpha, 1.0);
+        assert_eq!(cluster(&w[1].1).fade, None);
+    }
+    let hero = run.last.clone();
+    assert_eq!(
+        details_top(&hero),
+        top,
+        "at the hero's place at last, exactly"
+    );
+    assert!(pane(&hero).is_none());
+    // Back: the slide backwards, down out of the frame, Home's rows as they were
+    run.key(Key::Back);
+    assert!(run.h.detail.is_none());
+    assert_eq!(run.h.focus, focus, "the focus back on its tile");
+    let mut closing = Vec::new();
+    for _ in 0..3000 {
+        let s = run.frame(&f);
+        if closing.is_empty() {
+            assert_eq!(run.v.morph_way, Some(Morph::SlideOut));
+        }
+        let at = run.v.slid();
+        closing.push((at, s));
+        if !run.v.animating() {
+            break;
+        }
+    }
+    assert!(closing.len() > 100, "{}", closing.len());
+    let mut checked = 0;
+    for (i, (s, frame)) in closing.iter().enumerate() {
+        if *s <= 0.0 || *s >= 1.0 {
+            continue;
+        }
+        if i > 0 {
+            let a = details_top(&closing[i - 1].1);
+            assert!(details_top(frame) >= a - 0.01, "it comes back up");
+            assert!(details_top(frame) - a <= fast * reach * 1.15 + 1.0);
+        }
+        if i % 7 == 0 {
+            // the opening's frame as far in, to a hundredth of a pixel
+            let open = opened_at(&row, &hero_home, &f, *s);
+            assert_eq!(drawn(&cluster(frame)), drawn(&cluster(&open)), "at {s}");
+            assert_eq!(cluster(frame).alpha, 1.0);
+            checked += 1;
+        }
+    }
+    assert!(checked > 10, "{checked}");
+    alike(&closing.last().expect("frames").1, &rest_row);
+}
+
+#[test]
+fn back_part_way_through_recently_added_s_slide_turns_it_round_and_top_rated_cross_fades() {
+    let f = fonts();
+    let row = on_recently_added(home(10));
+    let mut run = Run::new(row, &f);
+    let rest_row = run.frame(&f);
+    run.key(Key::Select);
+    let mut tops = vec![details_top(&run.frame(&f))];
+    while run.v.slid() < 0.4 {
+        let s = run.frame(&f);
+        tops.push(details_top(&s));
+    }
+    run.key(Key::Back);
+    let mut first = true;
+    for _ in 0..3000 {
+        let s = run.frame(&f);
+        if first {
+            assert_eq!(run.v.morph_way, Some(Morph::SlideOut));
+            first = false;
+        }
+        if run.v.slid() > 0.0 && s.layers.iter().any(|l| l.rises) {
+            tops.push(details_top(&s));
+        }
+        if !run.v.animating() {
+            break;
+        }
+    }
+    // up, then (keeping its speed a moment) down: one turn, no step
+    let mut turns = 0;
+    for w in tops.windows(3) {
+        assert!((w[2] - w[1]).abs() < 40.0, "a step of {}", w[2] - w[1]);
+        if (w[1] - w[0]) * (w[2] - w[1]) < -0.0001 {
+            turns += 1;
+        }
+    }
+    assert!(turns <= 1, "{turns} turns");
+    alike(&run.last, &rest_row);
+    // Top rated's films (and the full list's) open their hero with the cross-fade
+    let mut h = on_recently_added(home(10));
+    h.key(Key::Down, false, NOW);
+    let mut run = Run::new(h, &f);
+    run.key(Key::Select);
+    let d = run.h.detail.as_ref().expect("the film's hero");
+    assert!(!d.slides);
+    run.frame(&f);
+    assert_eq!(run.v.morph_way, None);
+}
+
+/// Movies with Recently added and Top rated, the focus on Top rated's first film.
+fn on_top_rated() -> Home {
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    stock(
+        &mut h,
+        Shelf::Films,
+        Vec::new(),
+        films(1, 10),
+        Some(films(100, 10)),
+    );
+    for _ in 0..10 {
+        if let Focus::Row { row, .. } = h.focus
+            && h.shown()
+                .and_then(|c| c.rows.get(row))
+                .is_some_and(|r| crate::home::is_top(r.which))
+        {
+            return h;
+        }
+        h.key(Key::Down, false, NOW);
+    }
+    panic!("no Top rated at {:?}", h.focus);
+}
+
+#[test]
+fn tv_s_recently_added_opens_as_it_did_with_no_slide() {
+    let f = fonts();
+    let mut h = home(10);
+    // TV's tab, along the bar
+    while !matches!(h.focus, Focus::Bar(_)) {
+        h.key(Key::Up, false, NOW);
+    }
+    h.key(Key::Right, false, NOW);
+    let h = on_recently_added(h);
+    assert_eq!(h.tab, crate::home::Tab::Tv);
+    let mut run = Run::new(h, &f);
+    run.key(Key::Select);
+    // (a series opens its seasons and episodes before any of this; the stand-ins here are
+    // films, and even they don't slide on TV)
+    assert!(run.h.show.is_some() || run.h.detail.as_ref().is_some_and(|d| !d.slides));
+    run.frame(&f);
+    assert_eq!(run.v.morph_way, None, "a cross-fade, as before");
+    assert!(run.v.turn.value < 0.5);
 }

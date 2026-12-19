@@ -428,6 +428,23 @@ pub enum Morph {
     ToDetail,
     /// Back from it: the screen it was opened from again.
     ToHero,
+    /// A film's hero opened from Movies' Recently added ([`TitleScreen::slides`]): its
+    /// cluster rising from below the frame into the hero's place, the rest cross-fading.
+    SlideIn,
+    /// Back from that hero: its cluster going back down out of the frame.
+    SlideOut,
+}
+
+impl Morph {
+    /// The way that undoes this one.
+    fn back(self) -> Morph {
+        match self {
+            Morph::ToDetail => Morph::ToHero,
+            Morph::ToHero => Morph::ToDetail,
+            Morph::SlideIn => Morph::SlideOut,
+            Morph::SlideOut => Morph::SlideIn,
+        }
+    }
 }
 
 /// A title's screen as it was shown, kept to draw it going as the morph runs backwards
@@ -492,6 +509,14 @@ impl TitleScreen {
             | Screen::Full
             | Screen::Browser(_)
             | Screen::Tab(..) => None,
+        }
+    }
+
+    /// Whether its hero slides in and out (a film's opened from Movies' Recently added).
+    pub fn slides(&self) -> bool {
+        match self {
+            TitleScreen::Film(d) => d.slides,
+            TitleScreen::Title(_) | TitleScreen::Show(_) => false,
         }
     }
 
@@ -883,7 +908,7 @@ impl View {
     /// The morph run `way`: from where the other way had come if it was under way (turned
     /// round part way, at the speed it had), else from its start.
     fn run_morph(&mut self, way: Morph) {
-        if self.morph_way.is_some_and(|w| w != way) {
+        if self.morph_way.is_some_and(|w| w == way.back()) {
             self.morph.value = 1.0 - self.morph.value.clamp(0.0, 1.0);
             self.morph.velocity = -self.morph.velocity;
         } else {
@@ -900,8 +925,8 @@ impl View {
         match self.morph_way {
             Some(Morph::ToDetail) => m,
             Some(Morph::ToHero) => 1.0 - m,
-            None if open => 1.0,
-            None => 0.0,
+            Some(Morph::SlideIn | Morph::SlideOut) | None if open => 1.0,
+            Some(Morph::SlideIn | Morph::SlideOut) | None => 0.0,
         }
     }
 
@@ -911,6 +936,25 @@ impl View {
     pub fn closing(&self) -> Option<(&TitleScreen, f32)> {
         let screen = self.closing.as_ref()?;
         (self.morph_way == Some(Morph::ToHero))
+            .then(|| (screen, 1.0 - self.morph.value.clamp(0.0, 1.0)))
+    }
+
+    /// How far in a film's hero that slides ([`Morph::SlideIn`]) has come: 0 below the frame,
+    /// 1 at the hero's place (and when nothing slides).
+    pub fn slid(&self) -> f32 {
+        let m = self.morph.value.clamp(0.0, 1.0);
+        match self.morph_way {
+            Some(Morph::SlideIn) => m,
+            Some(Morph::SlideOut) => 1.0 - m,
+            Some(Morph::ToDetail | Morph::ToHero) | None => 1.0,
+        }
+    }
+
+    /// A film's hero that slides going (Back from it, [`Morph::SlideOut`]), and how far in
+    /// it still is (1 to 0): the layout draws its cluster there, on its way out of the frame.
+    pub fn sliding_out(&self) -> Option<(&TitleScreen, f32)> {
+        let screen = self.closing.as_ref()?;
+        (self.morph_way == Some(Morph::SlideOut))
             .then(|| (screen, 1.0 - self.morph.value.clamp(0.0, 1.0)))
     }
 
@@ -991,23 +1035,34 @@ impl View {
             // a title's screen opened by a hero's Details, or going back into it: it morphs;
             // any other change cross-fades (a title's hero opened from a tile, and left)
             let on_hero = matches!(home.focus, Focus::Hero(_));
+            // (a film's hero opened from Movies' Recently added slides in, and out)
+            let tab = matches!(screen, Screen::Tab(..));
             let way = if screen.titled() && self.screen.opens_titles() {
-                let held = TitleScreen::of(home).is_some_and(|t| t.by_hero());
-                (held && on_hero).then_some(Morph::ToDetail)
+                let coming = TitleScreen::of(home);
+                let held = coming.as_ref().is_some_and(|t| t.by_hero());
+                let slides = coming.as_ref().is_some_and(|t| t.slides() && !t.open());
+                if held && on_hero {
+                    Some(Morph::ToDetail)
+                } else {
+                    slides.then_some(Morph::SlideIn)
+                }
             } else if self.screen.titled() && screen.opens_titles() {
-                let held = self
-                    .shown_title
-                    .as_ref()
-                    .is_some_and(|t| t.by_hero() && t.open());
-                (held && on_hero && matches!(screen, Screen::Tab(..))).then_some(Morph::ToHero)
+                let going = self.shown_title.as_ref();
+                let held = going.is_some_and(|t| t.by_hero() && t.open());
+                let slides = going.is_some_and(|t| t.slides() && !t.open());
+                if held && on_hero && tab {
+                    Some(Morph::ToHero)
+                } else {
+                    (slides && tab).then_some(Morph::SlideOut)
+                }
             } else {
                 None
             };
             match way {
                 Some(way) => {
                     self.run_morph(way);
-                    self.morph_held = true;
-                    self.closing = if way == Morph::ToHero {
+                    self.morph_held = matches!(way, Morph::ToDetail | Morph::ToHero);
+                    self.closing = if matches!(way, Morph::ToHero | Morph::SlideOut) {
                         self.shown_title.take()
                     } else {
                         None

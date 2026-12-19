@@ -291,8 +291,10 @@ pub enum SetupShot {
 pub enum SlideShot {
     /// The Movies tab's hero: a film's details.
     Movies,
-    /// A film's tile on a row: the title's hero first, then its Details.
+    /// A film's tile on Top rated: the title's hero first, then its Details.
     Tile,
+    /// A film's tile on Recently added: the slide in of its hero itself (OK), and out (Back).
+    Recent,
     /// A film from the Search tab's results: its hero, then its Details.
     Search,
     /// Explore's hero, a film not in the library.
@@ -308,6 +310,7 @@ impl SlideShot {
         Some(match s {
             "movies" => SlideShot::Movies,
             "tile" => SlideShot::Tile,
+            "recent" => SlideShot::Recent,
             "search" => SlideShot::Search,
             "explore" => SlideShot::ExploreHero,
             "title" => SlideShot::ExploreTitle,
@@ -1688,9 +1691,13 @@ pub fn png(
         Shot::Notice { .. } => &[],
         Shot::DetailInfo(_) => &[Key::Right, Key::Select],
         Shot::HeroMorph(_) | Shot::Slide(SlideShot::Movies, ..) => &[Key::Right],
-        Shot::Slide(SlideShot::Tile, ..) => &[Key::Down, Key::Right],
         Shot::Slide(
-            SlideShot::Search | SlideShot::ExploreHero | SlideShot::ExploreTitle | SlideShot::Show,
+            SlideShot::Tile
+            | SlideShot::Recent
+            | SlideShot::Search
+            | SlideShot::ExploreHero
+            | SlideShot::ExploreTitle
+            | SlideShot::Show,
             ..,
         ) => &[],
         Shot::ArtChoose => &[
@@ -2272,10 +2279,17 @@ pub fn png(
         ));
         pics.resolve(&mut scene);
     }
-    if let Shot::Slide(_, pct, back) = shot {
+    if let Shot::Slide(place, pct, back) = shot {
         scene = slide(
-            &mut home, &mut view, &fonts, &mut pics, at, scene, pct, back,
-        );
+            &mut home,
+            &mut view,
+            &fonts,
+            &mut pics,
+            at,
+            scene,
+            (place, pct, back),
+            (pictures, &mut r),
+        )?;
     }
     if let Shot::LateBackdrop(n) = shot {
         let (late, s) = late_backdrops(&mut home, &fonts, pictures, &mut r, n, at)?;
@@ -2315,9 +2329,11 @@ fn slide_from(home: &mut Home, place: SlideShot, now: Duration) {
     match place {
         SlideShot::Movies => {}
         SlideShot::Tile => {
+            on_row(home, |r| crate::home::is_top(r.which), now);
             home.key(Key::Select, false, now);
             home.key(Key::Right, false, now);
         }
+        SlideShot::Recent => on_row(home, |r| r.which == lib::Row::RecentlyAdded, now),
         SlideShot::Search => {
             search(home, false, now);
             // the first result, the library's film
@@ -2340,6 +2356,28 @@ fn slide_from(home: &mut Home, place: SlideShot, now: Duration) {
             explore_tv(home, &[Key::Down, Key::Down, Key::Right], now);
             home.key(Key::Up, false, now);
             home.key(Key::Right, false, now);
+        }
+    }
+}
+
+/// The focus moved by the keys to the first film of the row `which` says, past what is in
+/// progress (one OK opens its hero).
+fn on_row(home: &mut Home, which: impl Fn(&crate::home::Row) -> bool, now: Duration) {
+    for _ in 0..60 {
+        if let crate::home::Focus::Row { row, col } = home.focus
+            && let Some(r) = home.shown().and_then(|c| c.rows.get(row))
+        {
+            let here = which(r)
+                && r.items
+                    .get(col)
+                    .is_some_and(|i| !crate::home::in_progress(i) && col >= r.lead);
+            if here {
+                return;
+            }
+            let k = if which(r) { Key::Right } else { Key::Down };
+            home.key(k, false, now);
+        } else {
+            home.key(Key::Down, false, now);
         }
     }
 }
@@ -2367,7 +2405,11 @@ fn explored_details(home: &mut Home) {
 }
 
 /// How far open the title's screen shown (or going) is.
-fn openness(home: &Home, view: &View) -> f32 {
+fn openness(home: &Home, view: &View, place: SlideShot) -> f32 {
+    if place == SlideShot::Recent {
+        // how far in its hero has slid
+        return view.slid();
+    }
     if let Some((_, p)) = view.closing() {
         return p;
     }
@@ -2388,29 +2430,30 @@ fn slide(
     pics: &mut Pictures,
     at: Duration,
     first: Scene,
-    pct: u8,
-    back: bool,
-) -> Scene {
+    (place, pct, back): (SlideShot, u8, bool),
+    (source, r): (PictureSource, &mut Renderer),
+) -> Result<Scene, String> {
     let mut last = first;
     let mut t = at;
     view.restart(t);
-    let mut frame = |home: &Home, view: &mut View, last: &mut Scene, t: Duration| {
-        view.sync(home, t);
-        if view.leaving() {
-            view.leave(Some(last.clone()));
-        }
-        view.step(t);
-        let mut s = view.blend(layout::scene_with(
-            home,
-            view,
-            fonts,
-            pics,
-            at,
-            Transfer::Sdr,
-        ));
-        pics.resolve(&mut s);
-        *last = s;
-    };
+    let frame =
+        |home: &Home, view: &mut View, pics: &mut Pictures, last: &mut Scene, t: Duration| {
+            view.sync(home, t);
+            if view.leaving() {
+                view.leave(Some(last.clone()));
+            }
+            view.step(t);
+            let mut s = view.blend(layout::scene_with(
+                home,
+                view,
+                fonts,
+                pics,
+                at,
+                Transfer::Sdr,
+            ));
+            pics.resolve(&mut s);
+            *last = s;
+        };
     home.key(Key::Select, false, t);
     // who made it (the pane's; the cluster's words stay the hero's own)
     if let Some(details) = home.detail.as_mut().and_then(|d| d.item.details.as_mut()) {
@@ -2420,12 +2463,14 @@ fn slide(
     if home.show.is_some() {
         home.episodes_answered(SHOW, Ok(art_seasons()));
     }
+    // the pictures of what opens (a tile's hero's backdrop), as the front would have them
+    fetch(pics, home, view, fonts, at, source, r)?;
     let want = f32::from(pct) / 100.0;
     let goal = if back { 1.0 } else { want };
     for _ in 0..5000 {
         t += Duration::from_millis(1);
-        frame(home, view, &mut last, t);
-        let p = openness(home, view);
+        frame(home, view, pics, &mut last, t);
+        let p = openness(home, view, place);
         if (goal < 1.0 && p >= goal) || !view.animating() {
             break;
         }
@@ -2434,14 +2479,14 @@ fn slide(
         home.key(Key::Back, false, t);
         for _ in 0..5000 {
             t += Duration::from_millis(1);
-            frame(home, view, &mut last, t);
-            let p = openness(home, view);
+            frame(home, view, pics, &mut last, t);
+            let p = openness(home, view, place);
             if (want < 1.0 && p <= 1.0 - want) || !view.animating() {
                 break;
             }
         }
     }
-    last
+    Ok(last)
 }
 
 /// The Movies tab's hero moved on quickly over three titles whose backdrops come late, as

@@ -65,7 +65,17 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     if let Some(choose) = &v.art {
         return chooser(fonts, &v.item, choose, art, a);
     }
-    screen(fonts, home, art, v, view.openness(v.open), a, true)
+    let drop = slide_drop(view.slid());
+    screen(fonts, home, art, v, view.openness(v.open), a, true, drop)
+}
+
+/// How far below the frame a film's hero that slides (opened from Movies' Recently added,
+/// `crate::view::Morph::SlideIn`) starts: its cluster's top (and its haze) just out of it.
+const SLIDE: f32 = VIEW_H + 60.0 - (LOGO[1] + DOWN);
+
+/// How far below its place a film's hero's cluster is, `s` of the way in (1: there).
+pub(super) fn slide_drop(s: f32) -> f32 {
+    SLIDE * (1.0 - s.clamp(0.0, 1.0))
 }
 
 /// A film's screen `v`, `p` of the way open, at opacity `a`. At 0 the title's hero: its
@@ -74,7 +84,8 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
 /// whole, Details become Options, the pane in the bottom half. Between, everything slides
 /// on the hero's spring (`crate::view::View::openness`). Opened by a hero's Details the
 /// cluster is the hero's, held; going back into it (`crate::view::View::closing`) the
-/// hero draws it, so only the pane is drawn here (without its `cluster`).
+/// hero draws it, so only the pane is drawn here (without its `cluster`). The cluster sits
+/// `drop` below its place (a hero sliding in or out, [`slide_drop`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn screen(
     fonts: &Fonts,
@@ -84,6 +95,7 @@ pub(super) fn screen(
     p: f32,
     a: f32,
     cluster: bool,
+    drop: f32,
 ) -> Vec<Layer> {
     let mut l = Layer {
         alpha: a,
@@ -91,7 +103,7 @@ pub(super) fn screen(
         rises: true,
         ..Layer::new()
     };
-    let dy = DOWN + (REST_DY - DOWN) * p;
+    let dy = DOWN + (REST_DY - DOWN) * p + drop;
     let words = Words::of(&v.item);
     let lower = grown_text(&mut l, fonts, art, &words, 1.0, dy, home.ratings_mono, 2, p);
     let by = HERO_BUTTONS + dy + lower;

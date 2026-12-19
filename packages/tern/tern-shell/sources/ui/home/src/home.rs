@@ -2590,7 +2590,16 @@ impl Home {
                         self.show = Some(v);
                         return self.show_step(step, now);
                     }
-                    return self.open_item(i, cmd != Cmd::Ok, now);
+                    // (Movies' only: TV's opens a series' seasons and episodes, as it did)
+                    let recent = r.which == lib::Row::RecentlyAdded
+                        && col >= r.lead
+                        && self.shown().is_some_and(|c| c.kind == Kind::Films);
+                    let out = self.open_item(i, cmd != Cmd::Ok, now);
+                    // a film's hero from Recently added slides in (the user, 2026-12-19)
+                    if recent && let Some(d) = self.detail.as_mut() {
+                        d.slides = true;
+                    }
+                    return out;
                 }
             }
             Cmd::Pause | Cmd::Stop | Cmd::Forward | Cmd::Rewind | Cmd::Other => {}
