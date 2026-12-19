@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Shots of a film's versions and of collections (ADR-0018), over the API's fake core's
-//! films with their versions and collections (`FakeLibrary::add_versions_and_collections`):
-//! Movies' rows as that core answers them.
+//! Shots of a film's versions and of collections (ADR-0018), over a made-up library as the
+//! core would give it (no fake core: this module is in the program's library): "Lantern Bay"
+//! in two versions, "The Loft Trilogy" with two of its three films, "Harbour Dawn" alone.
 
 use std::time::Duration;
 
-use tern_api::fake::FakeCore;
 use tern_api::input::Key;
-use tern_api::library::fake::loft_item;
-use tern_api::library::{self as lib, Kind, LibraryEvent, LibraryRequest, QueryId, Version};
+use tern_api::library::{
+    self as lib, Artwork, Collection, Details, Item, ItemId, Kind, MatchState, PictureId, Title,
+    UserState, Version,
+};
 use tern_api::plane::Transfer;
-use tern_api::{CoreEvent, Request};
 
 use super::{PictureSource, fetch, people, read_file};
 use crate::home::{Focus, HeroButton, Home};
@@ -22,6 +22,204 @@ use crate::render::Renderer;
 use crate::scene::{VIEW_H, VIEW_W};
 use crate::text::Fonts;
 use crate::view::View;
+
+/// The collection's entry.
+const LOFT: ItemId = ItemId(1101);
+
+/// A made-up film of these shots, its pictures the API's fake's (poster, backdrop) as the
+/// example's picture source makes them.
+struct Made {
+    id: u64,
+    title: &'static str,
+    edition: Option<&'static str>,
+    year: u16,
+    pictures: (u64, u64),
+    minutes: u64,
+    resume: Option<u64>,
+    watched: bool,
+}
+
+const LANTERN: Made = Made {
+    id: 1,
+    title: "Lantern Bay",
+    edition: None,
+    year: 2012,
+    pictures: (91, 92),
+    minutes: 104,
+    resume: None,
+    watched: false,
+};
+const EXTENDED: Made = Made {
+    id: 2,
+    edition: Some("Extended"),
+    minutes: 131,
+    resume: Some(30),
+    ..LANTERN
+};
+const LOFT_FILM: Made = Made {
+    id: 3,
+    title: "Loft",
+    edition: None,
+    year: 2008,
+    pictures: (93, 94),
+    minutes: 96,
+    resume: None,
+    watched: true,
+};
+const LOFT_RETURNS: Made = Made {
+    id: 4,
+    title: "Loft Returns",
+    edition: None,
+    year: 2011,
+    pictures: (95, 96),
+    minutes: 101,
+    resume: None,
+    watched: false,
+};
+const HARBOUR: Made = Made {
+    id: 5,
+    title: "Harbour Dawn",
+    edition: None,
+    year: 2015,
+    pictures: (97, 98),
+    minutes: 110,
+    resume: None,
+    watched: false,
+};
+
+fn minutes(m: u64) -> Duration {
+    Duration::from_secs(m * 60)
+}
+
+fn art(poster: u64, backdrop: u64, logo: Option<u64>) -> Option<Box<Artwork>> {
+    Some(Box::new(Artwork {
+        poster: Some(PictureId(poster)),
+        backdrop: Some(PictureId(backdrop)),
+        logo: logo.map(PictureId),
+        still: None,
+    }))
+}
+
+/// A made-up film's item as a row gives it.
+fn film(m: &Made) -> Item {
+    let started = m.resume.is_some() || m.watched;
+    Item {
+        id: ItemId(m.id),
+        title: Title::Film {
+            title: m.title.to_string(),
+            edition: m.edition.map(str::to_string),
+            part: None,
+        },
+        year: Some(m.year),
+        state: UserState {
+            resume: m.resume.map(minutes),
+            duration: started.then_some(minutes(m.minutes)),
+            watched: m.watched,
+        },
+        artwork: art(m.pictures.0, m.pictures.1, None),
+        show: None,
+        matched: MatchState::Matched,
+        details: Some(Box::new(Details {
+            title: m.title.to_string(),
+            year: Some(m.year),
+            overview: Some("Made up for the shots of versions and collections.".to_string()),
+            runtime: Some(minutes(m.minutes)),
+            genres: vec!["Drama".to_string()],
+            certification: Some("12".to_string()),
+            ..Details::default()
+        })),
+        show_details: None,
+    }
+}
+
+/// A film's version as the core lists it: its edition, else the file's name.
+fn version(m: &Made) -> Version {
+    let item = film(m);
+    Version {
+        item: item.id,
+        label: m
+            .edition
+            .map_or_else(|| format!("{} ({})", m.title, m.year), str::to_string),
+        edition: m.edition.map(str::to_string),
+        tags: Vec::new(),
+        runtime: item.state.duration,
+        state: item.state,
+    }
+}
+
+/// "Lantern Bay" as the core gives it: by its version played last (the Extended), with both.
+fn lantern_bay() -> Item {
+    let mut item = film(&EXTENDED);
+    if let Some(d) = item.details.as_mut() {
+        d.versions = vec![version(&LANTERN), version(&EXTENDED)];
+    }
+    item
+}
+
+/// A film of the collection, naming its entry.
+fn member(m: &Made) -> Item {
+    let mut item = film(m);
+    if let Some(d) = item.details.as_mut() {
+        d.in_collection = Some(LOFT);
+    }
+    item
+}
+
+/// The collection's entry; with `members`, its films on the box in release order.
+fn collection(members: bool) -> Item {
+    const NAME: &str = "The Loft Trilogy";
+    const ABOUT: &str = "Three summers in one attic room, years apart.";
+    Item {
+        id: LOFT,
+        title: Title::Film {
+            title: NAME.to_string(),
+            edition: None,
+            part: None,
+        },
+        year: None,
+        state: UserState::default(),
+        artwork: art(99, 100, Some(101)),
+        show: None,
+        matched: MatchState::Matched,
+        details: Some(Box::new(Details {
+            title: NAME.to_string(),
+            overview: Some(ABOUT.to_string()),
+            genres: vec!["Drama".to_string()],
+            collection: Some(Box::new(Collection {
+                tmdb_id: 900_900,
+                name: NAME.to_string(),
+                overview: Some(ABOUT.to_string()),
+                films: 2,
+                parts: Some(3),
+                members: if members {
+                    vec![member(&LOFT_FILM), member(&LOFT_RETURNS)]
+                } else {
+                    Vec::new()
+                },
+            })),
+            ..Details::default()
+        })),
+        show_details: None,
+    }
+}
+
+/// Movies' rows as the core would answer them: the collection in its films' place, each film
+/// once (by the version that stands for it).
+fn rows(home: &mut Home) {
+    let recent = vec![film(&HARBOUR), collection(false), lantern_bay()];
+    let mut top = recent.clone();
+    top.reverse();
+    for r in crate::library::row_order(Kind::Films, crate::library::DEFAULT_TOP) {
+        let items = if r == lib::Row::RecentlyAdded {
+            recent.clone()
+        } else if matches!(r, lib::Row::TopRated(_)) {
+            top.clone()
+        } else {
+            vec![lantern_bay()]
+        };
+        home.rows_answered(Kind::Films, r, Ok(items));
+    }
+}
 
 /// Which shot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,26 +260,6 @@ impl VersionsShot {
     }
 }
 
-/// The fake core's answer to a row of films.
-fn row(core: &mut FakeCore, row: lib::Row) -> Result<Vec<lib::Item>, lib::LibraryError> {
-    core.send(Request::Library(LibraryRequest::Row {
-        id: QueryId(1),
-        row,
-        kind: Kind::Films,
-        limit: crate::library::ROW_LIMIT,
-    }));
-    core.take_ready()
-        .into_iter()
-        .find_map(|e| {
-            if let CoreEvent::Library(LibraryEvent::Row { items, .. }) = e {
-                Some(items)
-            } else {
-                None
-            }
-        })
-        .unwrap_or(Err(lib::LibraryError::Unreachable))
-}
-
 /// Where `id` is on Movies' rows.
 fn place(home: &Home, id: lib::ItemId) -> Option<Focus> {
     home.content[0]
@@ -97,14 +275,12 @@ fn place(home: &Home, id: lib::ItemId) -> Option<Focus> {
 }
 
 /// The collection's view open, its films told.
-fn open_collection(home: &mut Home, core: &FakeCore, now: Duration) {
-    if let Some(f) = place(home, loft_item()) {
+fn open_collection(home: &mut Home, now: Duration) {
+    if let Some(f) = place(home, LOFT) {
         home.focus = f;
     }
     home.key(Key::Select, false, now);
-    if let Some(entry) = core.library().item(loft_item()) {
-        home.item_answered(&entry, now);
-    }
+    home.item_answered(&collection(true), now);
 }
 
 /// [`VersionsShot`]'s frame as a PNG's bytes, and the pictures' line.
@@ -114,12 +290,7 @@ pub(super) fn png(
     fonts: &Fonts,
     pictures: PictureSource,
 ) -> Result<(Vec<u8>, String), String> {
-    let mut core = FakeCore::new();
-    core.library_mut().add_versions_and_collections();
-    for r in crate::library::row_order(Kind::Films, crate::library::DEFAULT_TOP) {
-        let items = row(&mut core, r);
-        home.rows_answered(Kind::Films, r, items);
-    }
+    rows(&mut home);
     let now = Duration::from_secs(100);
     let bay = home.content[0]
         .rows
@@ -147,14 +318,14 @@ pub(super) fn png(
             unfold = Some(pct);
         }
         VersionsShot::Card => {
-            if let Some(f) = place(&home, loft_item()) {
+            if let Some(f) = place(&home, LOFT) {
                 home.focus = f;
             }
             home.tick(now);
             home.tick(now + Duration::from_secs(1));
         }
         VersionsShot::View(n) => {
-            open_collection(&mut home, &core, now);
+            open_collection(&mut home, now);
             for k in 0..n {
                 let key = if k == 0 { Key::Down } else { Key::Right };
                 home.key(key, false, now);
@@ -162,7 +333,7 @@ pub(super) fn png(
             home.tick(now + Duration::from_secs(1));
         }
         VersionsShot::Info => {
-            open_collection(&mut home, &core, now);
+            open_collection(&mut home, now);
             for k in [Key::Down, Key::Right, Key::Select, Key::Right, Key::Select] {
                 home.key(k, false, now);
             }
