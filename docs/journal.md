@@ -2981,3 +2981,15 @@ for a new session now says `CLAUDE.md` is already loaded.
   "Request more" on Explore's title screen and as a bubble on the TV show's season bar.
 - Tests: workspace 1795 (UI 381); fmt and clippy clean. Logs: 2026-12-18-details-rework.md,
   -season-requests-core.md, -season-requests-ui.md.
+
+## 2026-12-19 — c0b6f03-home built and installed
+
+- Asked: "when everything is done build and flash". Built (exit 0, checksum OK), installed
+  with `pi.sh update` at 23:58 UTC on 2026-12-18, back at 23:58 on c0b6f03: details as one
+  page, backdrops held, season requests.
+- Read-only checks: tern-shell active, 0 restarts, 0 panics; ssh=on, password=changed; the
+  hooks' listener open, the setup page closed; load low; no kernel errors. Radarr and
+  Sonarr unreachable at the first try (network not up), answered on the retry; Sonarr's
+  history catch-up replayed 5 events from the reboot window: imports already picked up by
+  the start scan (0 rows written) and one deleted file's row dropped (dropped only when
+  the file is gone, ADR-0016).
