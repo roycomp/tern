@@ -3407,6 +3407,15 @@ fn alike(s: &Scene, card: &Scene) {
     assert_eq!(s.background, card.background);
 }
 
+/// A film's hero from Recently added `s` of the way in, drawn as it slides in.
+fn slid_at(row: &Home, hero: &Home, f: &Fonts, s: f32) -> Scene {
+    let mut v = settled(row);
+    v.step(NOW);
+    v.sync(hero, NOW);
+    v.slide.value = s;
+    scene(hero, &v, f, NOW, Transfer::Sdr)
+}
+
 /// The film's screen opened from the hero at `p` of the way, drawn as it opens.
 fn opened_at(card: &Home, screen: &Home, f: &Fonts, p: f32) -> Scene {
     let mut v = settled(card);
@@ -3589,7 +3598,7 @@ fn a_film_from_recently_added_slides_its_hero_in_and_back_out_the_way_it_came() 
     for _ in 0..3000 {
         let s = run.frame(&f);
         if opening.is_empty() {
-            assert_eq!(run.v.morph_way, Some(Morph::SlideIn));
+            assert_eq!(run.v.slide_way, Some(Morph::SlideIn));
         }
         opening.push((run.v.slid(), s));
         if !run.v.animating() {
@@ -3627,7 +3636,7 @@ fn a_film_from_recently_added_slides_its_hero_in_and_back_out_the_way_it_came() 
     for _ in 0..3000 {
         let s = run.frame(&f);
         if closing.is_empty() {
-            assert_eq!(run.v.morph_way, Some(Morph::SlideOut));
+            assert_eq!(run.v.slide_way, Some(Morph::SlideOut));
         }
         let at = run.v.slid();
         closing.push((at, s));
@@ -3648,7 +3657,7 @@ fn a_film_from_recently_added_slides_its_hero_in_and_back_out_the_way_it_came() 
         }
         if i % 7 == 0 {
             // the opening's frame as far in, to a hundredth of a pixel
-            let open = opened_at(&row, &hero_home, &f, *s);
+            let open = slid_at(&row, &hero_home, &f, *s);
             assert_eq!(drawn(&cluster(frame)), drawn(&cluster(&open)), "at {s}");
             assert_eq!(cluster(frame).alpha, 1.0);
             checked += 1;
@@ -3675,7 +3684,7 @@ fn back_part_way_through_recently_added_s_slide_turns_it_round_and_top_rated_cro
     for _ in 0..3000 {
         let s = run.frame(&f);
         if first {
-            assert_eq!(run.v.morph_way, Some(Morph::SlideOut));
+            assert_eq!(run.v.slide_way, Some(Morph::SlideOut));
             first = false;
         }
         if run.v.slid() > 0.0 && s.layers.iter().any(|l| l.rises) {
@@ -3799,4 +3808,69 @@ fn tv_s_recently_added_opens_as_it_did_with_no_slide() {
     run.frame(&f);
     assert_eq!(run.v.morph_way, None, "a cross-fade, as before");
     assert!(run.v.turn.value < 0.5);
+}
+
+#[test]
+fn details_while_recently_added_s_hero_slides_in_opens_from_where_it_is() {
+    let f = fonts();
+    // the cluster's whole ways: the slide's, and the details' rise
+    let fast = crate::motion::speed::HERO_MOVE / std::f32::consts::E / 1000.0;
+    let slide = super::detail::slide_drop(0.0);
+    let rise = (super::detail::DOWN - super::detail::REST_DY).abs();
+    let bound = fast * (slide + rise) * 1.15 + 1.0;
+    let mut rests = Vec::new();
+    for ms in [100, 200, 300] {
+        let mut run = Run::new(on_recently_added(home(10)), &f);
+        run.key(Key::Select);
+        let mut tops = Vec::new();
+        for _ in 0..ms {
+            tops.push(details_top(&run.frame(&f)));
+        }
+        assert!(run.v.slide_way.is_some(), "still sliding at {ms} ms");
+        // Details, mid-slide: both motions go on, from where the cluster is
+        run.key(Key::Right);
+        run.key(Key::Select);
+        assert!(run.h.detail.as_ref().is_some_and(|d| d.open));
+        let from = tops.len();
+        for _ in 0..3000 {
+            let s = run.frame(&f);
+            tops.push(details_top(&s));
+            assert_eq!(cluster(&s).alpha, 1.0);
+            if !run.v.animating() {
+                break;
+            }
+        }
+        for (i, w) in tops.windows(2).enumerate() {
+            let step = w[1] - w[0];
+            assert!(
+                step.abs() <= bound,
+                "{ms} ms: a step of {step} at frame {i} (Details at {from})"
+            );
+        }
+        // it only rises (the slide up and the details up): never back down
+        assert!(tops.windows(2).all(|w| w[1] <= w[0] + 0.01), "{ms} ms");
+        rests.push(shared_rects(&run.last));
+        // Back: the details shut, then Back again slides the hero out, smoothly too
+        run.key(Key::Back);
+        run.settle(&f, 3000);
+        run.key(Key::Back);
+        assert!(run.h.detail.is_none());
+        let mut out = Vec::new();
+        for _ in 0..3000 {
+            let s = run.frame(&f);
+            if run.v.slid() > 0.0 && s.layers.iter().any(|l| l.rises) {
+                out.push(details_top(&s));
+            }
+            if !run.v.animating() {
+                break;
+            }
+        }
+        assert!(out.len() > 50);
+        assert!(
+            out.windows(2)
+                .all(|w| w[1] >= w[0] - 0.01 && w[1] - w[0] <= bound)
+        );
+    }
+    // the same details at rest whenever Details came
+    assert!(rests.windows(2).all(|w| w[0] == w[1]), "{rests:?}");
 }

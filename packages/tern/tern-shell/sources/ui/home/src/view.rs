@@ -715,6 +715,15 @@ pub struct View {
     /// Whether the morph under way holds the hero's cluster (the screen opened by a hero's
     /// Details, or going back to it); else the screen's own cluster fades as it moves.
     pub morph_held: bool,
+    /// A film's hero that slides ([`TitleScreen::slides`]) coming in from below the frame
+    /// or going back down out of it (0 to 1, at the hero's pace), and which way
+    /// ([`Morph::SlideIn`], [`Morph::SlideOut`]). A spring of its own, apart from
+    /// [`View::morph`]: Details chosen while the hero still slides in opens its details from
+    /// where the cluster is, both motions going on together.
+    pub slide: Spring,
+    pub slide_way: Option<Morph>,
+    /// The hero going (Back from it), drawn as it slides out.
+    slide_going: Option<TitleScreen>,
     /// The title's screen shown, as of the last sync: kept to draw it going.
     shown_title: Option<TitleScreen>,
     /// The title's screen going (Back from it), drawn as the morph runs backwards.
@@ -804,6 +813,9 @@ impl View {
             morph: Spring::fraction(1.0, speed::HERO_MOVE),
             morph_way: None,
             morph_held: false,
+            slide: Spring::fraction(1.0, speed::HERO_MOVE),
+            slide_way: None,
+            slide_going: None,
             shown_title: None,
             closing: None,
             shown_open: None,
@@ -853,6 +865,7 @@ impl View {
                 &mut self.more_focus,
                 &mut self.turn,
                 &mut self.morph,
+                &mut self.slide,
                 &mut self.window_focus,
                 &mut self.top_focus,
                 &mut self.switch_lens,
@@ -907,6 +920,26 @@ impl View {
 
     /// The morph run `way`: from where the other way had come if it was under way (turned
     /// round part way, at the speed it had), else from its start.
+    /// The slide run `way` on its own spring: turned round from where it is if the other
+    /// way was under way, else from its start.
+    fn run_slide(&mut self, way: Morph) {
+        if self.slide_way.is_some_and(|w| w == way.back()) {
+            self.slide.value = 1.0 - self.slide.value.clamp(0.0, 1.0);
+            self.slide.velocity = -self.slide.velocity;
+        } else {
+            self.slide.snap(0.0);
+        }
+        self.slide.to(1.0);
+        self.slide_way = Some(way);
+    }
+
+    /// No slide under way.
+    fn stop_slide(&mut self) {
+        self.slide.snap(1.0);
+        self.slide_way = None;
+        self.slide_going = None;
+    }
+
     fn run_morph(&mut self, way: Morph) {
         if self.morph_way.is_some_and(|w| w == way.back()) {
             self.morph.value = 1.0 - self.morph.value.clamp(0.0, 1.0);
@@ -942,8 +975,8 @@ impl View {
     /// How far in a film's hero that slides ([`Morph::SlideIn`]) has come: 0 below the frame,
     /// 1 at the hero's place (and when nothing slides).
     pub fn slid(&self) -> f32 {
-        let m = self.morph.value.clamp(0.0, 1.0);
-        match self.morph_way {
+        let m = self.slide.value.clamp(0.0, 1.0);
+        match self.slide_way {
             Some(Morph::SlideIn) => m,
             Some(Morph::SlideOut) => 1.0 - m,
             Some(Morph::ToDetail | Morph::ToHero) | None => 1.0,
@@ -953,9 +986,9 @@ impl View {
     /// A film's hero that slides going (Back from it, [`Morph::SlideOut`]), and how far in
     /// it still is (1 to 0): the layout draws its cluster there, on its way out of the frame.
     pub fn sliding_out(&self) -> Option<(&TitleScreen, f32)> {
-        let screen = self.closing.as_ref()?;
-        (self.morph_way == Some(Morph::SlideOut))
-            .then(|| (screen, 1.0 - self.morph.value.clamp(0.0, 1.0)))
+        let screen = self.slide_going.as_ref()?;
+        (self.slide_way == Some(Morph::SlideOut))
+            .then(|| (screen, 1.0 - self.slide.value.clamp(0.0, 1.0)))
     }
 
     /// The hero's cluster held by a title's screen going back into it: the screen and how
@@ -975,7 +1008,7 @@ impl View {
         let Some(ghost) = self.ghost.as_ref().filter(|_| t < 0.999) else {
             return own;
         };
-        let moving = self.morph_way.is_some();
+        let moving = self.morph_way.is_some() || self.slide_way.is_some();
         let bar = own.layers.iter().any(|l| l.steady)
             && ghost.layers.iter().any(|l| l.steady && l.alpha >= 0.999);
         let mut under: Vec<Layer> = Vec::new();
@@ -1059,14 +1092,26 @@ impl View {
                 None
             };
             match way {
+                Some(way @ (Morph::SlideIn | Morph::SlideOut)) => {
+                    self.run_slide(way);
+                    self.slide_going = if way == Morph::SlideOut {
+                        self.shown_title.clone()
+                    } else {
+                        None
+                    };
+                    self.morph.snap(1.0);
+                    self.morph_way = None;
+                    self.closing = None;
+                }
                 Some(way) => {
                     self.run_morph(way);
-                    self.morph_held = matches!(way, Morph::ToDetail | Morph::ToHero);
-                    self.closing = if matches!(way, Morph::ToHero | Morph::SlideOut) {
+                    self.morph_held = true;
+                    self.closing = if way == Morph::ToHero {
                         self.shown_title.take()
                     } else {
                         None
                     };
+                    self.stop_slide();
                 }
                 // a title's screen's menu opening or closing: the morph goes on
                 None if screen.titled() && self.screen.titled() => {}
@@ -1074,6 +1119,7 @@ impl View {
                     self.morph.snap(1.0);
                     self.morph_way = None;
                     self.closing = None;
+                    self.stop_slide();
                 }
             }
             // what is on screen now is what fades out: the front end gives it
@@ -1100,6 +1146,10 @@ impl View {
         if self.morph.settled() {
             self.morph_way = None;
             self.closing = None;
+        }
+        if self.slide.settled() {
+            self.slide_way = None;
+            self.slide_going = None;
         }
         // the title's screen shown, copied when it changed
         if !self.shown_title.as_ref().is_some_and(|t| t.same(home)) {
@@ -1364,6 +1414,7 @@ impl View {
                 &mut self.more_focus,
                 &mut self.turn,
                 &mut self.morph,
+                &mut self.slide,
                 &mut self.window_focus,
                 &mut self.top_focus,
                 &mut self.switch_lens,
@@ -1415,6 +1466,7 @@ impl View {
                 &self.more_focus,
                 &self.turn,
                 &self.morph,
+                &self.slide,
                 &self.window_focus,
                 &self.top_focus,
                 &self.switch_lens,
