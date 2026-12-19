@@ -16,6 +16,7 @@
 //!   lists (TMDB's popular films, the best rated in a window), fetched in the same rounds;
 //! - [`search`]: the library's half of a search, from an index in memory of the store's
 //!   titles;
+//! - [`versions`]: a film's versions told apart and ordered by their names (ADR-0018);
 //! - [`arr`]: a title not in the library asked of the user's Radarr or Sonarr, over HTTP to
 //!   the configured host only;
 //! - `sqlite`: the binding to the system's SQLite, and `ff` (the Pi's build only): FFmpeg's
@@ -38,6 +39,7 @@ pub mod search;
 pub mod sqlite;
 pub mod store;
 pub mod tmdb;
+pub mod versions;
 
 #[cfg(test)]
 pub(crate) mod testutil {

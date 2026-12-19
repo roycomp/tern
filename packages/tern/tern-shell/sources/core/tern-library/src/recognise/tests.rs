@@ -287,6 +287,63 @@ fn table() -> Vec<(&'static str, PlaceKind, Want)> {
                 .into(),
         ),
         (
+            "Quiet Meadow (2004) {edition-directors cut}.mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004)).ed("Director's Cut").into(),
+        ),
+        (
+            "Quiet Meadow (2004) {Edition-EXTENDED EDITION} [tmdbid-77].mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004))
+                .ed("Extended")
+                .tmdb(77)
+                .into(),
+        ),
+        (
+            "Quiet Meadow (2004) {edition-Theatrical Cut}.mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004)).ed("Theatrical").into(),
+        ),
+        (
+            "Quiet.Meadow.2004.Open.Matte.1080p.mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004)).ed("Open Matte").into(),
+        ),
+        (
+            "Quiet Meadow (2004) Redux 2160p.mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004)).ed("Redux").into(),
+        ),
+        (
+            "Quiet Meadow (2004) - Extended Director's Cut.mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004))
+                .ed("Extended Director's Cut")
+                .into(),
+        ),
+        (
+            "quiet.meadow.2004.imax.enhanced.2160p.mkv",
+            Auto,
+            film("quiet meadow", Some(2004)).ed("IMAX Enhanced").into(),
+        ),
+        (
+            "Quiet Meadow (2004) (Rogue Cut).mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004)).ed("Rogue Cut").into(),
+        ),
+        (
+            "Quiet Meadow 2004 COLLECTORS EDITION BluRay.mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004))
+                .ed("Collector's Edition")
+                .into(),
+        ),
+        (
+            "Quiet Meadow (2004) - Producer's Cut - 1080p.mkv",
+            Auto,
+            film("Quiet Meadow", Some(2004)).ed("Producer's Cut").into(),
+        ),
+        (
             "Quiet Meadow (2004) (Unrated).mkv",
             Auto,
             film("Quiet Meadow", Some(2004)).ed("Unrated").into(),

@@ -35,9 +35,11 @@
 //!    plausible year (1900-2099, with title before it: "1898 (2016)", "Orbit Station 2049
 //!    (2019)" keep their numbers); without one, at the first release tag (resolution, source,
 //!    codec, audio, HDR, `[…]`) or part marker. `.` and `_` are spaces when the name has
-//!    none (a name with spaces keeps `Mr.`). An edition comes from an `edition` tag, a ` -
-//!    Director's Cut` after the year, a known one among the tags (`EXTENDED`, `Unrated`,
-//!    `(Final Cut)`, …); a part from `cd1`, `dvd2`, `part3`, `pt4`, `disc1`, `disk2`, or a
+//!    none (a name with spaces keeps `Mr.`). An edition comes from an `edition` tag (Plex's
+//!    `{edition-…}`; a known name in it given as usual, [`edition_name`]), a ` - Director's
+//!    Cut` after the year, a known one among the tags, whatever its case (`EXTENDED`,
+//!    `Unrated`, `(Final Cut)`, `Open.Matte`, `Redux`, `IMAX Enhanced`, …: `edition_at`'s
+//!    list); a part from `cd1`, `dvd2`, `part3`, `pt4`, `disc1`, `disk2`, or a
 //!    letter a-d after those words.
 //!    A **list or track number** leading the file's name (`1. `, `01 - `, `03) `: at most
 //!    three digits, then `.`, `-`, `–`, `)` or `_`, then a space; [`leading_index`]) is an
@@ -62,11 +64,13 @@
 //! identifiers), Kodi's default rules as described in docs/logs/2026-12-15-library-research.md,
 //! section D.
 
-/// (2: a list or track number leading a film's name is an index, not its title's.)
+/// (2: a list or track number leading a film's name is an index, not its title's. 3: more
+/// editions known, and an `edition` tag's known names given as usual: `{edition-directors
+/// cut}` is "Director's Cut".)
 ///
 /// The rules' version, kept beside each file's result: a file recognised by older rules is
 /// recognised again at the next scan.
-pub const RULES: i64 = 2;
+pub const RULES: i64 = 3;
 
 /// What a place holds: its content decides ([`PlaceKind::Auto`]), or the user said.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -579,20 +583,50 @@ fn edition_at(toks: &[Tok], i: usize) -> Option<(String, usize)> {
         let n = if takes.contains(&b.as_str()) { 2 } else { 1 };
         Some((name.to_string(), n))
     };
+    let two = |name: &str| Some((name.to_string(), 2));
+    let cut = matches!(b.as_str(), "cut" | "version");
     match a.as_str() {
-        "director's" | "directors" if b == "cut" => Some(("Director's Cut".to_string(), 2)),
+        "director's" | "directors" if b == "cut" => two("Director's Cut"),
+        "director's" | "directors" if b == "edition" => two("Director's Edition"),
+        // "Extended Director's Cut": one name, three words
+        "extended" if matches!(b.as_str(), "director's" | "directors") && w(2) == "cut" => {
+            Some(("Extended Director's Cut".to_string(), 3))
+        }
         "extended" => tail("Extended", &["edition", "cut", "version"]),
         "theatrical" => tail("Theatrical", &["edition", "cut", "version"]),
         "unrated" => tail("Unrated", &["edition", "cut", "version"]),
         "uncut" => tail("Uncut", &["edition", "version"]),
-        "remastered" => tail("Remastered", &["edition", "version"]),
+        "uncensored" => tail("Uncensored", &["edition", "cut", "version"]),
+        "remastered" | "remaster" => tail("Remastered", &["edition", "version"]),
+        "restored" => tail("Restored", &["edition", "version"]),
+        "imax" if b == "enhanced" => two("IMAX Enhanced"),
         "imax" => tail("IMAX", &["edition", "version"]),
         "criterion" => tail("Criterion", &["edition", "collection"]),
-        "final" if b == "cut" => Some(("Final Cut".to_string(), 2)),
-        "ultimate" if matches!(b.as_str(), "edition" | "cut") => Some(("Ultimate".to_string(), 2)),
-        "special" if b == "edition" => Some(("Special Edition".to_string(), 2)),
-        "anniversary" if b == "edition" => Some(("Anniversary Edition".to_string(), 2)),
+        "redux" => tail("Redux", &["edition", "version"]),
+        "workprint" => tail("Workprint", &["edition", "version"]),
+        "despecialized" => tail("Despecialized", &["edition", "version"]),
+        "open" if b == "matte" => two("Open Matte"),
+        "final" if b == "cut" => two("Final Cut"),
+        "rogue" if b == "cut" => two("Rogue Cut"),
+        "assembly" if b == "cut" => two("Assembly Cut"),
+        "producer's" | "producers" if b == "cut" => two("Producer's Cut"),
+        "international" if cut => two("International Cut"),
+        "alternate" | "alternative" if cut => two("Alternate Cut"),
+        "ultimate" if matches!(b.as_str(), "edition" | "cut") => two("Ultimate"),
+        "special" if b == "edition" => two("Special Edition"),
+        "anniversary" if b == "edition" => two("Anniversary Edition"),
+        "collector's" | "collectors" if b == "edition" => two("Collector's Edition"),
         _ => None,
+    }
+}
+
+/// An edition's usual name when `text` is wholly a known one, whatever its case or
+/// separators (`directors.cut`, `EXTENDED EDITION`); else `text` as it is, trimmed.
+pub fn edition_name(text: &str) -> String {
+    let toks = tokens(text);
+    match edition_at(&toks, 0) {
+        Some((name, n)) if n == toks.len() => name,
+        _ => text.trim().to_string(),
     }
 }
 
@@ -744,7 +778,7 @@ fn take_tag(inner: &str, ids: &mut Ids, edition: &mut Option<String>) -> bool {
             ok
         }
         "edition" if !value.is_empty() => {
-            *edition = Some(value.to_string());
+            *edition = Some(edition_name(value));
             true
         }
         _ => false,
