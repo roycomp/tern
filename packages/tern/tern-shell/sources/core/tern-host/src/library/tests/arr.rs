@@ -200,10 +200,33 @@ fn said() -> Vec<String> {
 
 fn nothing_private_said() {
     for line in said() {
-        for hidden in [KEY, BASE, "Invented", "603", "81189", "1396"] {
+        for hidden in [KEY, BASE, "Invented"] {
             assert!(!line.contains(hidden), "{line:?} carries {hidden}");
         }
+        // the titles' ids as numbers of their own: a port the system gave (127.0.0.1:46031)
+        // may hold the same digits
+        for id in ["603", "81189", "1396"] {
+            assert!(!says_number(&line, id), "{line:?} carries {id}");
+        }
     }
+}
+
+/// Whether `line` has the number `n` with no digit just before or after it.
+fn says_number(line: &str, n: &str) -> bool {
+    line.match_indices(n).any(|(at, _)| {
+        let before = line[..at].chars().next_back();
+        let after = line[at + n.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_digit()) && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+#[test]
+fn a_number_said_is_told_from_the_digits_of_another() {
+    assert!(says_number("film 603 asked", "603"));
+    assert!(says_number("603", "603"));
+    assert!(says_number("tmdb=603,", "603"));
+    assert!(!says_number("127.0.0.1:46031", "603"));
+    assert!(!says_number("16030", "603"));
 }
 
 #[test]
