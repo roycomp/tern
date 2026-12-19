@@ -383,6 +383,9 @@ impl Shot {
             "art-detail-info" => Some(Shot::DetailInfo(InfoShot::Rest)),
             "art-detail-info-short" => Some(Shot::DetailInfo(InfoShot::ShortPlot)),
             "art-detail-info-plot" => Some(Shot::DetailInfo(InfoShot::LongPlot)),
+            "art-detail-info-file" => Some(Shot::DetailInfo(InfoShot::LongFile(0))),
+            "art-detail-info-file-under" => Some(Shot::DetailInfo(InfoShot::LongFile(1))),
+            "art-detail-info-file-past" => Some(Shot::DetailInfo(InfoShot::LongFile(2))),
             "notice-home" => Some(Shot::Notice {
                 player: false,
                 requested: false,
@@ -1888,10 +1891,13 @@ pub fn png(
                 match which {
                     InfoShot::ShortPlot => details.overview = Some(SHORT_PLOT.to_string()),
                     InfoShot::LongPlot => details.overview = Some(LONG_PLOT.to_string()),
-                    InfoShot::Rest => {}
+                    InfoShot::Rest | InfoShot::LongFile(_) => {}
                 }
             }
             read_file(&mut home);
+            if let InfoShot::LongFile(n) = which {
+                long_name(&mut home, LONG_NAMES[n.min(LONG_NAMES.len() - 1)]);
+            }
         }
         Shot::Notice { player, requested } => {
             if player {
@@ -2851,7 +2857,22 @@ pub enum InfoShot {
     ShortPlot,
     /// An overview longer than the page shows whole (cut with a fade).
     LongPlot,
+    /// A file's name over three lines ([`LONG_NAMES`]` [0]`), or one past four
+    /// ([`LONG_NAMES`]` [2]`: its middle left out).
+    LongFile(usize),
 }
+
+/// Made-up release names as a library's files have them: dotted and over three lines of
+/// the file's column; underscored; one no one could read in one look (past four lines).
+pub const LONG_NAMES: [&str; 3] = [
+    "The.Harbour.Keeper.2016.Directors.Cut.Remastered.2160p.UHD.BluRay.REMUX.DV.HDR10Plus.\
+     HEVC.TrueHD.Atmos.7.1.DTS-X.MA.7.1-KESTREL.mkv",
+    "the_harbour_keeper_2016_directors_cut_remastered_2160p_uhd_bluray_remux_dv_hdr10plus_\
+     hevc_truehd_atmos_7_1-kestrel.mkv",
+    "The Harbour Keeper (2016) [Directors Cut, Remastered] {imdb-tt0000000} {tmdb-000000} \
+     [Bluray-2160p Remux][DV HDR10Plus][TrueHD Atmos 7.1][DTS-X 7.1][Commentary x3][Subs \
+     English, French, German, Spanish, Italian, Dutch][Extras][Proper][Repack2]-KESTREL.mkv",
+];
 
 /// A made-up overview of six lines or so.
 const MEDIUM_PLOT: &str = "Two lighthouse keepers on opposite shores signal to each other for \
@@ -2891,6 +2912,15 @@ fn read_file(home: &mut Home) {
     }
 }
 
+/// The film's screen's file named `name`, its four audio tracks and three subtitles kept.
+fn long_name(home: &mut Home, name: &str) {
+    if let Some(crate::detail::FileState::Ready(f)) =
+        home.detail.as_mut().and_then(|d| d.file.as_mut())
+    {
+        f.name = name.to_string();
+    }
+}
+
 /// A film's made-up people: two directors, writers and a release date.
 fn people(d: &mut Details) {
     d.directors = vec!["Petra Vale".into(), "Anselm Rook".into()];
@@ -2904,7 +2934,7 @@ fn people(d: &mut Details) {
 
 /// A made-up 4K file: Dolby Vision 8.1 over HDR10 with HDR10+, TrueHD Atmos 7.1, E-AC-3
 /// Atmos, AC-3 and DTS:X tracks, three subtitles.
-fn dolby_vision_file(title: &str) -> lib::FileInfo {
+pub(crate) fn dolby_vision_file(title: &str) -> lib::FileInfo {
     use tern_api::playback::status::{Dynamic, Rational};
     use tern_api::playback::tracks::{Bitstream, Layout, TrackFlags, TrackId};
     let track = |id, codec: &str, b, atmos, dts_x, (main, lfe), lang: &str| lib::AudioInfo {

@@ -3730,6 +3730,57 @@ fn on_top_rated() -> Home {
 }
 
 #[test]
+fn a_long_file_name_shows_whole_and_its_column_still_fits_the_pane() {
+    let f = fonts();
+    for (n, name) in crate::shot::LONG_NAMES.iter().enumerate() {
+        let (_, mut h) = hero_and_screen();
+        let id = h.detail.as_ref().map(|d| d.item.id).expect("its screen");
+        let mut file = crate::shot::dolby_vision_file("The Harbour Keeper");
+        file.name = (*name).to_string();
+        assert!(h.file_answered(id, Ok(Box::new(file))));
+        let said = said(&h, &f);
+        let at = said.iter().position(|w| w == "File").expect("its label");
+        let end = said
+            .iter()
+            .position(|w| w == "Container")
+            .expect("the next");
+        let lines = &said[at + 1..end];
+        let bare = |s: &str| s.chars().filter(|c| *c != ' ').collect::<String>();
+        if n < 2 {
+            // whole, over three lines or four
+            assert_eq!(bare(&lines.concat()), bare(name), "{lines:?}");
+            assert!((3..=4).contains(&lines.len()), "{lines:?}");
+        } else {
+            // past four: its start and its end
+            assert_eq!(lines.len(), 4, "{lines:?}");
+            assert!(lines[2].starts_with('\u{2026}'));
+            assert!(lines[3].ends_with(".mkv"));
+        }
+        // the column held to the pane: the audio counted earlier, the subtitles shorter
+        assert!(
+            said.iter()
+                .any(|w| w.starts_with("and ") && w.ends_with(" more"))
+        );
+        assert!(said.iter().any(|w| w == "Subtitles"));
+        let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+        let ([_, py, _, ph], _) = pane(&s).expect("the pane");
+        let l = s
+            .layers
+            .iter()
+            .find(|l| {
+                l.shapes
+                    .iter()
+                    .any(|x| x.kind == Kind::Glass && x.w > 1000.0)
+            })
+            .expect("its layer");
+        let foot = l.glyphs.iter().map(|g| g.y + g.h).fold(0.0f32, f32::max);
+        assert!(foot <= py + ph - 12.0, "{foot} past the pane's {}", py + ph);
+        // at 1080p, and at 2160p (every 1080p pixel two): inside the frame
+        assert!(inside_frame(&s));
+    }
+}
+
+#[test]
 fn tv_s_recently_added_opens_as_it_did_with_no_slide() {
     let f = fonts();
     let mut h = home(10);

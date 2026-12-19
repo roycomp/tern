@@ -770,6 +770,117 @@ impl Fonts {
         }
         out
     }
+
+    /// A file's name over as many lines of `max` pixels as it takes, none of it left out:
+    /// broken after a space, dot, underscore, hyphen, comma, slash or closing bracket, or
+    /// before an opening one; a run with none of those wider than a line is broken where
+    /// the line ends. Past `lines` lines (a name no one could read in one look), the first
+    /// half of them and the name's end after "…", so its start and its extension both show.
+    pub fn wrap_name(&self, face: Face, name: &str, max: f32, lines: usize) -> Vec<String> {
+        let lines = lines.max(1);
+        let chars: Vec<char> = name.chars().collect();
+        let all = self.name_lines(face, &chars, max);
+        if all.len() <= lines {
+            return all.iter().map(|&(a, b)| line_of(&chars, a, b)).collect();
+        }
+        if lines == 1 {
+            return vec![self.fit(face, name, max)];
+        }
+        let head = lines.div_ceil(2);
+        let tail = lines - head;
+        let mut out: Vec<String> = all[..head]
+            .iter()
+            .map(|&(a, b)| line_of(&chars, a, b))
+            .collect();
+        let from = all[head - 1].1;
+        // the longest end of the name that, after "…", takes `tail` lines at most
+        let fits = |at: usize| {
+            let mut end = vec![ELLIPSIS];
+            end.extend_from_slice(&chars[at..]);
+            self.name_lines(face, &end, max).len() <= tail
+        };
+        let (mut lo, mut hi) = (from, chars.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if fits(mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        // begun just after a break if one is near, not in the middle of a word
+        let at = (lo..chars.len().min(lo + 12))
+            .find(|&i| i == from || breaks_after(chars[i - 1]))
+            .unwrap_or(lo);
+        let mut end = vec![ELLIPSIS];
+        end.extend_from_slice(&chars[at..]);
+        out.extend(
+            self.name_lines(face, &end, max)
+                .iter()
+                .map(|&(a, b)| line_of(&end, a, b)),
+        );
+        out
+    }
+
+    /// Where [`Self::wrap_name`] breaks `chars` into lines of `max` pixels: each line's
+    /// first char and the one past its last.
+    fn name_lines(&self, face: Face, chars: &[char], max: f32) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        // where a line may next end (past `start` when there is one), and the width so far
+        let mut cut = 0;
+        let mut w = 0.0;
+        let mut prev: Option<char> = None;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if i > start && matches!(c, '(' | '[' | '{') {
+                cut = i;
+            }
+            let k = prev.map_or(0.0, |p| self.kern(face, p, c));
+            let a = self.glyph(face, c).map_or(0.0, |g| g.advance) + k;
+            if w + a > max && i > start && c != ' ' {
+                let end = if cut > start { cut } else { i };
+                out.push((start, end));
+                start = end;
+                while start < chars.len() && chars[start] == ' ' {
+                    start += 1;
+                }
+                cut = start;
+                prev = None;
+                let s: String = chars[start..i.max(start)].iter().collect();
+                w = self.measure(face, &s);
+                if let Some(&p) = chars[start..i.max(start)].last() {
+                    prev = Some(p);
+                }
+                if i < start {
+                    i = start;
+                }
+                continue;
+            }
+            w += a;
+            prev = Some(c);
+            i += 1;
+            if breaks_after(c) {
+                cut = i;
+            }
+        }
+        if start < chars.len() {
+            out.push((start, chars.len()));
+        }
+        out
+    }
+}
+
+/// Whether a file's name may break after `c`.
+fn breaks_after(c: char) -> bool {
+    matches!(c, ' ' | '.' | '_' | '-' | ',' | '/' | ')' | ']' | '}')
+}
+
+/// The line `a..b` of `chars`, without the spaces it ends in.
+fn line_of(chars: &[char], a: usize, b: usize) -> String {
+    let s: String = chars[a..b].iter().collect();
+    s.trim_end().to_string()
 }
 
 #[cfg(test)]
@@ -778,6 +889,55 @@ mod tests {
 
     fn fonts() -> Fonts {
         Fonts::load().expect("the baked fonts load")
+    }
+
+    #[test]
+    fn a_file_s_name_wraps_whole_at_its_dots_and_past_its_lines_keeps_its_ends() {
+        let f = fonts();
+        let max = 648.0;
+        let bare = |s: &str| s.chars().filter(|c| *c != ' ').collect::<String>();
+        for name in crate::shot::LONG_NAMES.iter().copied().chain([
+            "short.mkv",
+            "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mkv",
+        ]) {
+            let all = f.wrap_name(Face::Body, name, max, usize::MAX);
+            // none of it left out, each line inside the room
+            assert_eq!(bare(&all.concat()), bare(name), "{name}");
+            assert!(
+                all.iter().all(|l| f.measure(Face::Body, l) <= max + 0.5),
+                "{all:?}"
+            );
+            assert!(!all.concat().contains(ELLIPSIS));
+            // at a dot, an underscore, a hyphen, a space or a bracket where it has one
+            for w in all.windows(2) {
+                let end = w[0].chars().last().expect("a line");
+                let next = w[1].chars().next().expect("a line");
+                let natural = breaks_after(end) || matches!(next, '(' | '[' | '{');
+                // (else a run with nowhere to break, cut where the line ends)
+                let none = !w[0].chars().any(breaks_after);
+                assert!(natural || none, "{w:?}");
+            }
+            // four lines at most: past them its start and its end, "…" between
+            let four = f.wrap_name(Face::Body, name, max, 4);
+            if all.len() <= 4 {
+                assert_eq!(four, all);
+            } else {
+                assert_eq!(four.len(), 4, "{four:?}");
+                assert_eq!(four[..2], all[..2]);
+                assert!(four[2].starts_with(ELLIPSIS), "{four:?}");
+                assert!(four[3].ends_with("-KESTREL.mkv"), "{four:?}");
+                assert!(four.iter().all(|l| f.measure(Face::Body, l) <= max + 0.5));
+            }
+        }
+        // the dotted name: three lines, the first ending at a dot
+        let dotted = f.wrap_name(Face::Body, crate::shot::LONG_NAMES[0], max, 4);
+        assert_eq!(dotted.len(), 3, "{dotted:?}");
+        assert!(dotted[0].ends_with('.'));
+        assert!(
+            f.wrap_name(Face::Body, crate::shot::LONG_NAMES[2], max, 99)
+                .len()
+                > 4
+        );
     }
 
     #[test]

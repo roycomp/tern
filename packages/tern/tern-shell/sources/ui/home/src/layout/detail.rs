@@ -14,9 +14,9 @@
 //! it backwards (`crate::view` sinks the pane). The Options menu ([`options_menu`]) and the
 //! artwork chooser ([`chooser`]) are a show's too.
 
-use tern_api::library::Item;
+use tern_api::library::{FileInfo, Item};
 
-use crate::detail::words as info_words;
+use crate::detail::words::{self as info_words, Fact};
 use crate::detail::{ArtView, Button, Choices, DetailView, FileState};
 use crate::home::Home;
 use crate::library::words;
@@ -181,10 +181,12 @@ pub(super) const PANEL_H: f32 = PANEL_FOOT - HALF;
 pub(super) const FACT_LINES: usize = 1 + ((PANEL_H - FACT_TOP - PANE_PAD) / FACT_PITCH) as usize;
 /// Audio tracks listed at most (the rest said in a count).
 pub(super) const AUDIO_LINES: usize = 3;
+/// The lines a file's name takes at most: past them its middle is left out ("…").
+pub(super) const FILE_LINES: usize = 4;
 
 /// Facts in a column from `x`, the first's baseline at `y`, its values `w` wide at most
-/// past their labels: a long name and the subtitles over two lines; at most `max` lines.
-/// The lines used.
+/// past their labels: a file's name whole ([`FILE_LINES`] at most), a long list of names
+/// and the subtitles over two lines; at most `max` lines. The lines used.
 pub(super) fn facts(
     l: &mut Layer,
     fonts: &Fonts,
@@ -206,9 +208,11 @@ pub(super) fn facts(
         let room = w - LABEL_W;
         let wraps = matches!(
             *label,
-            "File" | "Subtitles" | "Writers" | "Writer" | "With" | "Created by"
+            "Subtitles" | "Writers" | "Writer" | "With" | "Created by"
         );
-        let lines = if wraps {
+        let lines = if *label == "File" {
+            fonts.wrap_name(Face::Body, value, room, FILE_LINES.min(max - n))
+        } else if wraps {
             fonts.wrap(Face::Body, value, room, 2.min(max - n))
         } else {
             vec![fonts.fit(Face::Body, value, room)]
@@ -227,6 +231,51 @@ pub(super) fn facts(
         n += lines.len().max(1);
     }
     n
+}
+
+/// The file's facts as its column shows them, values `room` wide: its name whole, so a
+/// name over three or four lines takes its room from the audio tracks (one and a count
+/// rather than two and a count) and then from the subtitles (one line rather than two),
+/// the column never past [`FACT_LINES`].
+pub(super) fn file_rows(fonts: &Fonts, f: &FileInfo, room: f32) -> Vec<Fact> {
+    let mut rows = info_words::file_facts(f);
+    let name = fonts.wrap_name(Face::Body, &f.name, room, FILE_LINES).len();
+    let subtitles = rows
+        .iter()
+        .find(|(l, _)| *l == "Subtitles")
+        .map_or(0, |(_, s)| fonts.wrap(Face::Body, s, room, 2).len());
+    let tracks = f.audio.len();
+    // the lines the audio may take: the rest are the name's, one each for the container
+    // and the video's, the subtitles'
+    let others = rows
+        .iter()
+        .filter(|(l, _)| !matches!(*l, "File" | "Audio" | "" | "Subtitles"))
+        .count();
+    let left = FACT_LINES.saturating_sub(name + others);
+    let mut audio = tracks.clamp(1, AUDIO_LINES);
+    if audio + subtitles > left {
+        audio = left.saturating_sub(subtitles).max(2.min(tracks));
+    }
+    if audio + 1 > left {
+        audio = left.saturating_sub(1).max(1);
+    }
+    if tracks > audio {
+        let at = rows.iter().position(|(l, _)| *l == "Audio").unwrap_or(0);
+        if audio >= 2 {
+            // the first tracks, the rest in a count
+            rows.drain(at + audio - 1..at + tracks);
+            rows.insert(
+                at + audio - 1,
+                ("", format!("and {} more", tracks - (audio - 1))),
+            );
+        } else {
+            // the first, and a count on its line
+            let first = format!("{}, and {} more", rows[at].1, tracks - 1);
+            rows.drain(at..at + tracks);
+            rows.insert(at, ("Audio", first));
+        }
+    }
+    rows
 }
 
 /// A title's screen's pane, its top at `top` ([`HALF`] at rest), in `l`: one glass pane
@@ -310,17 +359,7 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
     }
     match &v.file {
         Some(FileState::Ready(f)) => {
-            let mut rows = info_words::file_facts(f);
-            // the audio tracks past the third said in a count
-            let tracks = f.audio.len();
-            if tracks > AUDIO_LINES {
-                let at = rows.iter().position(|(l, _)| *l == "Audio").unwrap_or(0);
-                rows.drain(at + AUDIO_LINES - 1..at + tracks);
-                rows.insert(
-                    at + AUDIO_LINES - 1,
-                    ("", format!("and {} more", tracks - (AUDIO_LINES - 1))),
-                );
-            }
+            let rows = file_rows(fonts, f, col_w - LABEL_W);
             facts(&mut l, fonts, &rows, x1, first, col_w, FACT_LINES);
         }
         Some(FileState::Failed(e)) => {
