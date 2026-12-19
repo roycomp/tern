@@ -5,6 +5,16 @@
 //! due (at start, at a `Scan`, a day after its last scan, a while after it was offline),
 //! stepping back while a file plays; the counts and the rows changed sent to the loop.
 //!
+//! **Shares at the start** ([`super::SHARES_AT_START`]): at a boot the program starts before
+//! the network, and the shares come up about a minute later. Until that time is over, a
+//! share that can't be listed yet is looked at again every
+//! [`super::SHARES_AT_START_RETRY`] (each look mounts it if it can) and is neither counted
+//! nor said offline (`LibraryHost::offline_places`), and a media source whose folder isn't
+//! there yet is looked for as often; a share that comes up is scanned at once. Past that
+//! time a share that can't be listed is offline as before (tried again after
+//! [`super::RETRY`]). A place that can't be listed changes nothing in the store either way:
+//! its files are never marked missing for it (`tern_library::scan`).
+//!
 //! Under the shares' folder the places are the media sources the effective list names
 //! (`SourcesConfig::folders`), never merely the folders there: a source removed whose mount
 //! lingers (busy, or not yet stopped by the helper) is not scanned back in. A source removed
@@ -21,7 +31,7 @@
 //! missing by it).
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -44,6 +54,10 @@ pub(super) struct Scanner {
     pub(super) wall: WallClock,
     pub(super) daily: Duration,
     pub(super) retry: Vec<Duration>,
+    /// How long after the start a share not up yet is waited for, and how often it is
+    /// looked at meanwhile (the module's comment).
+    pub(super) shares_at_start: Duration,
+    pub(super) shares_at_start_retry: Duration,
     pub(super) keep_missing: Duration,
     pub(super) progress_every: Duration,
     pub(super) shared: Arc<Shared>,
@@ -75,6 +89,48 @@ pub(super) struct ToldScanner {
 struct Due {
     at: Instant,
     offline: usize,
+}
+
+/// The shares waited for at the start (the module's comment).
+struct Start {
+    began: Instant,
+    /// Until when a share not up yet is waited for.
+    until: Instant,
+    /// How often it is looked at meanwhile.
+    every: Duration,
+    /// The shares, and the sources' folders, waited for and said so in the journal.
+    waiting: HashSet<PathBuf>,
+}
+
+impl Start {
+    fn waits(&self) -> bool {
+        Instant::now() < self.until
+    }
+
+    /// `place` (a share, or a source's folder) waited for: said once.
+    fn wait_for(&mut self, place: &Path, why: &str) {
+        if self.waiting.insert(place.to_path_buf()) {
+            let left = self.until.saturating_duration_since(Instant::now());
+            log!(
+                "library: {} {why}: the network may still be coming up; looked at every {} s \
+                 for {} s more",
+                place.display(),
+                self.every.as_secs_f32(),
+                left.as_secs()
+            );
+        }
+    }
+
+    /// `place` is up: said, if it was waited for.
+    fn up(&mut self, place: &Path) {
+        if self.waiting.remove(place) {
+            log!(
+                "library: {} is up, {} s after the start",
+                place.display(),
+                self.began.elapsed().as_secs()
+            );
+        }
+    }
 }
 
 /// The scan's answers to the loop's wishes: stop at the program's end or when the place's
@@ -212,6 +268,13 @@ impl Scanner {
             return;
         };
         let mut due: HashMap<PathBuf, Due> = HashMap::new();
+        let began = Instant::now();
+        let mut start = Start {
+            began,
+            until: began + self.shares_at_start,
+            every: self.shares_at_start_retry,
+            waiting: HashSet::new(),
+        };
         loop {
             let now = Instant::now();
             // the sources removed before now are out of the list read next: forgotten first,
@@ -247,21 +310,43 @@ impl Scanner {
                 .cloned()
                 .collect();
             todo.sort();
+            if start.waits() && !requested {
+                // a share waited for at the start: looked at quietly (no round, no news),
+                // scanned once it lists
+                let mut quiet = Vec::with_capacity(todo.len());
+                for place in todo {
+                    if !start.waiting.contains(&place) || self.source.list(&place).is_ok() {
+                        quiet.push(place);
+                        continue;
+                    }
+                    if let Some(d) = due.get_mut(&place) {
+                        d.at = Instant::now() + start.every;
+                    }
+                }
+                todo = quiet;
+            }
             if !todo.is_empty() || requested {
                 // a share listed: the network is up, TMDB may be tried at once
-                if self.round(&mut lib, &todo, &mut due) {
+                if self.round(&mut lib, &todo, &mut due, &mut start) {
                     self.fetch.network_up();
                 } else {
                     self.fetch.kick();
                 }
             }
             self.shared.set(|w| w.full_round = false);
-            // until the next place is due, a scan is asked, or the end
-            let next = found
+            // until the next place is due, a scan is asked, or the end; at the start, a
+            // source's folder not there yet is looked for again soon
+            let mut next = found
                 .iter()
                 .filter_map(|p| due.get(p).map(|d| d.at))
                 .min()
                 .unwrap_or(now + self.daily);
+            if start.waits() {
+                for s in sources.iter().filter(|s| !found.contains(s)) {
+                    start.wait_for(s, "isn't there yet");
+                    next = next.min(Instant::now() + start.every);
+                }
+            }
             let mut wish = self.shared.lock();
             while !wish.stop && !wish.requested {
                 let left = next.saturating_duration_since(Instant::now());
@@ -289,6 +374,7 @@ impl Scanner {
         lib: &mut Library,
         todo: &[PathBuf],
         due: &mut HashMap<PathBuf, Due>,
+        start: &mut Start,
     ) -> bool {
         let mut share_listed = false;
         let mut counts = ScanCounts {
@@ -331,11 +417,9 @@ impl Scanner {
             });
             match result {
                 Ok(r) => {
+                    start.up(place);
                     log!("library: scanned {}: {}", place.display(), report(&r));
-                    share_listed |= self
-                        .roots
-                        .iter()
-                        .any(|root| root.kind == RootKind::Shares && place.starts_with(&root.path));
+                    share_listed |= self.is_share(place);
                     add(&mut counts, &r);
                     self.shared.lock().offline.remove(place);
                     changed |=
@@ -343,6 +427,14 @@ impl Scanner {
                     *entry = Due {
                         at: Instant::now() + self.daily,
                         offline: 0,
+                    };
+                }
+                Err(ScanError::Offline(e)) if start.waits() && self.is_share(place) => {
+                    // the start: not offline yet, looked at again soon
+                    start.wait_for(place, &format!("can't be listed yet ({:?})", e.kind));
+                    *entry = Due {
+                        at: Instant::now() + start.every,
+                        offline: entry.offline,
                     };
                 }
                 Err(ScanError::Offline(e)) => {
@@ -410,6 +502,15 @@ impl Scanner {
             }
         }
         share_listed
+    }
+}
+
+impl Scanner {
+    /// Whether `place` is in the shares' folder.
+    fn is_share(&self, place: &Path) -> bool {
+        self.roots
+            .iter()
+            .any(|root| root.kind == RootKind::Shares && place.starts_with(&root.path))
     }
 }
 

@@ -1699,7 +1699,11 @@ a share.
   roots: the SD card's videos, each share in the shares' folder (listed without mounting
   one; listing a share's folder mounts it), each USB drive. Each is scanned at start, at a
   UI's `Scan` (every place), and a day after its last scan; one that can't be listed (a
-  share offline) again after 1, 2, 5, 15, 30, then every 60 minutes. While a file plays (or
+  share offline) again after 1, 2, 5, 15, 30, then every 60 minutes. In the first 3 minutes
+  after the program's start (a boot: the shares come up about a minute after the program), a
+  share that can't be listed yet, or a source whose folder isn't there yet, is looked at
+  again every 10 s, quietly, and isn't counted or said offline; it is scanned once it lists.
+  A place that can't be listed changes nothing in the store. While a file plays (or
   opens) the scan waits between folders and between batches. After each round the files
   missing for 30 days are dropped. Its counts go to the UI at most once a second while it
   runs, and the rows it changed are said changed.

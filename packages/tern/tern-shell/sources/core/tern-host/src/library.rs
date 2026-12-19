@@ -15,7 +15,12 @@
 //!   share in the shares' folder, listed without mounting it; each USB drive), each scanned at
 //!   start, at a UI's `Scan`, and [`DAILY`] after its last scan; a place that can't be listed
 //!   (a share offline, its mount failing) is tried again after [`RETRY`], each wait longer, as
-//!   nothing is lost meanwhile. It steps back while a file plays: a scan waits between folders
+//!   nothing is lost meanwhile. Within [`SHARES_AT_START`] of the program's start (a boot:
+//!   the network, and the shares with it, come up a minute or so after the program), a share
+//!   that can't be listed yet, or whose folder isn't there yet, is looked at again every
+//!   [`SHARES_AT_START_RETRY`] and isn't counted or said offline; past it, as above. A
+//!   place that can't be listed changes nothing in the store: its files are never marked
+//!   missing for it. It steps back while a file plays: a scan waits between folders
 //!   and between batches until the file pauses or ends. After each round the files missing
 //!   for [`KEEP_MISSING`] go. Its counts and the rows it changed go to the loop as news too.
 //!
@@ -105,6 +110,11 @@ pub(crate) const RETRY: [Duration; 6] = [
     Duration::from_secs(30 * 60),
     Duration::from_secs(60 * 60),
 ];
+/// How long after the program's start a share that can't be listed yet is waited for (not
+/// said offline): at a boot the shares come up about a minute after the program.
+pub(crate) const SHARES_AT_START: Duration = Duration::from_secs(3 * 60);
+/// How often such a share is looked at meanwhile (each look mounts it, if it can).
+pub(crate) const SHARES_AT_START_RETRY: Duration = Duration::from_secs(10);
 /// The waits before TMDB is tried again after a round found it unreachable; the last
 /// repeats. Short first, while the network comes up at boot; a share mounted or a request
 /// answered starts them again.
@@ -165,6 +175,10 @@ pub(crate) struct LibraryConfig {
     pub(crate) wall: WallClock,
     pub(crate) daily: Duration,
     pub(crate) retry: Vec<Duration>,
+    /// How long after the start a share not up yet is waited for ([`SHARES_AT_START`]), and
+    /// how often it is looked at meanwhile ([`SHARES_AT_START_RETRY`]).
+    pub(crate) shares_at_start: Duration,
+    pub(crate) shares_at_start_retry: Duration,
     /// The TMDB thread's waits after a round found TMDB unreachable ([`FETCH_RETRY`]).
     pub(crate) fetch_retry: Vec<Duration>,
     /// Matching's journal line at most this often while a round runs ([`MATCH_LOG_EVERY`]).
@@ -205,6 +219,8 @@ impl LibraryConfig {
             wall: Arc::new(wall_now),
             daily: DAILY,
             retry: RETRY.to_vec(),
+            shares_at_start: SHARES_AT_START,
+            shares_at_start_retry: SHARES_AT_START_RETRY,
             fetch_retry: FETCH_RETRY.to_vec(),
             match_log_every: MATCH_LOG_EVERY,
             keep_missing: KEEP_MISSING,
@@ -497,6 +513,8 @@ impl LibraryHost {
             wall: cfg.wall,
             daily: cfg.daily,
             retry: cfg.retry,
+            shares_at_start: cfg.shares_at_start,
+            shares_at_start_retry: cfg.shares_at_start_retry,
             keep_missing: cfg.keep_missing,
             progress_every: cfg.progress_every,
             shared,

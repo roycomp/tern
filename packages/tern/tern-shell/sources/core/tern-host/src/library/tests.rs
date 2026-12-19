@@ -245,6 +245,9 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         wall: Arc::new(|| 1_800_000_000),
         daily: Duration::from_secs(3600),
         retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
+        // a share not up is said offline at once, unless a test waits for it
+        shares_at_start: Duration::ZERO,
+        shares_at_start_retry: Duration::from_millis(20),
         fetch_retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
         match_log_every: Duration::ZERO,
         keep_missing: KEEP_MISSING,
@@ -884,6 +887,110 @@ fn an_offline_place_is_tried_again_each_wait_longer() {
     assert_eq!(fs.listed("/media/network/tv"), 3);
     // the other place isn't scanned again meanwhile (daily)
     assert_eq!(fs.listed(VIDEOS), 1);
+}
+
+/// At the start (a boot: the shares come up about a minute after the program), a share that
+/// can't be listed yet is looked at again soon, quietly (no round said), and is neither
+/// counted nor said offline; once it lists it is scanned. What the store knew of it stays:
+/// nothing is marked missing for it.
+#[test]
+fn a_share_not_up_at_the_start_is_waited_for_and_nothing_goes_missing() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    const TV: &str = "/media/network/tv";
+    // a run with the share up: its two episodes known
+    {
+        let mut r = Rig::start(config(&scratch, &fs));
+        assert_eq!(r.scanned().new, 4);
+    }
+    // the next start: the share isn't up for its first three looks
+    fs.lock().offline.insert(PathBuf::from(TV), 3);
+    let mut cfg = config(&scratch, &fs);
+    cfg.shares_at_start = Duration::from_secs(30);
+    let started = Instant::now();
+    let mut r = Rig::start(cfg);
+    let first = r.scanned();
+    assert_eq!(
+        (first.places, first.offline, first.missing),
+        (2, 0, 0),
+        "not offline, nothing missing"
+    );
+    assert!(r.host.offline_places().is_empty());
+    assert_eq!(
+        r.all(Kind::Shows, Sort::Title).expect("shows").items.len(),
+        1,
+        "its show still there"
+    );
+    // looked at every 20 ms without a round, scanned once it lists
+    let up = r.scanned();
+    assert_eq!(
+        (up.places, up.offline, up.new, up.missing),
+        (1, 0, 0, 0),
+        "the share's scan, nothing new or missing"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(40));
+    assert!(fs.listed(TV) >= 4, "three failed looks, then its scan");
+    assert!(
+        !r.heard[..r.heard.len() - 1].iter().any(|n| matches!(
+            n,
+            LibraryNote::Event(LibraryEvent::Scanned { counts }, _) if counts.places == 1
+                && counts.offline > 0
+        )),
+        "no round said it offline"
+    );
+    assert!(r.host.offline_places().is_empty());
+    assert_eq!(fs.listed(VIDEOS), 2, "the other place not scanned again");
+}
+
+/// Past the start's wait a share that still can't be listed is offline, as at any time.
+#[test]
+fn past_the_start_s_wait_a_share_not_up_is_offline() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    fs.lock()
+        .offline
+        .insert(PathBuf::from("/media/network/tv"), 1000);
+    let mut cfg = config(&scratch, &fs);
+    cfg.shares_at_start = Duration::from_millis(150);
+    let started = Instant::now();
+    let mut r = Rig::start(cfg);
+    let first = r.scanned();
+    assert_eq!((first.places, first.offline), (2, 0));
+    let later = r.scanned();
+    assert_eq!((later.places, later.offline), (1, 1));
+    assert!(started.elapsed() >= Duration::from_millis(150));
+    assert_eq!(
+        r.host.offline_places(),
+        [PathBuf::from("/media/network/tv")]
+    );
+}
+
+/// At the start a media source whose folder isn't there yet (its automount not set up yet)
+/// is looked for again soon, and scanned once it is there, without a `Scan`.
+#[test]
+fn a_source_s_folder_that_comes_at_the_start_is_scanned() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/videos/Paper Boat (2009).mkv", 3_000_000_000)]);
+    let mut cfg = config(&scratch, &fs);
+    cfg.shares_at_start = Duration::from_secs(30);
+    let mut r = Rig::start(cfg);
+    let first = r.scanned();
+    assert_eq!((first.places, first.new), (1, 1));
+    fs.add(
+        "/media/network/tv/Harbour Lights/Season 01/Harbour Lights - S01E01.mkv",
+        900_000_000,
+    );
+    let came = r.scanned();
+    assert_eq!((came.places, came.new, came.offline), (1, 1, 0));
 }
 
 #[test]
