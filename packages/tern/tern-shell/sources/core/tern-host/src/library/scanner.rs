@@ -388,6 +388,9 @@ impl Scanner {
             }
             Err(e) => log!("library: dropping the files missing too long failed: {e}"),
         }
+        // the round is over before it is said to be: a `Scan` asked once a UI heard the end
+        // starts another round (taken as this one, it would be lost)
+        self.shared.set(|w| w.full_round = false);
         notify(LibraryNote::Event(
             LibraryEvent::Scanned { counts },
             Vec::new(),

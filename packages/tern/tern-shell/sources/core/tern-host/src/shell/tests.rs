@@ -601,8 +601,11 @@ impl Rig {
         }
         let end = Instant::now() + Duration::from_secs(10);
         loop {
-            let read = self.shell.link().map_or(0, |l| l.read());
+            // in this order: nothing waiting, then the count read, then what the UI kept. Read
+            // first, an entry taken between the two looks would be neither waiting nor counted
+            // while the UI hasn't kept it yet (it takes one, then keeps it)
             let waiting = self.shell.link().map_or(0, |l| l.waiting());
+            let read = self.shell.link().map_or(0, |l| l.read());
             if waiting == 0 && read == self.ui.lock().seen.len() as u64 {
                 return;
             }

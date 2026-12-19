@@ -43,6 +43,8 @@ mod shell;
 mod signals;
 mod sources;
 mod ssh;
+#[cfg(test)]
+mod stand_in;
 mod threads;
 mod timezone;
 mod wake;

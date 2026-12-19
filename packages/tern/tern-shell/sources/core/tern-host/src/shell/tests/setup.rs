@@ -416,20 +416,28 @@ fn ssh_s_requests_go_through_the_helper_and_no_password_is_told() {
         ssh: Some(crate::ssh::SshGate::new(Box::new(helper.clone()))),
         ..Options::default()
     });
-    r.ask(SetupRequest::SshStatus { id: SetupId(1) });
-    r.ask(SetupRequest::SshPassword {
-        id: SetupId(2),
-        password: SecretText::new("short"),
-    });
-    r.ask(SetupRequest::SshPassword {
-        id: SetupId(3),
-        password: SecretText::new(PASSWORD),
-    });
-    r.ask(SetupRequest::SshSwitch {
-        id: SetupId(4),
-        on: false,
-    });
-    r.until("four answers", |r| setup_told(r).len() == 4);
+    // one at a time, each answered before the next, as a UI's settings page asks: asked at
+    // once, the third and fourth could find the helper's queue (`ssh::QUEUE`) still full
+    // and be answered `Busy` (which `ssh::tests` covers)
+    let requests = [
+        SetupRequest::SshStatus { id: SetupId(1) },
+        SetupRequest::SshPassword {
+            id: SetupId(2),
+            password: SecretText::new("short"),
+        },
+        SetupRequest::SshPassword {
+            id: SetupId(3),
+            password: SecretText::new(PASSWORD),
+        },
+        SetupRequest::SshSwitch {
+            id: SetupId(4),
+            on: false,
+        },
+    ];
+    for (n, request) in requests.into_iter().enumerate() {
+        r.ask(request);
+        r.until("its answer", |r| setup_told(r).len() == n + 1);
+    }
     let default = SshStatus {
         on: true,
         password: SshPassword::Default,

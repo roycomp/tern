@@ -127,9 +127,7 @@ impl Script {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
         let path = dir.join("tern-ssh");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        crate::stand_in::script(&path, &format!("#!/bin/sh\n{body}\n"), 0o700);
         Script(dir)
     }
 

@@ -5,7 +5,7 @@
 //! atomically into a folder of the test's own, and the tool run by a harmless stand-in (a
 //! shell script that notes its arguments, or sleeps); never the box's paths.
 
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 use super::*;
 
@@ -59,15 +59,14 @@ fn zoneinfo(dir: &Path) -> PathBuf {
 fn tool(dir: &Path, sleep: u32) -> PathBuf {
     let path = dir.join("tern-timezone");
     let ran = dir.join("ran");
-    std::fs::write(
+    crate::stand_in::script(
         &path,
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\nexec sleep {sleep}\n",
             ran.display()
         ),
-    )
-    .expect("the stand-in");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        0o755,
+    );
     path
 }
 
