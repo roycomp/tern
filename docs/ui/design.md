@@ -1109,19 +1109,27 @@ lines: a name over three or four lines takes its room first from the audio (one 
 (`layout::detail::file_rows`). Past four lines (a name no one reads in one look) its first
 two lines show and then its end after "…", so the start and the extension both show.
 
-**Recently added slides its film's hero in** (the user, 2026-12-19: "when going through the
-recently added movies on the movies home view and I select one it should animate to the
-hero view with a slide instead of a fade. A fade should be kept when selecting a movie from
-the library or from the "top of..." row"): OK on a film of Movies' Recently added (one of its
-own, not what is in progress, which resumes) opens the film's hero with its cluster (logo or
-title, facts, overview, Play and Details) **rising from just below the frame** into the
-hero's place on the hero's spring, from the direction of the rows it was chosen in, never
-faded; the backdrop, the bars and the rows cross-fade as any change of screen does
-(`View::slid`, `Morph::SlideIn`). Back runs it backwards: the cluster goes down out of the
-frame while Home comes back, the focus on the tile (`Morph::SlideOut`); Back part way turns
-it round from where it is. Top rated, the full list and every other place keep the
-cross-fade. TV's Recently added stays as it is (the user: "The tv view should stay as it is
-because it's not a single file"): a series opens its seasons and episodes, cross-fading.
+**OK on Recently added brings its film's hero down as Up does** (the user, 2026-12-19,
+replacing a slide up from below the frame the same day: "when a movie is selected, slide the
+poster row off the bottom of the screen, and in sync, slide the hero view down ... it should
+be identical to the up press, except the poster row should slide down off screen, and the
+top menu bars/bubble should fade out"): with the focus on a film of Movies' Recently added
+(one of its own, not what is in progress, which resumes) the hero is already that film's (it
+follows the tile the focus rests on). OK opens the film's hero by moving what is on screen:
+the hero's cluster comes down to the hero's place on Up's own springs (`View::peek` to
+`ROWS_PEEK`, `View::page` to the top, held there while the film's hero shows), the rows go
+down with it and on out of the frame (`layout::ROWS_AWAY`, at the hero's pace), and the
+quad-bar, the clock bar and the carets fade out; nothing comes in from out of the frame and
+nothing cross-fades (the backdrop is the film's all along; the film's own is laid over
+Movies' as it goes). The first frame is Movies as it was, the last the film's hero as before
+(`layout::film_slide`). Back runs it backwards (the cluster up as Down takes it, the rows
+back up into place, the bars fading in, the focus on the tile), from wherever it is; Details
+part way opens the details from where the cluster is (the slide has a spring of its own,
+`View::slide`). A film chosen before the hero has followed it (under 250 ms on its tile)
+opens with the cross-fade. Up keeps its own motion (the rows stay peeking). Top rated, the
+full list and every other place keep the cross-fade. TV's Recently added stays as it is (the
+user: "The tv view should stay as it is because it's not a single file"): a series opens its
+seasons and episodes, cross-fading.
 
 **Back is the opening run backwards** (what made it jank, 2026-12-19): Back drew the hero
 under a fade meant for the page passing under the bar, so the logo's top half vanished at

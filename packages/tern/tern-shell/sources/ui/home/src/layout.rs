@@ -29,7 +29,7 @@ use crate::pictures::Pictures;
 use crate::scene::{Backdrop, Fit, GlyphQuad, Kind, Layer, PicKey, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::versions::{PickerAt, VersionPicker};
-use crate::view::{TitleScreen, View};
+use crate::view::{Morph, TitleScreen, View};
 
 /// The frame's side margins (inside a TV's overscan-safe area).
 pub const MARGIN: f32 = 96.0;
@@ -309,6 +309,29 @@ pub fn page_scroll(home: &Home) -> f32 {
 pub fn search_scroll(home: &Home) -> f32 {
     search::scroll(&home.search)
 }
+
+/// A film's hero from Movies' Recently added (OK on its film, `crate::view::Morph::SlideIn`)
+/// coming down to its place, or (Back, `SlideOut`) going back up into Movies: how far it has
+/// come (0: Movies with the focus on the row, as it was; 1: the film's hero). The hero's
+/// cluster (already the film's: the hero follows the tile the focus rests on) moves as Up
+/// moves it, on Up's own springs (`View::peek`, `View::page`, which the view holds where Up
+/// leaves them while the film's hero shows), the rows with it and on down out of the frame
+/// ([`ROWS_AWAY`], at this pace), the bars fading; nothing comes in from out of the frame
+/// and nothing else cross-fades (the backdrop is the film's all along). None while nothing
+/// slides (a collection's view slides its own way).
+pub(crate) fn film_slide(home: &Home, view: &View) -> Option<f32> {
+    let s = view.slid();
+    let film = match view.slide_way? {
+        Morph::SlideIn => home.detail.as_ref().is_some_and(|d| d.slides),
+        Morph::SlideOut => matches!(view.sliding_out(), Some((TitleScreen::Film(_), _))),
+        Morph::ToDetail | Morph::ToHero => false,
+    };
+    (film && s < 1.0).then_some(s)
+}
+
+/// How much further than peeking the rows go as a film's hero from Recently added comes
+/// down: their peeking fifth, and their title above it, out of the frame.
+pub(crate) const ROWS_AWAY: f32 = (TILE_TOP + POSTER_H) * 0.2 + 60.0;
 
 /// How far the rows sit below their place while the focus is above them: only their top
 /// fifth shows at the bottom of the screen.
@@ -2176,7 +2199,10 @@ fn shelf(
     }
     // the hero in a layer of its own: held, with the focus on it, through the change to
     // the screen its Details opens, which draws it in the same place
+    // (a film's hero coming down from Recently added draws its own: the film's screen's)
+    let coming = film_slide(home, view).is_some() && view.slide_way == Some(Morph::SlideIn);
     let mut held: Vec<Layer> = hero_layer(fonts, home, view, art, held_closing(view))
+        .filter(|_| !coming)
         .into_iter()
         .collect();
     held.extend(hero_picker(fonts, view));
@@ -2190,7 +2216,8 @@ fn shelf(
         | Focus::Search => None,
     };
     let tops = row_tops(&c.rows);
-    let peek = view.peek.value;
+    // (going down out of the frame as a film's hero from Recently added comes down)
+    let peek = view.peek.value + film_slide(home, view).map_or(0.0, |s| s * ROWS_AWAY);
     // what scrolls with the rows in layers of their own ("Top rated"'s chooser)
     let mut riders = Vec::new();
     // the row the page is at: the focused one, else the first (peeking, or the focus above)
@@ -2661,6 +2688,11 @@ pub fn scene_with(
         fade: Some(FADE),
         ..Layer::new()
     };
+    // a film's hero from Recently added coming down to its place (and Back): Movies' page
+    // stays, its rows going down out of the frame, its bars fading
+    let slide = film_slide(home, view);
+    let d = if slide.is_some() { 0.0 } else { d };
+    content.alpha = (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d) * (1.0 - c);
     // the content slides up a little as it comes in (a tab, Explore's half: not its switch,
     // which stays under the quad-bar), and with the page's scroll
     let shift = 24.0 * (1.0 - view.content.value) - view.page.value;
@@ -2708,7 +2740,7 @@ pub fn scene_with(
         l.alpha = content_alpha.min(l.alpha);
     }
     for l in &mut fixed {
-        l.alpha = content_alpha.min(l.alpha);
+        l.alpha = content_alpha.min(l.alpha) * (1.0 - slide.unwrap_or(0.0));
     }
     if let Some(v) = home.show.as_ref().filter(|_| e > 0.0)
         && let Some(id) = backdrop_of(Some(&v.item))
@@ -2718,10 +2750,16 @@ pub fn scene_with(
     if c > 0.0 && d <= 0.0 {
         background.extend(collection::backdrop(home, view, art, c));
     }
+    // (sliding, the film's over Movies' hero's, which is the same film's)
     if let Some(v) = home.detail.as_ref()
         && let Some(id) = backdrop_of(Some(&v.item))
     {
-        background.push(backdrop(id, backdrop_fade(art, id)));
+        background.push(backdrop(id, backdrop_fade(art, id) * slide.unwrap_or(1.0)));
+    }
+    if let (Some(s), Some((TitleScreen::Film(v), _))) = (slide, view.sliding_out())
+        && let Some(id) = backdrop_of(Some(&v.item))
+    {
+        background.push(backdrop(id, backdrop_fade(art, id) * s));
     }
     if let Some(id) = home.explore_detail.as_ref().and_then(|v| v.item.backdrop) {
         background.push(backdrop(id, backdrop_fade(art, id)));
@@ -2733,6 +2771,7 @@ pub fn scene_with(
         ..Layer::new()
     };
     bar(&mut top, fonts, view, home.wall);
+    top.alpha *= 1.0 - slide.unwrap_or(0.0);
     // Settings is a view of its own: Home's page fades out beneath it, so nothing of the
     // page shows through the pane's glass (at a low frost its words would)
     let s = view.settings.value;
@@ -2757,6 +2796,9 @@ pub fn scene_with(
     if c > 0.0 {
         layers.extend(collection::layers(fonts, home, view, art, c * (1.0 - d)));
     }
+    if slide.is_some() && home.detail.is_some() {
+        layers.extend(detail::layers(fonts, home, view, art, 1.0));
+    }
     if d > 0.0 {
         layers.extend(detail::layers(fonts, home, view, art, d));
         layers.extend(explore::detail_layers(fonts, home, view, art, d));
@@ -2771,14 +2813,6 @@ pub fn scene_with(
             TitleScreen::Show(v) => show::screen(fonts, home, view, art, v, p, 1.0, false),
             TitleScreen::Collection(_) => Vec::new(),
         });
-    }
-    // a film's hero that slid in from Recently added going (Back from it): its cluster on
-    // its way back down out of the frame
-    if let Some((TitleScreen::Film(v), s)) = view.sliding_out().filter(|(_, s)| *s > 0.0) {
-        let drop = detail::slide_drop(s);
-        layers.extend(detail::screen(
-            fonts, home, art, v, 0.0, 1.0, true, drop, None,
-        ));
     }
     // and a collection's view that slid in, going
     if let Some((TitleScreen::Collection(v), s)) = view.sliding_out().filter(|(_, s)| *s > 0.0) {

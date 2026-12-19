@@ -2665,9 +2665,16 @@ impl Home {
                     let recent = r.which == lib::Row::RecentlyAdded
                         && col >= r.lead
                         && self.shown().is_some_and(|c| c.kind == Kind::Films);
+                    // the hero already the film's (it follows the tile the focus rests on)
+                    let shown = self.shown().and_then(|c| c.hero) == Some(i.id);
                     let out = self.open_item(i, cmd != Cmd::Ok, now);
-                    // a film's hero from Recently added slides in (the user, 2026-12-19)
-                    if recent && let Some(d) = self.detail.as_mut() {
+                    // a film's hero from Recently added: Movies' hero comes down to its
+                    // place, the rows go down out of the frame (the user, 2026-12-19); a
+                    // film chosen before the hero has followed it cross-fades
+                    if recent
+                        && shown
+                        && let Some(d) = self.detail.as_mut()
+                    {
                         d.slides = true;
                     }
                     // and a collection's view

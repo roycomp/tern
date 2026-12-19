@@ -295,7 +295,8 @@ pub enum SlideShot {
     Movies,
     /// A film's tile on Top rated: the title's hero first, then its Details.
     Tile,
-    /// A film's tile on Recently added: the slide in of its hero itself (OK), and out (Back).
+    /// A film's tile on Recently added: its hero brought down as Up does, the rows going
+    /// down out of the frame (OK), and back (Back).
     Recent,
     /// A film from the Search tab's results: its hero, then its Details.
     Search,
@@ -2350,7 +2351,26 @@ fn slide_from(home: &mut Home, place: SlideShot, now: Duration) {
             home.key(Key::Select, false, now);
             home.key(Key::Right, false, now);
         }
-        SlideShot::Recent => on_row(home, |r| r.which == lib::Row::RecentlyAdded, now),
+        SlideShot::Recent => {
+            on_row(home, |r| r.which == lib::Row::RecentlyAdded, now);
+            // on to one with a backdrop (the hero's, the film's)
+            for _ in 0..12 {
+                let crate::home::Focus::Row { row, col } = home.focus else {
+                    break;
+                };
+                let art = home
+                    .shown()
+                    .and_then(|c| c.rows.get(row)?.items.get(col))
+                    .and_then(|i| i.artwork.as_deref()?.backdrop);
+                if art.is_some() {
+                    break;
+                }
+                home.key(Key::Right, false, now);
+            }
+            // the hero follows the tile the focus rests on
+            home.tick(now);
+            home.tick(now + Duration::from_millis(500));
+        }
         SlideShot::Search => {
             search(home, false, now);
             // the first result, the library's film

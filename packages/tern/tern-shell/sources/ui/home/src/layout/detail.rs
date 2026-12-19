@@ -67,9 +67,16 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     if let Some(choose) = &v.art {
         return chooser(fonts, &v.item, choose, art, a);
     }
-    let drop = slide_drop(view.slid());
+    // from Movies' Recently added: the cluster is where Movies' hero is as Up brings it
+    // to its place (`super::film_slide`), under the bars' fade as the hero is
+    let sliding = super::film_slide(home, view).is_some();
+    let drop = if v.slides && home.tab.shelf().is_some() {
+        view.peek.value - view.page.value - DOWN
+    } else {
+        0.0
+    };
     let picker = super::picker_on(view, PickerAt::Detail);
-    screen(
+    let mut out = screen(
         fonts,
         home,
         art,
@@ -79,16 +86,11 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
         true,
         drop,
         picker,
-    )
-}
-
-/// How far below the frame a film's hero that slides (opened from Movies' Recently added,
-/// `crate::view::Morph::SlideIn`) starts: its cluster's top (and its haze) just out of it.
-const SLIDE: f32 = VIEW_H + 60.0 - (LOGO[1] + DOWN);
-
-/// How far below its place a film's hero's cluster is, `s` of the way in (1: there).
-pub(super) fn slide_drop(s: f32) -> f32 {
-    SLIDE * (1.0 - s.clamp(0.0, 1.0))
+    );
+    if sliding && let Some(cluster) = out.first_mut() {
+        cluster.fade = Some(super::FADE);
+    }
+    out
 }
 
 /// A film's screen `v`, `p` of the way open, at opacity `a`. At 0 the title's hero: its
@@ -98,7 +100,7 @@ pub(super) fn slide_drop(s: f32) -> f32 {
 /// on the hero's spring (`crate::view::View::openness`). Opened by a hero's Details the
 /// cluster is the hero's, held; going back into it (`crate::view::View::closing`) the
 /// hero draws it, so only the pane is drawn here (without its `cluster`). The cluster sits
-/// `drop` below its place (a hero sliding in or out, [`slide_drop`]). `picker`: the film's
+/// `drop` below its place (above it, negative: Movies' hero coming down to it). `picker`: the film's
 /// versions unfolding from its Play, and how far (they draw the capsule).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn screen(

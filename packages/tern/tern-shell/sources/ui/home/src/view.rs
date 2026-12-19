@@ -1151,6 +1151,7 @@ impl View {
             } else {
                 None
             };
+            let mut still = false;
             match way {
                 Some(way @ (Morph::SlideIn | Morph::SlideOut)) => {
                     self.run_slide(way);
@@ -1158,6 +1159,14 @@ impl View {
                         self.shown_title.clone()
                     } else {
                         None
+                    };
+                    // a film's hero is Movies' own hero moving, drawn whole all the way:
+                    // nothing cross-fades (a collection's view does)
+                    let film = |t: Option<&TitleScreen>| matches!(t, Some(TitleScreen::Film(_)));
+                    still = if way == Morph::SlideIn {
+                        film(TitleScreen::of(home).as_ref())
+                    } else {
+                        film(self.slide_going.as_ref())
                     };
                     self.morph.snap(1.0);
                     self.morph_way = None;
@@ -1189,9 +1198,13 @@ impl View {
             // what is on screen now is what fades out: the front end gives it
             self.screen = screen;
             self.ghost = None;
-            self.leaving = true;
-            self.turn.snap(0.0);
-            self.turn.to(1.0);
+            self.leaving = !still;
+            if still {
+                self.turn.snap(1.0);
+            } else {
+                self.turn.snap(0.0);
+                self.turn.to(1.0);
+            }
         } else {
             if self.turn.settled() {
                 self.ghost = None;
@@ -1247,8 +1260,17 @@ impl View {
             &mut self.hero[1],
             home.focus == Focus::Hero(HeroButton::Details),
         );
-        self.page.to(layout::page_scroll(home));
-        self.peek.to(layout::rows_peek(home));
+        // a film's hero from Movies' Recently added: Movies' page as Up leaves it (the page
+        // at its top, the hero at its place) for as long as the film's hero shows, so OK
+        // moves it as Up does and Back as Down does (`layout::film_slide`)
+        let film_up = home.tab.shelf().is_some() && home.detail.as_ref().is_some_and(|d| d.slides);
+        if film_up {
+            self.page.to(0.0);
+            self.peek.to(layout::ROWS_PEEK);
+        } else {
+            self.page.to(layout::page_scroll(home));
+            self.peek.to(layout::rows_peek(home));
+        }
         let (above, below) = layout::more(home);
         target(&mut self.more[0], above);
         target(&mut self.more[1], below);
