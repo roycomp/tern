@@ -16,8 +16,11 @@
 //! - **Labels** ([`labels`]): the edition, then the tags that tell the version from the
 //!   film's others (those not every version has), as words: "Extended", "2160p HDR",
 //!   "Director's Cut 1080p". A version with neither, or whose label another version has too,
-//!   is labelled by its file's name (without its extension). The words are the names' own
-//!   (an edition's usual name, a tag's): no UI wording.
+//!   is labelled by its file's name (without its extension); one whose file's name another
+//!   version has too (the same name in two folders or places) by its name and, in
+//!   brackets, its folder's path past what the folders of those versions share:
+//!   "Ten Lanterns (1999) (films-4k/Ten Lanterns)". The words are the names' own (an
+//!   edition's usual name, a tag's, a folder's): no UI wording.
 
 /// The resolutions, the highest first: a name's word for each, and the tag.
 const RESOLUTIONS: [(&[&str], &str); 5] = [
@@ -76,11 +79,12 @@ pub fn quality_tags(name: &str) -> Vec<&'static str> {
 }
 
 /// What [`order`] and [`labels`] know of one version: its file's name without its extension,
-/// and its edition, as recognised.
+/// its edition, as recognised, and the folder it is in (its full path).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Facts<'a> {
     pub name: &'a str,
     pub edition: Option<&'a str>,
+    pub folder: &'a str,
 }
 
 /// Whether an edition is the plain one: none, or "Theatrical".
@@ -138,6 +142,38 @@ pub fn labels(versions: &[Facts<'_>]) -> Vec<String> {
             *label = versions[i].name.to_string();
         }
     }
+    // the same file's name in two folders: told apart by where each is
+    let named: Vec<String> = out.clone();
+    for (i, label) in out.iter_mut().enumerate() {
+        let same: Vec<usize> = (0..versions.len())
+            .filter(|&j| named[j].eq_ignore_ascii_case(&named[i]))
+            .collect();
+        if same.len() < 2 {
+            continue;
+        }
+        let parts = |k: usize| -> Vec<&str> {
+            versions[k]
+                .folder
+                .split('/')
+                .filter(|p| !p.is_empty())
+                .collect()
+        };
+        let mine = parts(i);
+        let shared = same
+            .iter()
+            .map(|&j| {
+                mine.iter()
+                    .zip(parts(j))
+                    .take_while(|(a, b)| **a == *b)
+                    .count()
+            })
+            .min()
+            .unwrap_or(0);
+        let rest = mine.get(shared..).unwrap_or_default().join("/");
+        if !rest.is_empty() {
+            *label = format!("{} ({rest})", named[i]);
+        }
+    }
     out
 }
 
@@ -156,7 +192,11 @@ mod tests {
     use super::*;
 
     fn f<'a>(name: &'a str, edition: Option<&'a str>) -> Facts<'a> {
-        Facts { name, edition }
+        Facts {
+            name,
+            edition,
+            folder: "/media/videos/films",
+        }
     }
 
     #[test]
@@ -242,6 +282,53 @@ mod tests {
         assert_eq!(
             labels(&v),
             ["Ten Lanterns Extended (copy)", "Ten Lanterns Extended"]
+        );
+    }
+
+    #[test]
+    fn the_same_name_in_two_folders_is_told_apart_by_where_each_is() {
+        let at = |name, folder| Facts {
+            name,
+            edition: None,
+            folder,
+        };
+        let v = [
+            at(
+                "Ten Lanterns (1999)",
+                "/media/network/films/Ten Lanterns (1999)",
+            ),
+            at(
+                "Ten Lanterns (1999)",
+                "/media/network/films-4k/Ten Lanterns (1999)",
+            ),
+        ];
+        assert_eq!(
+            labels(&v),
+            [
+                "Ten Lanterns (1999) (films/Ten Lanterns (1999))",
+                "Ten Lanterns (1999) (films-4k/Ten Lanterns (1999))"
+            ]
+        );
+        // two places: what their paths don't share
+        let v = [
+            at("Ten Lanterns (1999)", "/media/videos"),
+            at("Ten Lanterns (1999)", "/media/network/films"),
+            at("Ten Lanterns (1999) Extended", "/media/videos"),
+        ];
+        assert_eq!(
+            labels(&v),
+            [
+                "Ten Lanterns (1999) (videos)",
+                "Ten Lanterns (1999) (network/films)",
+                "Ten Lanterns (1999) Extended"
+            ]
+        );
+        // every label differs
+        let l = labels(&v);
+        assert!(
+            l.iter()
+                .enumerate()
+                .all(|(i, a)| l.iter().skip(i + 1).all(|b| a != b))
         );
     }
 

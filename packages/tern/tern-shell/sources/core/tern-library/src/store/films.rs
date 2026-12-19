@@ -158,12 +158,23 @@ fn versions_in_order(files: &[Item]) -> (Vec<Version>, usize) {
             Recognised::Episode(_) | Recognised::Unknown { .. } => None,
         })
         .collect();
+    let folders: Vec<String> = files
+        .iter()
+        .map(|i| {
+            i.path
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
     let facts: Vec<versions::Facts<'_>> = names
         .iter()
         .zip(&editions)
-        .map(|(n, e)| versions::Facts {
+        .zip(&folders)
+        .map(|((n, e), d)| versions::Facts {
             name: n,
             edition: *e,
+            folder: d,
         })
         .collect();
     let order = versions::order(&facts);
