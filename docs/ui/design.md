@@ -1013,7 +1013,8 @@ details should slide up from below and take up half the screen."). As built:
   (540) to 1016 (inside the safe area), across the content (96 to 1824), two columns
   60 px apart: **the film** (Director(s), Writer(s), Runtime, Released "11 March 2016",
   Rated, Ratings; TMDB's, those it hasn't left out) and **the file** as the core reads it
-  (`LibraryRequest::FileInfo`, **asked as the screen opens**): File (two lines at most),
+  (`LibraryRequest::FileInfo`, **asked as the screen opens**): File (whole, over as many lines as
+  it takes: below),
   Container ("Matroska · 58.4 GB"), Video ("HEVC Main 10 · 10-bit"), Picture ("3840×2160 ·
   23.976 fps"), Range ("Dolby Vision 8.1 (HDR10 base) · HDR10+", "HDR10", "HLG", "SDR"),
   Audio (a track a line; past three, "and 2 more"), Subtitles (two lines at most);
@@ -1097,6 +1098,30 @@ described earlier. the two buttons should be play and options."
   episodes' list comes up from below the frame into its place; the bar of seasons and its
   bubbles cross-fade in where Home's bars were. Back: the list goes down out of the frame,
   the cluster comes down fading in. A show opened from a tile cross-fades as before.
+
+**A file's name whole** (the user, 2026-12-19: "file names that are too long and get
+truncated should just wrap to a new line so they are fully visible"): the File value wraps
+onto as many lines as it needs, none of it left out, broken after a space, dot, underscore,
+hyphen, comma, slash or closing bracket, or before an opening one; a run with none of those
+is broken where the line ends (`Fonts::wrap_name`). The column still fits the pane's eleven
+lines: a name over three or four lines takes its room first from the audio (one track and
+"and N more" sooner), then from the subtitles (one line rather than two)
+(`layout::detail::file_rows`). Past four lines (a name no one reads in one look) its first
+two lines show and then its end after "…", so the start and the extension both show.
+
+**Recently added slides its film's hero in** (the user, 2026-12-19: "when going through the
+recently added movies on the movies home view and I select one it should animate to the
+hero view with a slide instead of a fade. A fade should be kept when selecting a movie from
+the library or from the "top of..." row"): OK on a film of Movies' Recently added (one of its
+own, not what is in progress, which resumes) opens the film's hero with its cluster (logo or
+title, facts, overview, Play and Details) **rising from just below the frame** into the
+hero's place on the hero's spring, from the direction of the rows it was chosen in, never
+faded; the backdrop, the bars and the rows cross-fade as any change of screen does
+(`View::slid`, `Morph::SlideIn`). Back runs it backwards: the cluster goes down out of the
+frame while Home comes back, the focus on the tile (`Morph::SlideOut`); Back part way turns
+it round from where it is. Top rated, the full list and every other place keep the
+cross-fade. TV's Recently added stays as it is (the user: "The tv view should stay as it is
+because it's not a single file"): a series opens its seasons and episodes, cross-fading.
 
 **Back is the opening run backwards** (what made it jank, 2026-12-19): Back drew the hero
 under a fade meant for the page passing under the bar, so the logo's top half vanished at
