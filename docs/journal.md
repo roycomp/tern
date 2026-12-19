@@ -3180,3 +3180,13 @@ for a new session now says `CLAUDE.md` is already loaded.
   busy" scripts, a port number containing an id): 13 of 30 loaded runs failed before, 0 of
   30 twice after; the suite 1860 passed twice under load.
 - Logs: 2026-12-19-noscreen-core.md, -noscreen-media.md.
+
+## 2026-12-19 — Batched review of 5dc21de..fe47d04 and its fixes
+
+- tern-reviewer: 1 must (the notes' wording, done), 6 should, 14 nits; 1860 tests, gate tests, tern-sources checks
+  all pass; sound: stray-folder removal, the shim's pre-check, the player's wait, schema
+  17, shares at boot, the flaky-test fixes, layering. Log: 2026-12-19-review-batch-b4e641f.md.
+- Fixed (24b70cd, 158c314, a761a81): the gate exits 2 on any exception (never
+  forceable); `pi.sh` removes a copied update when it gives up waiting; tern-share-wait
+  carries its GPL-2.0-only header (README: nine files); tern.target no longer waits for any
+  share unit; a failing folder-record write is logged, not fatal; build.md's waits current.
