@@ -25,6 +25,11 @@
 
 set -e
 
+# The image's files take their modes from the build's umask: a restrictive one (077) gives
+# a SYSTEM where only root can read anything, and the box's services then fail to start
+# (2026-12-19). Build with the usual 022 whatever the caller's shell has.
+umask 022
+
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "${here}/../.." && pwd)"
 checkout="${repo}/libreelec"
