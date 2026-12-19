@@ -562,6 +562,22 @@ fn to_u64(v: i64) -> u64 {
 pub struct Library {
     conn: Connection,
     stmts: HashMap<&'static str, Statement>,
+    /// What the films' rows read (tests count it: a row's reads grow with its length, not
+    /// with the library).
+    #[cfg(test)]
+    pub(crate) reads: Reads,
+}
+
+/// What was read for the films' rows and lists, in tests.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reads {
+    /// Files' rows read in a row's or a list's order.
+    pub(crate) rows: usize,
+    /// A title's files read (its versions).
+    pub(crate) titles: usize,
+    /// A title's credits read.
+    pub(crate) credits: usize,
 }
 
 /// The columns every [`Item`] is read from, and the joins; a query adds its `WHERE` and
@@ -703,6 +719,8 @@ impl Library {
         let mut lib = Library {
             conn,
             stmts: HashMap::new(),
+            #[cfg(test)]
+            reads: Reads::default(),
         };
         let app = lib.pragma_int("PRAGMA application_id")?;
         let version = lib.schema_version()?;

@@ -129,14 +129,10 @@ impl Worker {
             } => self.shows(lib, id, sort),
             LibraryRequest::All { id, kind, sort } => {
                 // films each once, a shown collection in place of its films
-                let found = order(lib, kind, sort).and_then(|order| {
-                    lib.film_list(order, MAX_ITEMS + 1)
-                        .map_err(|e| conv::error(&e))
-                });
+                let found = order(lib, kind, sort)
+                    .and_then(|order| lib.film_list(order, MAX_ITEMS).map_err(|e| conv::error(&e)));
                 match found {
-                    Ok(mut entries) => {
-                        let truncated = entries.len() > MAX_ITEMS;
-                        entries.truncate(MAX_ITEMS);
+                    Ok((entries, truncated)) => {
                         let list = List {
                             truncated,
                             items: entries.iter().map(conv::entry).collect(),

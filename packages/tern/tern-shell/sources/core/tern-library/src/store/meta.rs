@@ -1044,6 +1044,10 @@ impl Library {
 
     /// A title's cast, directors (a show's creators) and writers, in order.
     pub fn credits(&mut self, title: i64) -> Result<Credits> {
+        #[cfg(test)]
+        {
+            self.reads.credits += 1;
+        }
         let rows = self
             .stmt(
                 "SELECT c.role, p.name, c.character, c.profile FROM credits c \

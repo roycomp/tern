@@ -29,7 +29,7 @@ use std::path::PathBuf;
 
 use super::meta::{CollectionRecord, PictureId, TitleKind};
 use super::ratings::Span;
-use super::{FileId, Item, Library, Order, Result, State, read_item};
+use super::{FileId, Item, Library, MAX_ITEMS, Order, Result, State, read_item};
 use crate::recognise::Recognised;
 use crate::sqlite::Value;
 use crate::versions;
@@ -98,9 +98,10 @@ pub struct CollectionDetails {
     pub parts: u32,
 }
 
-/// The collections shown on the box, and the films of each.
+/// The collections shown on the box, and the films of each
+/// ([`Library::shown_collections`]).
 #[derive(Clone, Debug, Default)]
-struct Shown {
+pub struct Shown {
     /// A film's title id: its collection's TMDB id.
     by_title: HashMap<i64, i64>,
     entries: HashMap<i64, CollectionEntry>,
@@ -194,6 +195,58 @@ fn title_key(item: &Item) -> String {
         Recognised::Episode(e) => e.show.to_ascii_lowercase(),
         Recognised::Unknown { name } => name.to_ascii_lowercase(),
     }
+}
+
+/// A row's place: a film (an item of it, its versions read later) or a shown collection.
+enum Slot {
+    Film(Box<Item>),
+    Collection(i64),
+}
+
+/// `items` grouped by film (title and part), for a whole list's versions.
+fn files_by_key(items: &[Item]) -> HashMap<Key, Vec<Item>> {
+    let mut all: HashMap<Key, Vec<Item>> = HashMap::new();
+    for i in items {
+        if let Key::Title(..) = key_of(i) {
+            all.entry(key_of(i)).or_default().push(i.clone());
+        }
+    }
+    all
+}
+
+/// The places of `items` (in order): each film once, with `collections` a shown
+/// collection once in its films' place; by name when `by_name` (the order among equals
+/// kept); at most `limit` (read no further once there are, unless all must be sorted).
+fn slots(
+    items: Vec<Item>,
+    shown: &Shown,
+    collections: bool,
+    by_name: bool,
+    limit: usize,
+) -> Vec<Slot> {
+    let mut seen: HashSet<Key> = HashSet::new();
+    let mut seen_collections: HashSet<i64> = HashSet::new();
+    let mut slots: Vec<(Slot, String)> = Vec::new();
+    for item in items {
+        if !by_name && slots.len() >= limit {
+            break;
+        }
+        if collections && let Some(c) = shown.of(&item) {
+            if seen_collections.insert(c.tmdb) {
+                slots.push((Slot::Collection(c.tmdb), c.name.to_ascii_lowercase()));
+            }
+            continue;
+        }
+        if seen.insert(key_of(&item)) {
+            let name = title_key(&item);
+            slots.push((Slot::Film(Box::new(item)), name));
+        }
+    }
+    if by_name {
+        slots.sort_by(|a, b| a.1.cmp(&b.1));
+    }
+    slots.truncate(limit);
+    slots.into_iter().map(|(s, _)| s).collect()
 }
 
 impl Library {
@@ -339,6 +392,10 @@ impl Library {
 
     /// Every file there of the matched film `title` (its versions of every part), as items.
     fn files_of_title(&mut self, title: i64) -> Result<Vec<Item>> {
+        #[cfg(test)]
+        {
+            self.reads.titles += 1;
+        }
         Ok(self
             .stmt(item_query!(
                 "WHERE f.missing_since IS NULL AND r.kind = 1 AND g.state = 1 AND t.id = ?1 \
@@ -382,130 +439,169 @@ impl Library {
 
     /// `items` (films in a row's or a list's order) as the row shows them (the module's
     /// comment): each film once, as its version that stands for it with its versions; with
-    /// `collections`, a shown collection in place of its films. `complete`: `items` holds
-    /// every file of their titles (a whole list), else each title's are read. With `by_name`,
-    /// the entries are put in order by name (a film's as the list by title has it, a
-    /// collection's own), the films' order among equals kept. Credits read for the films.
+    /// `collections`, a shown collection in place of its films; at most `limit` entries.
+    /// `complete`: `items` holds every file of their titles (a whole list), else each kept
+    /// title's are read. With `by_name`, the entries are put in order by name (a film's as
+    /// the list by title has it, a collection's own), the films' order among equals kept.
+    /// Versions and credits are read only for the entries kept.
     fn fold(
         &mut self,
         items: Vec<Item>,
         complete: bool,
         collections: bool,
         by_name: bool,
+        limit: usize,
     ) -> Result<Vec<Entry>> {
         let shown = self.shown()?;
-        let mut all: HashMap<Key, Vec<Item>> = HashMap::new();
-        if complete {
-            for i in &items {
-                if let Key::Title(..) = key_of(i) {
-                    all.entry(key_of(i)).or_default().push(i.clone());
-                }
-            }
-        }
-        enum Slot {
-            Film(Box<Item>),
-            Collection(i64),
-        }
-        let mut seen: HashSet<Key> = HashSet::new();
-        let mut seen_collections: HashSet<i64> = HashSet::new();
-        let mut slots: Vec<(Slot, String)> = Vec::new();
-        for item in items {
-            if collections && let Some(c) = shown.of(&item) {
-                if seen_collections.insert(c.tmdb) {
-                    slots.push((Slot::Collection(c.tmdb), c.name.to_ascii_lowercase()));
-                }
-                continue;
-            }
-            if seen.insert(key_of(&item)) {
-                let name = title_key(&item);
-                slots.push((Slot::Film(Box::new(item)), name));
-            }
-        }
+        let all = complete.then(|| files_by_key(&items));
+        let kept = slots(items, &shown, collections, by_name, limit);
+        self.entries(kept, all, &shown)
+    }
+
+    /// The collections shown on the box now, for [`Library::film_entries`] (read once for
+    /// many calls: a search's hits).
+    pub fn shown_collections(&mut self) -> Result<Shown> {
+        self.shown()
+    }
+
+    /// The entries of `slots` (in order): a film's versions read (from `all`, else its
+    /// title's files), the one that stands for it, its credits; a collection's entry.
+    fn entries(
+        &mut self,
+        slots: Vec<Slot>,
+        mut all: Option<HashMap<Key, Vec<Item>>>,
+        shown: &Shown,
+    ) -> Result<Vec<Entry>> {
         let mut read: HashMap<i64, Vec<Item>> = HashMap::new();
         let mut films: Vec<Item> = Vec::new();
-        let mut order: Vec<(Option<usize>, Option<i64>, String)> = Vec::new();
-        for (slot, name) in slots {
-            match slot {
-                Slot::Collection(c) => order.push((None, Some(c), name)),
-                Slot::Film(item) => {
-                    let key = key_of(&item);
-                    let files = match key {
-                        Key::File(_) => Vec::new(),
-                        Key::Title(..) if complete => all.remove(&key).unwrap_or_default(),
-                        Key::Title(t, _) => {
-                            if let Vacant(e) = read.entry(t) {
-                                e.insert(self.files_of_title(t)?);
-                            }
-                            read.get(&t)
-                                .map(|f| f.iter().filter(|i| key_of(i) == key).cloned().collect())
-                                .unwrap_or_default()
-                        }
-                    };
-                    let mut item = *item;
-                    if files.len() >= 2 {
-                        let (versions, stands) = versions_in_order(&files);
-                        let file = versions[stands].file;
-                        if let Some(rep) = files.into_iter().find(|f| f.file == file) {
-                            item = rep;
-                        }
-                        item.versions = versions;
-                    }
-                    item.collection = shown.of(&item).map(|c| CollectionRef {
-                        tmdb: c.tmdb,
-                        name: c.name.clone(),
-                    });
-                    order.push((Some(films.len()), None, name));
-                    films.push(item);
+        let mut order: Vec<std::result::Result<usize, i64>> = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let item = match slot {
+                Slot::Collection(c) => {
+                    order.push(Err(c));
+                    continue;
                 }
+                Slot::Film(item) => *item,
+            };
+            let key = key_of(&item);
+            let files = match (key, all.as_mut()) {
+                (Key::File(_), _) => Vec::new(),
+                (Key::Title(..), Some(all)) => all.remove(&key).unwrap_or_default(),
+                (Key::Title(t, _), None) => {
+                    if let Vacant(e) = read.entry(t) {
+                        e.insert(self.files_of_title(t)?);
+                    }
+                    read.get(&t)
+                        .map(|f| f.iter().filter(|i| key_of(i) == key).cloned().collect())
+                        .unwrap_or_default()
+                }
+            };
+            let mut item = item;
+            if files.len() >= 2 {
+                let (versions, stands) = versions_in_order(&files);
+                let file = versions[stands].file;
+                if let Some(rep) = files.into_iter().find(|f| f.file == file) {
+                    item = rep;
+                }
+                item.versions = versions;
             }
-        }
-        if by_name {
-            order.sort_by(|a, b| a.2.cmp(&b.2));
+            item.collection = shown.of(&item).map(|c| CollectionRef {
+                tmdb: c.tmdb,
+                name: c.name.clone(),
+            });
+            order.push(Ok(films.len()));
+            films.push(item);
         }
         let films = self.with_credits(films)?;
         let mut films: Vec<Option<Item>> = films.into_iter().map(Some).collect();
         let mut out = Vec::with_capacity(order.len());
-        for (film, collection, _) in order {
-            if let Some(f) = film.and_then(|k| films.get_mut(k).and_then(Option::take)) {
-                out.push(Entry::Film(Box::new(f)));
-            } else if let Some(c) = collection.and_then(|c| shown.entries.get(&c)) {
-                out.push(Entry::Collection(c.clone()));
+        for o in order {
+            match o {
+                Ok(k) => {
+                    if let Some(f) = films.get_mut(k).and_then(Option::take) {
+                        out.push(Entry::Film(Box::new(f)));
+                    }
+                }
+                Err(c) => {
+                    if let Some(c) = shown.entries.get(&c) {
+                        out.push(Entry::Collection(c.clone()));
+                    }
+                }
             }
         }
         Ok(out)
     }
 
+    /// A row's `limit` entries from files read in its order a page at a time (`read`: at
+    /// most so many files), a page larger only while the entries fall short and there are
+    /// more files: what a row reads grows with `limit`, not with the library.
+    fn row_of(
+        &mut self,
+        limit: usize,
+        mut read: impl FnMut(&mut Library, usize) -> Result<Vec<Item>>,
+    ) -> Result<Vec<Entry>> {
+        let shown = self.shown()?;
+        let mut page = limit.saturating_mul(2).saturating_add(16).min(MAX_ITEMS);
+        loop {
+            let items = read(self, page)?;
+            self.counted_rows(items.len());
+            let more = items.len() >= page && page < MAX_ITEMS;
+            let kept = slots(items, &shown, true, false, limit);
+            if kept.len() >= limit || !more {
+                return self.entries(kept, None, &shown);
+            }
+            page = page.saturating_mul(4).min(MAX_ITEMS);
+        }
+    }
+
+    /// Rows read by the films' rows and lists (tests count them).
+    fn counted_rows(&mut self, _n: usize) {
+        #[cfg(test)]
+        {
+            self.reads.rows += _n;
+        }
+    }
+
     /// The films in progress, the last played first, at most `limit`: a film whose version
     /// played last is started and not finished, as that version (never its collection).
     pub fn resume_films(&mut self, limit: usize) -> Result<Vec<Item>> {
-        let started = self.resume_files(super::Kind::Films, super::MAX_ITEMS)?;
-        let mut out = Vec::new();
+        let mut page = limit.saturating_mul(2).saturating_add(16).min(MAX_ITEMS);
         let mut read: HashMap<i64, Option<FileId>> = HashMap::new();
-        for item in started {
-            if out.len() == limit {
-                break;
-            }
-            if let Some(t) = film_title(&item) {
-                if let Vacant(e) = read.entry(t) {
-                    let last = self
-                        .files_of_title(t)?
-                        .iter()
-                        .filter_map(|f| f.state.last_played.map(|at| (at, f.file)))
-                        .max()
-                        .map(|(_, f)| f);
-                    e.insert(last);
+        let out = loop {
+            let started = self.resume_files(super::Kind::Films, page)?;
+            self.counted_rows(started.len());
+            let more = started.len() >= page && page < MAX_ITEMS;
+            let mut out = Vec::new();
+            for item in started {
+                if out.len() == limit {
+                    break;
                 }
-                if read
-                    .get(&t)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|f| f != item.file)
-                {
-                    continue;
+                if let Some(t) = film_title(&item) {
+                    if let Vacant(e) = read.entry(t) {
+                        let last = self
+                            .files_of_title(t)?
+                            .iter()
+                            .filter_map(|f| f.state.last_played.map(|at| (at, f.file)))
+                            .max()
+                            .map(|(_, f)| f);
+                        e.insert(last);
+                    }
+                    if read
+                        .get(&t)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|f| f != item.file)
+                    {
+                        continue;
+                    }
                 }
+                out.push(item);
             }
-            out.push(item);
-        }
+            if out.len() >= limit || !more {
+                break out;
+            }
+            page = page.saturating_mul(4).min(MAX_ITEMS);
+        };
         let out = self.with_versions(out)?;
         self.with_credits(out)
     }
@@ -513,27 +609,36 @@ impl Library {
     /// The films added last, a film at its newest file, a shown collection at its newest
     /// film's; at most `limit` entries.
     pub fn recent_films(&mut self, limit: usize) -> Result<Vec<Entry>> {
-        let files = self.recent_files(super::Kind::Films, super::MAX_ITEMS)?;
-        let mut out = self.fold(files, true, true, false)?;
-        out.truncate(limit);
-        Ok(out)
+        self.row_of(limit, |lib, n| lib.recent_files(super::Kind::Films, n))
     }
 
-    /// Every film there in `order` (the module's comment), at most `limit` entries.
-    pub fn film_list(&mut self, order: Order, limit: usize) -> Result<Vec<Entry>> {
-        let files = self.list_files(super::Kind::Films, order, super::MAX_ITEMS)?;
-        let mut out = self.fold(files, true, true, order == Order::Title)?;
-        out.truncate(limit);
-        Ok(out)
+    /// Every film there in `order` (the module's comment), at most `limit` entries, and
+    /// whether there are more. The list is read whole (by title, a collection is placed by
+    /// its own name), up to twice `limit` files; versions and credits only for what is kept.
+    pub fn film_list(&mut self, order: Order, limit: usize) -> Result<(Vec<Entry>, bool)> {
+        let cap = limit.saturating_mul(2).max(1);
+        let files = self.list_files(super::Kind::Films, order, cap)?;
+        self.counted_rows(files.len());
+        let shown = self.shown()?;
+        let cut = files.len() >= cap;
+        let all = files_by_key(&files);
+        let mut kept = slots(
+            files,
+            &shown,
+            true,
+            order == Order::Title,
+            limit.saturating_add(1),
+        );
+        let more = cut || kept.len() > limit;
+        kept.truncate(limit);
+        Ok((self.entries(kept, Some(all), &shown)?, more))
     }
 
     /// "Top of the year" for films as a row shows it: [`Library::top_films`]' films, a
     /// shown collection at its best film's place; at most `limit` entries.
     pub fn top_film_entries(&mut self, now: i64, limit: usize) -> Result<Vec<Entry>> {
         let films = self.top_film_items(now)?;
-        let mut out = self.fold(films, false, true, false)?;
-        out.truncate(limit);
-        Ok(out)
+        self.fold(films, false, true, false, limit)
     }
 
     /// "Top rated" in `window` for films as a row shows it: [`Library::top_rated_films`]'
@@ -546,15 +651,22 @@ impl Library {
         limit: usize,
     ) -> Result<Vec<Entry>> {
         let films = self.top_rated_film_items(Span::at(window, now), by)?;
-        let mut out = self.fold(films, false, true, false)?;
-        out.truncate(limit);
-        Ok(out)
+        self.fold(films, false, true, false, limit)
     }
 
-    /// `items` (films found by a search, in its order) as a row shows them: each film once,
-    /// a shown collection in place of its films.
-    pub fn film_entries(&mut self, items: Vec<Item>) -> Result<Vec<Entry>> {
-        self.fold(items, false, true, false)
+    /// The films of `files` (a search's hits, in its order; one missing left out) as a row
+    /// shows them: each film once, a shown collection (of `shown`) in place of its films.
+    pub fn film_entries(&mut self, shown: &Shown, files: &[FileId]) -> Result<Vec<Entry>> {
+        let mut items = Vec::with_capacity(files.len());
+        for f in files {
+            let found = self
+                .stmt(item_query!("WHERE f.id = ?1 AND f.missing_since IS NULL"))?
+                .query_one(&[Value::Int(f.0)], read_item)?;
+            items.extend(found);
+        }
+        let all = None;
+        let kept = slots(items, shown, true, false, files.len());
+        self.entries(kept, all, shown)
     }
 
     /// A shown collection and its films on the box in release order (the earliest first;
@@ -586,7 +698,7 @@ impl Library {
             }
         }
         let films = self
-            .fold(files, true, false, false)?
+            .fold(files, true, false, false, usize::MAX)?
             .into_iter()
             .filter_map(|e| match e {
                 Entry::Film(i) => Some(*i),

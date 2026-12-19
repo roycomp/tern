@@ -619,8 +619,9 @@ impl Searcher {
             files: Vec::new(),
         };
         // a title gone since the index was made is left out
+        let shown = lib.shown_collections().map_err(|e| conv::error(&e))?;
         for target in made.index.find(q, SEARCH_LOCAL) {
-            add_title(lib, &mut found, &[], target)?;
+            add_title(lib, &shown, &mut found, &[], target)?;
         }
         Ok(found)
     }
@@ -650,6 +651,7 @@ impl Searcher {
         };
         let mut titles = Vec::new();
         let mut pictures = Vec::new();
+        let mut shown = None;
         for r in remote {
             let in_library = match lib.in_library(r.kind, r.title.tmdb) {
                 Ok(found) => found,
@@ -664,7 +666,13 @@ impl Searcher {
                     InLibrary::Show(g) => (SearchTarget::Show(g), conv::show_item_id(g)),
                 };
                 if !local.has(id) && !extra.has(id) {
-                    let _ = add_title(lib, &mut extra, &[local], target);
+                    // the collections shown read once for the answer
+                    if shown.is_none() {
+                        shown = lib.shown_collections().ok();
+                    }
+                    if let Some(shown) = shown.as_ref() {
+                        let _ = add_title(lib, shown, &mut extra, &[local], target);
+                    }
                 }
                 continue;
             }
@@ -778,28 +786,25 @@ impl Searcher {
 /// The library's title `target` added to `found` as its item (a film's file with it), unless
 /// `found` or `before` has it already; one gone (or missing) is left out. A film comes as the
 /// rows show it (the API's comment, "Versions and collections"): its version that stands for
-/// it, or its shown collection's entry in its place.
+/// it, or its shown collection's entry (of `shown`, read once per answer) in its place.
 fn add_title(
     lib: &mut Library,
+    shown: &tern_library::store::films::Shown,
     found: &mut Found,
     before: &[&Found],
     target: SearchTarget,
 ) -> Result<(), LibraryError> {
     match target {
         SearchTarget::Film(f) => {
-            if let Some((item, missing)) = lib.item(f).map_err(|e| conv::error(&e))?
-                && !missing
-            {
-                for e in lib.film_entries(vec![item]).map_err(|e| conv::error(&e))? {
-                    let api = conv::entry(&e);
-                    if found.has(api.id) || before.iter().any(|b| b.has(api.id)) {
-                        continue;
-                    }
-                    if let tern_library::store::films::Entry::Film(i) = &e {
-                        found.files.push((conv::item_id(i.file), i.path.clone()));
-                    }
-                    found.items.push(api);
+            for e in lib.film_entries(shown, &[f]).map_err(|e| conv::error(&e))? {
+                let api = conv::entry(&e);
+                if found.has(api.id) || before.iter().any(|b| b.has(api.id)) {
+                    continue;
                 }
+                if let tern_library::store::films::Entry::Film(i) = &e {
+                    found.files.push((conv::item_id(i.file), i.path.clone()));
+                }
+                found.items.push(api);
             }
         }
         SearchTarget::Show(g) => {

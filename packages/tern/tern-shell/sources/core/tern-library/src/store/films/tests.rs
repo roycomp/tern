@@ -168,7 +168,7 @@ fn a_film_s_files_are_one_entry_with_its_versions_and_parts_stay_apart() {
     let (one, _) = lib.item(ids[4]).expect("read").expect("there");
     assert_eq!(one.versions.len(), 3);
     // the full list by title: each film once, the collection at its own name
-    let list = lib.film_list(Order::Title, 100).expect("list");
+    let list = lib.film_list(Order::Title, 100).expect("list").0;
     assert_eq!(
         list.iter().map(said).collect::<Vec<_>>(),
         [
@@ -182,7 +182,7 @@ fn a_film_s_files_are_one_entry_with_its_versions_and_parts_stay_apart() {
         ]
     );
     // by year: the collection where its newest film is
-    let list = lib.film_list(Order::Year, 100).expect("list");
+    let list = lib.film_list(Order::Year, 100).expect("list").0;
     assert_eq!(
         list.iter().map(said).collect::<Vec<_>>(),
         [
@@ -195,7 +195,13 @@ fn a_film_s_files_are_one_entry_with_its_versions_and_parts_stay_apart() {
             "Nobody Knows Me (1990)",
         ]
     );
-    assert_eq!(lib.film_list(Order::Title, 2).expect("list").len(), 2);
+    // the list's length and whether there is more: 7 entries
+    let (two, more) = lib.film_list(Order::Title, 2).expect("list");
+    assert_eq!((two.len(), more), (2, true));
+    let (seven, more) = lib.film_list(Order::Title, 7).expect("list");
+    assert_eq!((seven.len(), more), (7, false));
+    let (_, more) = lib.film_list(Order::Year, 6).expect("list");
+    assert!(more);
 }
 
 #[test]
@@ -208,6 +214,7 @@ fn the_version_played_last_stands_for_the_film_and_marks_stay_per_file() {
     let lanterns = |lib: &mut Library| {
         lib.film_list(Order::Title, 100)
             .expect("list")
+            .0
             .into_iter()
             .find_map(|e| match e {
                 Entry::Film(i) if name_of(&i).starts_with("Ten Lanterns") => Some(i),
@@ -299,13 +306,10 @@ fn a_collection_s_films_in_release_order_and_the_one_it_plays() {
         Some(ids[1])
     );
     // a search's films: the collection in its films' place, once
-    let found = vec![
-        lib.item(ids[5]).expect("read").expect("there").0,
-        lib.item(ids[2]).expect("read").expect("there").0,
-        lib.item(ids[1]).expect("read").expect("there").0,
-    ];
+    let shown = lib.shown_collections().expect("shown");
+    let found = [ids[5], ids[2], ids[1]];
     assert_eq!(
-        lib.film_entries(found)
+        lib.film_entries(&shown, &found)
             .expect("entries")
             .iter()
             .map(said)
@@ -459,4 +463,56 @@ fn schema_16_fetches_every_film_again_for_its_collection() {
         lib.list(Kind::Films, Order::Title, 100).map(|l| l.len()),
         Ok(10)
     );
+}
+
+/// A row reads what it shows: its files a page at a time, a title's versions and credits for
+/// each entry it keeps, never the whole library.
+#[test]
+fn a_row_reads_in_proportion_to_its_length_not_the_library() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("films-reads");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    const FILMS: usize = 300;
+    for k in 0..FILMS {
+        let rel = format!("Film {k:03} (2000).mkv");
+        add(&mut lib, place, &rel, i64::try_from(k).expect("small"));
+    }
+    for task in lib.groups_to_match(NOW, "en-US", FILMS).expect("tasks") {
+        let k: i64 = task
+            .name
+            .trim_start_matches("Film ")
+            .parse()
+            .expect("a number");
+        let r = record(1000 + k, &task.name, "2000-01-01", None);
+        let title = lib
+            .put_title(TitleKind::Film, &r, "en-US", NOW)
+            .expect("title");
+        lib.set_matched(task.id, title, NOW).expect("matched");
+    }
+    let limit = 5;
+    lib.reads = crate::store::Reads::default();
+    let recent = lib.recent_films(limit).expect("recent");
+    assert_eq!(recent.len(), limit);
+    let r = lib.reads;
+    assert!(r.rows <= 2 * limit + 16, "{r:?}");
+    assert!(r.titles <= limit && r.credits <= limit, "{r:?}");
+    // the films in progress
+    for k in 0..20_i64 {
+        lib.save_progress(FileId(k + 1), 60_000, None, NOW + k)
+            .expect("progress");
+    }
+    lib.reads = crate::store::Reads::default();
+    assert_eq!(lib.resume_films(limit).expect("resume").len(), limit);
+    let r = lib.reads;
+    assert!(r.rows <= 2 * limit + 16 && r.titles <= 2 * limit, "{r:?}");
+    assert!(r.credits <= limit, "{r:?}");
+    // the list reads every file once, but versions and credits only for what it keeps
+    lib.reads = crate::store::Reads::default();
+    let (list, more) = lib.film_list(Order::Added, 10).expect("list");
+    assert_eq!((list.len(), more), (10, true));
+    let r = lib.reads;
+    assert!(r.rows <= 20 && r.titles == 0 && r.credits <= 10, "{r:?}");
 }
