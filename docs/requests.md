@@ -781,3 +781,9 @@ After trying image `bac9910-home`:
   and tv views. it should also have the play button though. when 'request more' is clicked it
   should give options of any seasons which are not fully downloaded. there should also be an
   'all' options there. if none of this is easily possible then forget about it."
+
+## 2026-12-19 — Review all unpushed commits and push
+
+- "run a thorough review of all the unpushed commits and push them. make sure none of them
+  have any private or personal info." (A one-time permission to push `main`; the `backup/*`
+  branches stay local.)
