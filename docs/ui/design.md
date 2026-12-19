@@ -1141,3 +1141,83 @@ peak speed allows, the cluster and pane never faded; every 7th frame of the clos
 the opening's frame as far open, to a hundredth of a pixel; the last frame equal to the
 card; the same for Back part way through the opening and Details part way through going
 back, and for a tile's title hero and its Details.
+
+## A film's versions and collections (the user, 2026-12-19; ADR-0018)
+
+"I also want support for multiple versions of the same movie as well as grouped collections.
+For example two files which are the same movie but one is the theatrical cut and one is the
+extended cut. For titles that have two versions locally this should be a selector when play
+is pressed on that title. For titles with only one version locally, no selector should show.
+The selector should smoothly morph out from the play button. If a movie belongs to a
+collection, eg the loft trilogy, the collection should show everywhere instead of the
+individual movies. When the collection is selected only then should the individual titles
+show as a row on the bottom with their hero view above. Just like the movies home view looks
+now really." The core decides what a film's versions are and which films a collection shows
+in place of (`tern-api`'s "Versions and collections"); the UI shows them. As built
+(`ui/home/src/versions.rs`, `collection.rs`, `layout/versions.rs`, `layout/collection.rs`):
+
+- **The version selector.** Play (Resume) on a film the core lists two or more versions of,
+  on any hero (Movies', Explore's library film) or a film's own screen (its title hero, its
+  details), doesn't play: the Play capsule **unfolds into a small list** of the versions,
+  one row each: its label as the core gives it ("Extended", "Director's Cut 2160p", else
+  the file's name), and at the right, dimmer, its length and where the user is with it
+  ("2 h 11 min · Resumes at 30:00", "Watched") as far as known. One piece of glass, the
+  capsule at the start and the list's panel at the end: its bottom left corner stays the
+  capsule's, it grows up and to the right (its width leading its height) on the hero's
+  morph spring (`speed::HERO_MOVE`, as Details becoming Options), its ends rounding into
+  the panel's corners (40 px), the capsule's lit glass becoming the smoked glass of an
+  Options menu; Play's icon and word fade out where they were over the first third, and the
+  rows fade in from the bottom one up as the glass reaches them, the focused one on a lens
+  of brighter glass. The list is an Options menu's width at least (400 px), wider for its
+  words; it may lie over the Details (Options) button and the overview's last line, as a
+  menu does.
+  - The focus starts on the version played last (the one the core gives the film by),
+    else the first. Up and Down move; OK (or Play) plays that version from its own resume
+    point (its own item); **Back folds the list back into the capsule**, every frame a
+    function of how far open it is, so the fold is the unfolding's frames in reverse order
+    (a test: `layout::versions`, the close mirroring the opening to a thousandth, the glass
+    where the opening had it at the same openness). Nothing else takes a key while it shows.
+  - One version: Play plays at once, as before. **A tile** (OK on a film in progress, or
+    the Play key on any film's tile) still plays at once: the version played last, from its
+    place; the list is only ever unfolded from a Play button (the brief's choice, kept).
+  - A film of several versions is the film, not a version: its tile and hero say its name
+    without the edition of the version standing for it. A film's screen keeps the version
+    it shows when another is played (the core then gives the film by that one): only the
+    versions' states follow; Home's hero keeps the film the same way.
+- **A collection's card.** Wherever the core lists a collection in its films' place (Movies'
+  rows, the full list, Search's library half), its card is its poster, captioned with its
+  name and "2 films" (or "2 of 3 films" when TMDB counts more); its hero, when it is
+  Movies', says "Collection · 2 of 3 films · Drama" and its overview. OK on the card, or
+  Details on its hero, opens the **collection's view**; Play (the card's Play key, the
+  hero's Play) plays what the core picks (its film played last while unwatched, else its
+  first not watched).
+- **The collection's view**, laid out as Movies' home with the focus on a row, no bars, the
+  whole lifted as Movies' page is for its first row (so a focused poster's caption ends
+  inside the frame): the hero's cluster at the hero's place (the collection's logo or name,
+  its facts, two lines of its overview, and under them its **Play**) over its backdrop, and
+  one row, "Films in this collection", of its films on the box in release order (asked of
+  the core as it opens; "Loading the collection…" meanwhile, a line if it can't be had).
+  The focus starts on Play. Down reaches the row; Left and Right move along it, and the
+  hero **follows the film the focus rests on** (after a quarter of a second, as Movies'
+  does), its words and backdrop cross-fading as Movies' hero's do, the collection's Play
+  going with the collection's words. Up returns to Play, the hero to the collection. OK on
+  a film is OK on a film anywhere: its hero (Play, which may unfold its versions, and
+  Details, which slides its details in), or it resumes when in progress; the Play key plays
+  it. Back from a film returns to the view where it was; Back from the view returns to where
+  it was opened, the focus on the card.
+- **Its motion** follows Movies' rules (above): opened from Movies' Recently added it
+  **slides** in (the cluster and the row rising together from below the frame on the hero's
+  spring, the backdrop and the bars cross-fading; Back sends them back down,
+  `Morph::SlideIn`/`SlideOut`); opened anywhere else (Top rated, the full list, Search, a
+  hero's Details) it cross-fades. A film opened from the view cross-fades.
+- **A film's information** (its details' pane): a film of a collection shows a
+  **Collection** line with its name in the film's column (the name asked of the core by the
+  collection's entry when the view isn't open); a film of two versions or more starts its
+  file's column with a **Versions** line, the versions' labels in order, the one whose
+  file the column shows (the version played last) at full ink and the others dimmer, the
+  file's facts under it (its audio and subtitles taking less room when it is needed).
+- **The player** keeps its fades only.
+- *Open*: whether the selector should also come from a tile's OK for a film not in
+  progress (it opens the title's hero today, whose Play offers it); whether a collection's
+  hero wants a Details of its own (its films' information); and the liquid-glass look of
+  the panel over video is unchanged (the selector never shows over the player).
