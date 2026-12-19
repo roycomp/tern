@@ -838,3 +838,4 @@ After trying image `bac9910-home`:
   instead of the individual movies. When the collection is selected only then should the
   individual titles show as a row on the bottom with their hero view above. Just like the
   movies home view looks now really."
+- "when its done build and flash it"

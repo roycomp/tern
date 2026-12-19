@@ -3108,3 +3108,17 @@ for a new session now says `CLAUDE.md` is already loaded.
   are the feature itself). Fixes sent to shell-dev: rows reading the whole library per row,
   `List::truncated`, duplicate version labels, ADR-0018 marking the 2+ rule as Claude's
   choice. Log: 2026-12-19-review-batch-5dc21de.md, -versions-collections-core.md.
+
+## 2026-12-19 — Versions list and collections on screen; review fixes
+
+- Core 2d00220, f0d57fc, 3cef34e (the batched review's fixes): film rows read a page at a
+  time and versions/credits only for what they keep (`film_list` returns `(entries, more)`,
+  so `List::truncated` holds again; tested: a row of 5 in 300 films reads at most 26 file
+  rows); same-named versions in different folders get the folder as a suffix; ADR-0018
+  marks "a collection from 2 films" as Claude's choice, open.
+- UI cf3d3f4, 379ebb7, 7a12736: Play on a film with 2+ versions unfolds a list from the Play
+  capsule (focus on the version played last; Back folds it back); cards keep the old
+  behaviour (the version played last). A collection's card opens a view like Movies' home:
+  its hero above, its films in a row below. The details panel gains Collection and Versions
+  lines. Open for the user: the version list from a tile's OK, a Details on a collection's
+  hero, the top bars on the collection view. Log: 2026-12-19-versions-collections-ui.md.
