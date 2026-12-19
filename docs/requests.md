@@ -817,3 +817,24 @@ After trying image `bac9910-home`:
   which should do the sliding animation not the fading one, should have the layout i
   described earlier. the two buttons should be play and options."
 - "build and flash it"
+
+## 2026-12-19 — Long file names wrap; Recently added slides to the hero
+
+- "On the details view, file names that are too long and get truncated should just wrap to a
+  new line so they are fully visible. Also when going through the recently added movies on
+  the movies home view and I select one it should animate to the hero view with a slide
+  instead of a fade. A fade should be kept when selecting a movie from the library or from
+  the "top of..." row."
+- "The tv view should stay as it is because it's not a single file"
+
+## 2026-12-19 — Versions of a film; collections
+
+- "I also want support for multiple versions of the same movie as well as grouped
+  collections. For example two files which are the same movie but one is the theatrical cut
+  and one is the extended cut. For titles that have two versions locally this should be a
+  selector when play is pressed on that title. For titles with only one version locally, no
+  selector should show. The selector should smoothly morph out from the play button. If a
+  movie belongs to a collection, eg the loft trilogy, the collection should show everywhere
+  instead of the individual movies. When the collection is selected only then should the
+  individual titles show as a row on the bottom with their hero view above. Just like the
+  movies home view looks now really."

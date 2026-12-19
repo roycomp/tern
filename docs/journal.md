@@ -3075,3 +3075,15 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Read-only checks: tern-shell active, 0 restarts, 0 panics, no failed units; ssh=on,
   password=changed; the scan clean on 3 places; the hooks' listener open; load low; no
   kernel errors.
+
+## 2026-12-19 — Whole file names; Recently added slides; no jump mid-slide
+
+- Asked: long file names wrap and are never cut; Movies' Recently added opens a film's hero
+  with a slide (the library and Top rated keep the fade; TV stays as it is, a show not being
+  one file).
+- UI bf0b1ff, afdb929, 24165d1: the File value wraps at spaces, dots, underscores, hyphens
+  and brackets; room comes from the audio list, then the subtitles; past 4 lines the middle
+  is elided. Recently added: the hero block slides up from below while backdrop, bars and
+  rows cross-fade; Back slides it down; TV's path untouched (tested). eb9bb61: the slide has
+  its own spring, so Details or Back pressed mid-slide continue from where the block is.
+- Log: 2026-12-19-details-everywhere.md (rounds 2 and 3).
