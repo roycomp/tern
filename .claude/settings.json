@@ -1,3 +1,17 @@
 {
-  "disableClaudeAiConnectors": true
+  "disableClaudeAiConnectors": true,
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/docs/logs/handoff-next.md\"; if [ -f \"$f\" ]; then printf \"Handover note from the previous session (docs/logs/handoff-last.md):\\n\\n\"; cat \"$f\"; mv -f \"$f\" \"$CLAUDE_PROJECT_DIR/docs/logs/handoff-last.md\"; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
 }

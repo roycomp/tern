@@ -3190,3 +3190,11 @@ for a new session now says `CLAUDE.md` is already loaded.
   forceable); `pi.sh` removes a copied update when it gives up waiting; tern-share-wait
   carries its GPL-2.0-only header (README: nine files); tern.target no longer waits for any
   share unit; a failing folder-record write is logged, not fatal; build.md's waits current.
+
+## 2026-12-19 — /handoff
+
+- Asked: a /handoff command that writes a short handover note, clears and pastes the note into
+  the new session. `.claude/skills/handoff/SKILL.md` (user-invoked only) writes
+  `docs/logs/handoff-next.md` (gitignored); a SessionStart hook in `.claude/settings.json`
+  (`startup|clear`) prints it into the new session and moves it to `handoff-last.md`, so it's
+  pasted once. A skill can't run `/clear` itself: the user types it after `/handoff`.

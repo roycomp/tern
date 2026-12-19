@@ -861,3 +861,10 @@ After trying image `bac9910-home`:
   the first group of no-screen work." (An install gate as an ordinary check of every update;
   shares after boot, version runtimes, flaky tests, CAP_SYS_ADMIN, FFmpeg's formats, build
   paths, stray share folders, the idle player thread.)
+
+## 2026-12-19 — A /handoff command
+
+- "I want a new / command called /handoff. It should create a short handover note for a new
+  session to be able to pick up seamlessly. The key is to be concise and short but keep all
+  relevant information. /handoff should also automatically run / clear and paste in the
+  handover note into the new session."
