@@ -705,8 +705,10 @@ pub struct Version {
     /// What its name says of its picture and source, in this order: the resolution
     /// (`2160p`, `1080p`, `720p`, `576p`, `480p`), `DV`, `HDR10+`, `HDR`, `HLG`, `Remux`, `3D`.
     pub tags: Vec<String>,
-    /// Its length, once known: from playing it (as `state`'s duration); none before (a UI
-    /// may ask its [`LibraryRequest::FileInfo`]).
+    /// Its length, once known: as its file's probe read it (the core reads each version's
+    /// in the background soon after the file is scanned and matched, never while a file
+    /// plays), else from playing it (as `state`'s duration); none before either (a UI may
+    /// ask its [`LibraryRequest::FileInfo`]).
     pub runtime: Option<Duration>,
     /// Its own resume point and watched mark (kept per file).
     pub state: UserState,
