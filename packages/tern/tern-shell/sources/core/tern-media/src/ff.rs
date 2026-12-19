@@ -30,6 +30,7 @@ use tern_core::readonly::MediaFile;
 use tern_core::tag;
 
 use crate::fflog::{self, LineJoiner, LogLimiter};
+use crate::formats;
 use crate::soft::{self, PixFmt, SrcPlane};
 use tern_display::formats::Layout;
 
@@ -455,6 +456,9 @@ unsafe extern "C" {
         ppb: *mut *mut AVIOContext,
         fd: c_int,
         name: *const c_char,
+        formats: *const c_char,
+        refused: *mut c_char,
+        refused_len: c_int,
     ) -> c_int;
     fn tern_ff_avio_close(pb: *mut *mut AVIOContext);
     fn tern_ff_open_input_mem(
@@ -464,6 +468,7 @@ unsafe extern "C" {
         size: i64,
         name: *const c_char,
         format: *const c_char,
+        formats: *const c_char,
     ) -> c_int;
     fn tern_ff_avio_mem_close(pb: *mut *mut AVIOContext);
     fn tern_ff_attachment(
@@ -606,6 +611,10 @@ fn err(what: impl Into<String>, code: c_int) -> FfError {
         code,
     }
 }
+
+/// FFmpeg's `AVERROR_DEMUXER_NOT_FOUND` (`FFERRTAG(0xF8, 'D', 'E', 'M')`): not an errno,
+/// so a refused format is "not media" to the player (`backend::open_failure`).
+const DEMUXER_NOT_FOUND: c_int = -0x4D45_44F8;
 
 fn check(what: &str, code: c_int) -> Result<c_int, FfError> {
     if code < 0 {
@@ -921,8 +930,14 @@ impl Drop for Params {
     }
 }
 
+/// Tern's demuxers ([`formats::DEMUXERS`]) as the shim takes them.
+fn demuxer_list() -> Result<CString, FfError> {
+    CString::new(formats::whitelist()).map_err(|_| err("a NUL in the format list", -22))
+}
+
 /// An open input file. FFmpeg reads it through a read-only descriptor and opens nothing
-/// itself (csrc/ffshim.c, `tern_ff_open_input_fd`).
+/// itself (csrc/ffshim.c, `tern_ff_open_input_fd`); only the demuxers on Tern's list
+/// ([`formats`]) open.
 pub struct Input {
     ctx: *mut AVFormatContext,
     /// The custom I/O on the descriptor (or over memory), closed after `ctx`.
@@ -947,14 +962,32 @@ impl Input {
                 -e.raw_os_error().filter(|&n| n > 0).unwrap_or(libc::EINVAL),
             )
         })?;
+        let list = demuxer_list()?;
         let (mut ctx, mut pb) = (ptr::null_mut(), ptr::null_mut());
+        let mut refused = [0 as c_char; 64];
         // SAFETY: `ctx` and `pb` are null pointers to fill; the descriptor is open for the
-        // call (FFmpeg keeps a dup of it, not this one); the name is NUL-terminated. On
-        // failure the shim frees what it allocated and leaves both null.
-        check("avformat_open_input", unsafe {
-            tern_ff_open_input_fd(&mut ctx, &mut pb, file.as_raw_fd(), c.as_ptr())
-        })?;
+        // call (FFmpeg keeps a dup of it, not this one); the name and the list are
+        // NUL-terminated; `refused` is writable for the length given, which the shim
+        // NUL-terminates within. On failure the shim frees what it allocated and leaves
+        // both null.
+        let r = unsafe {
+            tern_ff_open_input_fd(
+                &mut ctx,
+                &mut pb,
+                file.as_raw_fd(),
+                c.as_ptr(),
+                list.as_ptr(),
+                refused.as_mut_ptr(),
+                refused.len() as c_int,
+            )
+        };
         drop(file);
+        if r < 0 && refused[0] != 0 {
+            // SAFETY: the shim wrote a NUL-terminated name within the buffer.
+            let name = unsafe { CStr::from_ptr(refused.as_ptr()) }.to_string_lossy();
+            return Err(err(formats::refusal(&name), r));
+        }
+        check("avformat_open_input", r)?;
         let input = Input {
             ctx,
             pb,
@@ -973,9 +1006,13 @@ impl Input {
     pub fn open_memory(name: &str, format: &str, data: &[u8]) -> Result<Input, FfError> {
         let c = CString::new(name.replace('\0', "")).map_err(|_| err("a NUL in the name", -22))?;
         let f = CString::new(format).map_err(|_| err("a NUL in the format", -22))?;
+        if !formats::allowed(format) {
+            return Err(err(formats::refusal(format), DEMUXER_NOT_FOUND));
+        }
+        let list = demuxer_list()?;
         let (mut ctx, mut pb) = (ptr::null_mut(), ptr::null_mut());
         // SAFETY: `ctx` and `pb` are null pointers to fill; `data` is valid for its length,
-        // which the shim copies (it refuses more than 64 MB); the name and format are
+        // which the shim copies (it refuses more than 64 MB); the name, format and list are
         // NUL-terminated. On failure the shim frees what it allocated and leaves both null.
         check("avformat_open_input", unsafe {
             tern_ff_open_input_mem(
@@ -985,6 +1022,7 @@ impl Input {
                 data.len() as i64,
                 c.as_ptr(),
                 f.as_ptr(),
+                list.as_ptr(),
             )
         })?;
         let input = Input { ctx, pb, mem: true };
@@ -2186,5 +2224,106 @@ impl Drop for Resampler {
     fn drop(&mut self) {
         // SAFETY: allocated by tern_ff_swr_new, freed once.
         unsafe { tern_ff_swr_free(&mut self.ptr) };
+    }
+}
+
+/// Tern's demuxer list against FFmpeg itself: built for the Pi only, like this module, so
+/// they run where FFmpeg links (a test binary on the Pi), not on the build machine.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" {
+        fn av_find_input_format(short_name: *const c_char) -> *const c_void;
+    }
+
+    /// A file of `bytes` in the temp folder, removed on drop.
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new(name: &str, bytes: &[u8]) -> Fixture {
+            let path = std::env::temp_dir().join(format!("tern-ff-{}-{name}", std::process::id()));
+            std::fs::write(&path, bytes).expect("the fixture is written");
+            Fixture(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// A WAV file: 16-bit mono at 8 kHz, 64 samples of silence.
+    fn wav() -> Vec<u8> {
+        let data = 128u32;
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&(36 + data).to_le_bytes());
+        v.extend_from_slice(b"WAVEfmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        v.extend_from_slice(&1u16.to_le_bytes()); // mono
+        v.extend_from_slice(&8000u32.to_le_bytes());
+        v.extend_from_slice(&16000u32.to_le_bytes());
+        v.extend_from_slice(&2u16.to_le_bytes());
+        v.extend_from_slice(&16u16.to_le_bytes());
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&data.to_le_bytes());
+        v.resize(v.len() + data as usize, 0);
+        v
+    }
+
+    /// A Sun AU file (FFmpeg's `au` demuxer, not on Tern's list): 8-bit mono at 8 kHz.
+    fn au() -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(b".snd");
+        for n in [24u32, 64, 2, 8000, 1] {
+            v.extend_from_slice(&n.to_be_bytes());
+        }
+        v.resize(v.len() + 64, 0x80);
+        v
+    }
+
+    #[test]
+    fn every_demuxer_on_the_list_is_in_ffmpeg() {
+        for name in formats::DEMUXERS {
+            let c = CString::new(*name).expect("no NUL");
+            // SAFETY: a NUL-terminated name; FFmpeg returns a static format or null.
+            let f = unsafe { av_find_input_format(c.as_ptr()) };
+            assert!(!f.is_null(), "{name}: no such demuxer in this FFmpeg");
+        }
+    }
+
+    #[test]
+    fn a_file_on_the_list_opens() {
+        let f = Fixture::new("a.wav", &wav());
+        let input = Input::open(&f.0).expect("a WAV file opens");
+        assert_eq!(input.format_name(), "wav");
+    }
+
+    #[test]
+    fn a_file_off_the_list_is_refused_and_named() {
+        // even named as a file on the list: the probe goes by its bytes
+        for name in ["a.au", "a.wav"] {
+            let f = Fixture::new(name, &au());
+            let e = Input::open(&f.0).err().expect("an AU file is refused");
+            assert_eq!(e.code, DEMUXER_NOT_FOUND, "{e}");
+            assert_eq!(e.what, formats::refusal("au"));
+            let (kind, errno) = crate::backend::open_failure(e.code);
+            assert_eq!(kind, tern_core::status::FailureKind::NotMedia);
+            assert_eq!(errno, None);
+        }
+    }
+
+    #[test]
+    fn subtitle_text_opens_only_by_a_demuxer_on_the_list() {
+        let srt = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+        let input = Input::open_memory("a.srt", "srt", srt).expect("SRT opens");
+        assert_eq!(input.format_name(), "srt");
+        let e = Input::open_memory("a.txt", "tty", srt)
+            .err()
+            .expect("tty is refused");
+        assert_eq!(e.code, DEMUXER_NOT_FOUND);
     }
 }

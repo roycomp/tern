@@ -465,7 +465,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   `SubtitleDecoder`, `Backend`), `subs` (subtitles: above), `text` (the text thread),
   `player` (the threads below), `choose` (the HDR decision), `soft` (software video's
   logic: pixel format to plane format, the copy, colour, field rate, the catch-up governor,
-  decode times), `fflog` (FFmpeg's log lines
+  decode times), `formats` (the demuxers a file may reach, "Read-only media"), `fflog` (FFmpeg's log lines
   rate-limited: each kind, its text with the numbers masked, at most 3 times a minute, then
   one count per minute; 50 lines a minute in all; the counts are flushed when a file
   closes; the caps hold at `warning` and quieter, a more verbose `TERN_FFMPEG_LOG` shows
@@ -1591,9 +1591,15 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   `avformat_open_input` opens no file (the path is passed only as the name to probe by);
   the protocol whitelist is `fd`, and the context's `io_open` refuses every other open a
   demuxer asks for (HLS/DASH segments, MOV external references, image sequences, a crafted
-  playlist's URLs): csrc/ffshim.c, `tern_ff_open_input_fd`. A subtitle file beside the
+  playlist's URLs): csrc/ffshim.c, `tern_ff_open_input_fd`. Only the demuxers on Tern's
+  list open (`tern-media`'s `formats::DEMUXERS`: the video containers and raw streams the
+  browser lists, common audio files, the subtitle files read beside the media; no
+  playlists, image sequences or MXF): the shim probes the file itself and refuses a
+  format outside the list before its demuxer reads anything (`AVERROR_DEMUXER_NOT_FOUND`,
+  a `NotMedia` failure naming the format), and sets the list as the context's
+  `format_whitelist` too. A subtitle file beside the
   media is read whole through `MediaFile` and demuxed from memory
-  (`tern_ff_open_input_mem`, `io_open` refused the same way). The `spdif` muxer writes to
+  (`tern_ff_open_input_mem`, by a demuxer on the same list, `io_open` refused the same way). The `spdif` muxer writes to
   memory through a write callback and refuses `io_open` too.
 - Subtitle files beside the media are found by listing the media's folder
   (`readonly::read_dir`) and opened with `MediaFile`; nothing is written or cached next to

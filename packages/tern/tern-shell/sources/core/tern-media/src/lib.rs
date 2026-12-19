@@ -15,6 +15,7 @@ pub mod choose;
 mod cma;
 pub mod fake;
 pub mod fflog;
+pub mod formats;
 mod outbox;
 mod player;
 pub mod probe;

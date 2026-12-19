@@ -39,6 +39,7 @@
 #include <libavutil/log.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/mastering_display_metadata.h>
+#include <libavutil/avstring.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/samplefmt.h>
@@ -914,6 +915,11 @@ void tern_ff_log_to(tern_ff_log_sink sink)
 // avformat_open_input opens nothing (demux.c init_input) and probes with `name` (the path,
 // for its extension); `io_open` refuses every other open a demuxer asks for (HLS or DASH
 // segments, MOV external references, image sequences: all go through s->io_open).
+//
+// Only the demuxers on Tern's list open (`formats`: comma-separated, from tern-media's
+// formats.rs). The file is probed here first, so a format outside the list is refused before
+// its demuxer reads a byte and named to the caller; the list is also the context's
+// `format_whitelist`, which avformat_open_input checks itself (demux.c).
 
 static int refuse_io_open(AVFormatContext *s, AVIOContext **pb, const char *url, int flags,
                           AVDictionary **options)
@@ -928,14 +934,20 @@ static int refuse_io_open(AVFormatContext *s, AVIOContext **pb, const char *url,
 void tern_ff_fmt_refuse_io(AVFormatContext *s) { s->io_open = refuse_io_open; }
 
 // On success *ps is the open input and *ppb its I/O, which the caller closes after it; on
-// failure both stay NULL.
-int tern_ff_open_input_fd(AVFormatContext **ps, AVIOContext **ppb, int fd, const char *name)
+// failure both stay NULL. A file FFmpeg probes as a demuxer outside `formats` fails with
+// AVERROR_DEMUXER_NOT_FOUND and that demuxer's name in `refused` (`refused_len` bytes,
+// NUL-terminated; empty on any other outcome).
+int tern_ff_open_input_fd(AVFormatContext **ps, AVIOContext **ppb, int fd, const char *name,
+                          const char *formats, char *refused, int refused_len)
 {
     char num[16];
     AVDictionary *o = NULL;
     AVIOContext *pb = NULL;
+    const AVInputFormat *fmt = NULL;
     *ps = NULL;
     *ppb = NULL;
+    if (refused_len > 0)
+        refused[0] = 0;
     snprintf(num, sizeof num, "%d", fd);
     av_dict_set(&o, "fd", num, 0);
     av_dict_set(&o, "protocol_whitelist", "fd", 0);
@@ -949,9 +961,24 @@ int tern_ff_open_input_fd(AVFormatContext **ps, AVIOContext **ppb, int fd, const
         return AVERROR(ENOMEM);
     }
     s->pb = pb;
+    s->flags |= AVFMT_FLAG_CUSTOM_IO;
     s->io_open = refuse_io_open;
+    // as avformat_open_input would probe (demux.c init_input): the bytes read stay in `pb`
+    r = av_probe_input_buffer2(pb, &fmt, name, s, 0, 0);
+    if (r >= 0 && av_match_list(fmt->name, formats, ',') <= 0) {
+        if (refused_len > 0)
+            av_strlcpy(refused, fmt->name, refused_len);
+        r = AVERROR_DEMUXER_NOT_FOUND;
+    }
+    if (r < 0) {
+        // the context never opened: freeing it leaves the custom I/O alone
+        avformat_free_context(s);
+        avio_closep(&pb);
+        return r;
+    }
     av_dict_set(&o, "protocol_whitelist", "fd", 0);
-    r = avformat_open_input(&s, name, NULL, &o);
+    av_dict_set(&o, "format_whitelist", formats, 0);
+    r = avformat_open_input(&s, name, fmt, &o);
     av_dict_free(&o);
     if (r < 0) {
         // avformat_open_input freed `s`; custom I/O is the caller's to close
@@ -1019,18 +1046,19 @@ void tern_ff_avio_mem_close(AVIOContext **ppb)
 }
 
 // Opens `size` bytes (copied) as an input named `name`, demuxed by FFmpeg's demuxer
-// `format` (the file's name says what it is: nothing is probed). On success *ps is the open
-// input and *ppb its I/O, which the caller closes after it with tern_ff_avio_mem_close; on
-// failure both stay NULL.
+// `format` (the file's name says what it is: nothing is probed), which must be one of
+// `formats` (Tern's list, as for a file). On success *ps is the open input and *ppb its I/O,
+// which the caller closes after it with tern_ff_avio_mem_close; on failure both stay NULL.
 int tern_ff_open_input_mem(AVFormatContext **ps, AVIOContext **ppb, const uint8_t *data,
-                           int64_t size, const char *name, const char *format)
+                           int64_t size, const char *name, const char *format,
+                           const char *formats)
 {
     *ps = NULL;
     *ppb = NULL;
     if (size < 0 || size > (1 << 26))
         return AVERROR(EINVAL);
     const AVInputFormat *fmt = av_find_input_format(format);
-    if (!fmt)
+    if (!fmt || av_match_list(fmt->name, formats, ',') <= 0)
         return AVERROR_DEMUXER_NOT_FOUND;
     MemInput *m = av_mallocz(sizeof *m);
     if (!m)
@@ -1059,6 +1087,7 @@ int tern_ff_open_input_mem(AVFormatContext **ps, AVIOContext **ppb, const uint8_
     s->io_open = refuse_io_open;
     AVDictionary *o = NULL;
     av_dict_set(&o, "protocol_whitelist", "fd", 0);
+    av_dict_set(&o, "format_whitelist", formats, 0);
     int r = avformat_open_input(&s, name, fmt, &o);
     av_dict_free(&o);
     if (r < 0) {
