@@ -800,3 +800,12 @@ After trying image `bac9910-home`:
 - "when its done build and flash it"
 - "change the ui dev to be opus high."
 - "i rebooted and there was a lot of failed to start errors on the loading screen"
+
+## 2026-12-19 — The details behaviour everywhere; a smooth slide back
+
+- "apply the same behaviour of the details page to everywhere else where its applicable. also
+  fix that the slide back when leaving the details page, like when pressing the back button,
+  is janky. it should be a smooth slide too, reverse of what it did to open the details
+  page."
+- "yes i reflashed it. accept its new key"
+- "key added, try again"

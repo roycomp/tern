@@ -3042,3 +3042,11 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Recovery (the user's hands; no network on the box): put the SD card in a computer and copy
   9bc70cf-home's `.tar` into the STORAGE partition's `.update/`, then boot; the update runs
   from the KERNEL's initramfs before SYSTEM is used. Or reflash the `.img.gz` (loses /storage).
+
+## 2026-12-19 — The box reflashed by the user; back on 7312b9e
+
+- The user reflashed the SD card with their own build 7312b9e-home (after the umask fix) and
+  added this machine's key again; the old host key was replaced in pi.sh's known_hosts at
+  the user's word. Read-only checks: tern-shell active, 0 restarts, 0 panics, no failed
+  units; ssh=on, password=changed; the library's scan clean on 3 places; Radarr and Sonarr
+  unreachable at the first try, answering on the retry; the hooks' listener open.
