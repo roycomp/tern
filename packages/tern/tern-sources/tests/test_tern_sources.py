@@ -42,6 +42,10 @@ m.SEED = root + "/seed"
 m.UNITDIR = root + "/units"
 m.RUNDIR = root + "/run"
 m.MOUNTINFO = root + "/mountinfo"
+m.FOLDERROOT = root + "/network"
+m.CREATED = root + "/cache/created"
+sleeps = []
+m.time.sleep = lambda secs: sleeps.append(secs)
 calls = []
 fail_on = []
 hook = []
@@ -152,31 +156,39 @@ check("Type=nfs\n" in films and "Options=" + NFS + "\n" in films, "nfs Type, Opt
 check("Description=Network media share films, read-only (tern-sources)\n" in films, "desc")
 check("TimeoutSec=10\n" in films and "StartLimitIntervalSec=0\n" in films, "timeouts")
 check("DefaultDependencies=no\n" in films
-      and "After=network.target tern-network-wait.service\n" in films, "deps")
-check("Wants=tern-network-wait.service\n" in films, "mount wants the network wait")
+      and "After=network.target tern-share-wait.service\n" in films, "deps")
+check("Wants=tern-share-wait.service\n" in films, "mount wants the network wait")
 box = text(m.UNITDIR + "/storage-network-box\\x2dsets.mount")
 check("What=//files.example/media/box-sets\n" in box, "smb What")
 check("Type=cifs\n" in box and "Options=" + SMB % "guest" + "\n" in box, "smb guest")
 auto = text(m.UNITDIR + "/storage-network-films.automount")
 check("Where=/storage/network/films\n" in auto and "TimeoutIdleSec=600\n" in auto, "automount")
 check("[Install]\nWantedBy=tern.target\n" in auto, "automount install")
-check("tern-network-wait" not in auto, "automount doesn't wait for the network")
+check("tern-share-wait" not in auto, "automount doesn't wait for the network")
 
 # --- the wait itself, and that only the mounts are ordered after it
 units_dir = os.path.join(here, "..", "system.d")
-wait = text(os.path.join(units_dir, "tern-network-wait.service")).split("\n")
-for line in ("DefaultDependencies=no", "After=connman.service",
-             "Before=network-online.target", "Conflicts=shutdown.target",
-             "ConditionPathExists=!/dev/.kernel_ipconfig",
-             "ConditionPathExists=!/storage/.config/tern-no-network-wait",
-             "Type=oneshot", "RemainAfterExit=yes",
-             "ExecStart=-/usr/sbin/connmand-wait-online --timeout=10",
-             "WantedBy=tern.target"):
-    check(line in wait, "network wait: " + line)
+for unit, before, timeout in (("tern-network-wait.service", True, 10), ("tern-share-wait.service", False, 30)):
+    wait = text(os.path.join(units_dir, unit)).split("\n")
+    for line in ("DefaultDependencies=no", "After=connman.service", "Conflicts=shutdown.target",
+                 "ConditionPathExists=!/dev/.kernel_ipconfig",
+                 "ConditionPathExists=!/storage/.config/tern-no-network-wait",
+                 "Type=oneshot", "RemainAfterExit=yes",
+                 "ExecStart=-/usr/sbin/connmand-wait-online --timeout=%d" % timeout,
+                 "WantedBy=tern.target"):
+        check(line in wait, "%s: %s" % (unit, line))
+    # the 10 s wait stays before network-online.target (Samba); the 30 s one holds up no one
+    check(("Before=network-online.target" in wait) == before, unit + ": Before=network-online")
+warm_unit = text(os.path.join(units_dir, "tern-sources-warm.service")).split("\n")
+for line in ("Type=simple", "ExecStart=/usr/bin/tern-sources warm", "WantedBy=tern.target",
+             "After=tern-sources.service tern-share-wait.service"):
+    check(line in warm_unit, "warm unit: " + line)
+check(not any(l.startswith(("Before=", "Requires=", "RequiredBy=")) for l in warm_unit),
+      "warm unit: nothing waits for it, it requires nothing")
 for other in (os.path.join(units_dir, "tern-sources.service"),
               os.path.join(here, "..", "..", "tern-shell", "system.d", "tern-shell.service")):
     directives = [l for l in text(other).split("\n") if not l.startswith("#")]
-    check("tern-network-wait" not in "\n".join(directives), "no network wait in " + other)
+    check("tern-share-wait" not in "\n".join(directives), "no network wait in " + other)
 check("Description=Network media share films, mounted on first access (tern-sources)\n"
       in auto, "automount desc")
 check(calls == [["daemon-reload"], ["start", "storage-network-films.automount",
@@ -464,8 +476,75 @@ mountinfo()
 apply()
 check(units() == [], "mountinfo back: removed")
 
+# --- the folders: made first, removed only when Tern made them, nothing is mounted, empty
+def folders():
+    return sorted(os.listdir(m.FOLDERROOT)) if os.path.isdir(m.FOLDERROOT) else []
+
+
+def created():
+    return sorted(text(m.CREATED).split()) if os.path.exists(m.CREATED) else []
+
+
+mountinfo()
+os.makedirs(m.FOLDERROOT + "/old")  # one Tern didn't make
+write(m.CONF, "[old]\n" + good + "\n[new]\n" + good + "\n[gone]\n" + good)
+check(apply() == 0 and folders() == ["gone", "new", "old"], "folders made")
+check(created() == ["gone", "new"], "only the ones made are recorded: %s" % created())
+write(m.CONF, "[new]\n" + good)
+check(apply() == 0 and folders() == ["new", "old"] and created() == ["new"],
+      "a removed source's empty folder goes; the one Tern didn't make stays")
+# non-empty: stays, and leaves the record
+write(m.CONF, "")
+write(m.FOLDERROOT + "/new/file", "x", 0o644)
+check(apply() == 0 and folders() == ["new", "old"] and created() == [], "non-empty: kept, forgotten")
+os.unlink(m.FOLDERROOT + "/new/file")
+check(apply() == 0 and folders() == ["new", "old"], "forgotten: not removed later")
+os.rmdir(m.FOLDERROOT + "/new")
+# mounted: kept and tried again
+write(m.CONF, "[mnt]\n" + good)
+apply()
+check(created() == ["mnt"], "mnt recorded")
+write(m.CONF, "")
+mountinfo(("/storage/network/mnt", "nfs4"))
+apply()
+check("mnt" in folders() and created() == ["mnt"], "mounted: the folder stays")
+mountinfo()
+apply()
+check("mnt" not in folders() and created() == [], "unmounted: it goes")
+# a symlink or a file of that name is never touched
+open(m.CREATED, "w").write("link\nfile\n../etc\n")
+os.symlink(root, m.FOLDERROOT + "/link")
+write(m.FOLDERROOT + "/file", "x", 0o644)
+apply()
+check(os.path.islink(m.FOLDERROOT + "/link") and os.path.isfile(m.FOLDERROOT + "/file")
+      and created() == [], "link and file kept, record cleaned")
+os.unlink(m.FOLDERROOT + "/link")
+os.unlink(m.FOLDERROOT + "/file")
+
+# --- warm: mounts what isn't mounted, a few rounds, bounded
+write(m.CONF, "[a]\n" + good + "\n[b]\n" + good)
+apply()
+mountinfo(("/storage/network/a", "nfs4"))
+del calls[:]
+del sleeps[:]
+check(m.warm() == 0, "warm")
+check(calls == [["start", "storage-network-b.mount"]] * m.WARM_ROUNDS,
+      "warm starts only what isn't mounted, in bounded rounds: %s" % calls)
+check(len(sleeps) == m.WARM_ROUNDS - 1, "warm: waits between rounds")
+mountinfo(("/storage/network/a", "nfs4"), ("/storage/network/b", "nfs4"))
+del calls[:]
+check(m.warm() == 0 and calls == [], "warm: all mounted, nothing started")
+m.WARM_MAX = 0
+mountinfo()
+del calls[:]
+check(m.warm() == 0 and calls == [], "warm: the time limit holds")
+m.WARM_MAX = 90
+write(m.CONF, "")
+apply()
+
 # --- the script is a script
 check(m.main(["tern-sources", "apply"]) in (0, 1), "main apply")
+check(m.main(["tern-sources", "warm"]) == 0, "main warm")
 check(m.main(["tern-sources"]) == 2 and m.main(["tern-sources", "x"]) == 2, "usage")
 
 print("all %d checks passed" % ok)

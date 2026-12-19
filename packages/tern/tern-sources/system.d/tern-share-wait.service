@@ -1,0 +1,24 @@
+[Unit]
+Description=Wait for an address before the media shares are mounted
+# What the share mounts come after (the generated storage-network-*.mount units want it).
+# Like tern-network-wait.service, but up to 30 s and ordered before nothing else: a wired
+# DHCP took 8 s here and a slow router takes more, and the first mount in a failed
+# attempt leaves the share offline for the program's minute; yet it must not hold up the
+# units after network-online.target (Samba), so it is a separate unit. Once it has ended
+# it stays active, so a box without a network waits once in a boot, not at every access.
+DefaultDependencies=no
+After=connman.service
+Conflicts=shutdown.target
+ConditionPathExists=!/dev/.kernel_ipconfig
+# the setting: this file there turns the wait off (as for tern-network-wait.service)
+ConditionPathExists=!/storage/.config/tern-no-network-wait
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# ends when connman has a connection with an address (state ready or online, no internet
+# check), or after 30 s: "-" so that giving up is no failed unit
+ExecStart=-/usr/sbin/connmand-wait-online --timeout=30
+
+[Install]
+WantedBy=tern.target

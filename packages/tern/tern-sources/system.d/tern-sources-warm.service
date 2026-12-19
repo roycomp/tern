@@ -1,0 +1,19 @@
+[Unit]
+Description=Mount the media shares once the network has an address
+# A share is mounted by the first access, which waits for tern-share-wait.service (30 s at
+# most). A network slower than that leaves the first access failing and the program trying the
+# share again only after a minute: this mounts it as soon as the address is there, a few
+# rounds (tern-sources warm: 90 s at most; a share that is down is only logged). Nothing is
+# ordered after it, it is no dependency of anything, and a failure is no failed boot.
+After=tern-sources.service tern-share-wait.service
+Wants=tern-share-wait.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/tern-sources warm
+# never a unit that stays failed or restarts
+SuccessExitStatus=0 1 2
+Restart=no
+
+[Install]
+WantedBy=tern.target

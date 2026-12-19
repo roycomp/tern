@@ -3,7 +3,9 @@
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 """Turns the list of media sources into read-only network mounts.
 
-    tern-sources apply    make the mounts match the list (the only command)
+    tern-sources apply    make the mounts match the list
+    tern-sources warm     mount the listed shares once the network is up, trying again
+                          a few times (never longer than 90 s, failures only logged)
 
 Run by tern-sources.service at boot and, through tern-sources.path, whenever the list or
 the passwords change (docs/decisions/0014-media-sources-in-settings.md). Nothing is mounted
@@ -54,6 +56,19 @@ A change of the list or the passwords made while a run is under way is not lost:
 end the run reads both files again and, if they differ from what it started with, runs
 again (at most 3 further times).
 
+The folders: systemd would make /storage/network/<name> itself when the automount starts;
+this tool makes it first and writes its name to /storage/.cache/tern-sources/created (one
+name a line). A source that is no longer listed has its folder removed, but only if the
+name is in that file, nothing is mounted there (not even the automount) and the folder is
+empty: a folder this tool didn't make, one with anything in it, stays. A name leaves the
+file when its folder is gone, or has something in it.
+
+`warm` is run by tern-sources-warm.service after tern-share-wait.service: a share that
+isn't mounted yet is mounted (systemctl start of its .mount), the shares that failed again
+after 5 s, up to 6 rounds and 90 s in all. It exists because a network that takes longer
+than the wait to get an address leaves the first access failing, and the program tries a
+share again only after a minute: mounted already, that try finds it. Nothing waits for it.
+
 Tern never writes to a network share: the mount options are in one place, base_options()
 and options_for(), which refuse to return anything but a read-only list.
 """
@@ -63,6 +78,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 CONF = "/storage/.config/tern-sources.conf"
 SECRETS = "/storage/.config/tern-sources.secrets"
@@ -71,12 +87,20 @@ UNITDIR = "/run/systemd/system"
 RUNDIR = "/run/tern-sources"
 # where the shares appear; the text of a unit, so not meant to change (tests keep it)
 MOUNTROOT = "/storage/network"
+# where the folders of the sources are made and removed, and the record of those it made
+# (variables so the tests can point them elsewhere)
+FOLDERROOT = MOUNTROOT
+CREATED = "/storage/.cache/tern-sources/created"
 SYSTEMCTL = ["systemctl"]
 # where the kernel lists the mounts (a variable so the tests can point it elsewhere)
 MOUNTINFO = "/proc/self/mountinfo"
 # a list change made during a run is picked up by up to this many further passes
 EXTRA_PASSES = 3
 TIMEOUT = 60
+# `warm`: rounds, seconds between them, seconds in all
+WARM_ROUNDS = 6
+WARM_GAP = 5
+WARM_MAX = 90
 
 MAX_FILE = 1 << 20
 # all three are used with fullmatch: `$` would also accept a value ending in a line break
@@ -366,15 +390,15 @@ def unit_texts(source):
     kind = "nfs" if source["type"] == "nfs" else "cifs"
     # Mounted on first access, not at boot: a server that is down never holds up the boot
     # or tern-shell, and each access tries again. The mount alone comes after
-    # tern-network-wait.service (10 s at most, once in a boot), so that an access in the
+    # tern-share-wait.service (30 s at most, once in a boot), so that an access in the
     # first seconds of a boot doesn't fail before the box has an address. TimeoutSec
     # bounds the mount itself; never refused for too many starts, so the automount doesn't
     # give up. Unmounted after 10 minutes unused.
     mount = """[Unit]
 Description=Network media share %(name)s, read-only %(mark)s
 DefaultDependencies=no
-Wants=tern-network-wait.service
-After=network.target tern-network-wait.service
+Wants=tern-share-wait.service
+After=network.target tern-share-wait.service
 Conflicts=umount.target
 Before=umount.target
 StartLimitIntervalSec=0
@@ -497,6 +521,89 @@ def where_of(texts):
     return None
 
 
+def read_created():
+    """The names of the folders this tool made (one valid name a line)."""
+    text = read_small(CREATED) or ""
+    names = []
+    for line in text.split("\n"):
+        if NAME_RE.fullmatch(line) and line not in names:
+            names.append(line)
+    return names
+
+
+def write_created(names):
+    if names == read_created():
+        return
+    os.makedirs(os.path.dirname(CREATED), mode=0o755, exist_ok=True)
+    write_atomic(CREATED, "".join(n + "\n" for n in names), 0o644)
+
+
+def make_folders(names):
+    """Makes the folder of each name that has none, recording it as this tool's."""
+    created = read_created()
+    for name in names:
+        path = os.path.join(FOLDERROOT, name)
+        if os.path.lexists(path):
+            continue
+        try:
+            os.makedirs(path, mode=0o755, exist_ok=True)
+        except OSError as e:
+            log("%s: can't make the folder (%s)" % (visible(name), type(e).__name__))
+            continue
+        if name not in created:
+            created.append(name)
+    write_created(created)
+
+
+def remove_folders(keep):
+    """Removes the folders this tool made for sources no longer listed (or kept): only
+    those in the record, only when nothing is mounted there and they are empty."""
+    created = read_created()
+    left = []
+    for name in created:
+        path = os.path.join(FOLDERROOT, name)
+        if name in keep:
+            left.append(name)
+        elif os.path.islink(path) or not os.path.exists(path):
+            continue  # gone, or no longer a folder of ours
+        elif not os.path.isdir(path):
+            continue
+        elif mounted(MOUNTROOT + "/" + name) or os.path.ismount(path):
+            left.append(name)  # tried again at the next run
+        else:
+            try:
+                os.rmdir(path)
+                log("removed the empty folder of " + visible(name))
+            except OSError:
+                pass  # not empty: someone's now, no longer on the record
+    write_created(left)
+
+
+def warm():
+    """Mounts the listed shares that aren't mounted, a few rounds, bounded."""
+    deadline = time.monotonic() + WARM_MAX
+    pending = []
+    for rnd in range(WARM_ROUNDS):
+        have = existing_units()
+        pending = []
+        for base, texts in sorted(have.items()):
+            where = where_of(texts)
+            if where is not None and "mount" in texts and not mounted(where):
+                pending.append(base)
+        if not pending:
+            return 0
+        if rnd:
+            if time.monotonic() + WARM_GAP >= deadline:
+                break
+            time.sleep(WARM_GAP)
+        for base in pending:
+            if time.monotonic() >= deadline:
+                break
+            systemctl("start", base + ".mount")
+    log("still not mounted: " + " ".join(pending))
+    return 0
+
+
 def fingerprint():
     """What the list and the passwords are now: a hash of both files' bytes."""
     digest = hashlib.sha256()
@@ -595,6 +702,10 @@ def apply_once():
             pass
         changed = True
 
+    # the folders: made before the automounts start, removed for sources that are gone
+    make_folders([name for name, _ in wanted.values()])
+    remove_folders({name for name, _ in wanted.values()} | set(busy.values()))
+
     start = []
     for base, (name, (mount, automount, cred_text)) in wanted.items():
         if base in busy:
@@ -626,6 +737,8 @@ def apply_once():
 def main(argv):
     if argv[1:] == ["apply"]:
         return apply()
+    if argv[1:] == ["warm"]:
+        return warm()
     print(__doc__.split("\n\n")[0], file=sys.stderr)
     return 2
 

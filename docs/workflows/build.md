@@ -467,6 +467,16 @@ With no settings screen yet, the image is for development:
   Samba's units and `ledfix`, which LibreELEC orders after that, wait too, and with them
   `multi-user.target` (up to 10 s later on a box with no network). It waits once in a boot.
   **Off:** create `/storage/.config/tern-no-network-wait` (read at the next boot).
+- **Shares after boot.** The shares' mounts come after `tern-share-wait.service` (the same wait,
+  30 s at most, before nothing else, so Samba and `multi-user.target` don't wait for it). Then
+  `tern-sources-warm.service` (`tern-sources warm`: 6 rounds, 5 s apart, 90 s in all, failures
+  only logged, nothing waits for it, no dependency of anything) mounts the shares that a
+  slower network left unmounted, so they are there when the program tries them again (its first
+  retry of a place that couldn't be listed is 60 s). `tern-sources` makes each source's folder
+  under `/storage/network` before its automount starts and records the name in
+  `/storage/.cache/tern-sources/created`; when a source is removed, that folder is removed too,
+  but only if it is on the record, nothing is mounted there and it is empty (a folder Tern
+  didn't make, or one with anything in it, stays).
 - Wi-Fi, Bluetooth and the Samba server are built as in LibreELEC, with no screen to set them
   up. The Samba server is on unless switched off, with its `Videos` share at
   `/storage/videos`.
