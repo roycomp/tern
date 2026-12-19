@@ -1,15 +1,77 @@
 # Tern
 
-Tern is a media-centre OS for the Raspberry Pi 5. This repository holds only Tern's own
-files: its program `tern-shell` (Rust, in `packages/tern/tern-shell/`), its packages and
-distro settings, and its tools. The base is LibreELEC, taken at the commit named in
-`libreelec.pin` when building; there is no Kodi.
+Tern is a media-centre OS for the Raspberry Pi 5. It boots straight into its own program,
+`tern-shell`, written from scratch in Rust, on top of a minimal LibreELEC base. There is no
+Kodi.
 
-- Build an image: `make image` (see [docs/workflows/build.md](docs/workflows/build.md)).
+This repository holds only Tern's own files: `tern-shell` (in `packages/tern/tern-shell/`),
+its packages and distro settings, its tools and its docs. LibreELEC is fetched at the commit
+named in `libreelec.pin` when building and is never edited, only patched through
+`patches/libreelec/`.
+
+## What it does
+
+- **A library from your network shares and USB drives**, matched on TMDB, with posters,
+  logos, backdrops, ratings (IMDb, Rotten Tomatoes and others through MDBList), resume
+  points and watched marks. Shares are mounted read-only: Tern never writes next to your
+  media.
+- **Playback on the Pi 5's hardware decoder**, HEVC up to 4K with HDR, the display
+  switched to the film's frame rate and HDR mode, and Dolby audio (AC-3, E-AC-3, TrueHD
+  with Atmos) passed through bit-exact to a sound system.
+- **A GPU home screen** (OpenGL ES on the Pi's V3D), for a TV remote over HDMI-CEC or a
+  keyboard: Home, Movies, TV, Explore and search, a details page with the file's technical
+  information, and an on-screen player.
+- **Explore**: what's popular, top rated and new on TMDB, with where to stream it.
+- **Radarr and Sonarr**: request a film or a show's seasons from Explore or search, see
+  their download state, and, once you confirm it in Settings, let them tell Tern about new
+  and deleted files so the library follows within seconds.
+- **Setup from your phone**: the first-boot wizard (and Settings) shows a QR code; a small
+  page, open only while that screen is up, takes your API keys, shares and SSH choice.
+
+## Building
+
+You need a Linux machine with LibreELEC's build dependencies (see its `README.md` once
+fetched) and plenty of disk space; the first build takes hours, later ones minutes.
+
+```sh
+TERN_UI=home make image
+```
+
+`TERN_UI=home` builds Tern with its GPU home screen; plain `make image` builds the minimal
+text front end. The image (`.img.gz`, for a fresh SD card) and the update file (`.tar`) land
+in `target/`.
+
+Optional: a gitignored `build-options` file at the repository root presets settings in the
+image (`TERN_UI`, the TMDB and MDBList keys, Radarr's and Sonarr's addresses and keys, the
+shares, the audio language). Anything left empty is set on the box instead. **An image
+built with keys is personal: don't share it.**
+
+More: [docs/workflows/build.md](docs/workflows/build.md).
+
+## Installing and updating
+
+Flash the `.img.gz` to an SD card (for example with Raspberry Pi Imager) and boot the Pi 5.
+To update an installed box, copy the `.tar` into its `/storage/.update/` and reboot; the
+developer's helper `tools/tern/pi.sh update <file.tar>` does that over SSH.
+
+SSH can be turned on or off in the first-boot wizard. Its default login is `root` / `tern`:
+change the password (the wizard offers to) if SSH stays on.
+
+## Documentation
+
 - What is decided and why: [docs/decisions/](docs/decisions/), starting with
   [ADR-0008](docs/decisions/0008-tern-shell-no-kodi.md) and
   [ADR-0009](docs/decisions/0009-libreelec-as-a-pinned-base.md).
+- The design of the home screen: [docs/ui/design.md](docs/ui/design.md).
 - The knowledge base: [docs/README.md](docs/README.md).
+
+## Data sources
+
+This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming and
+rental availability is provided by JustWatch through TMDB. Ratings are provided by
+[MDBList](https://mdblist.com/). Each service needs your own free API key (TMDB is
+required, MDBList optional), and their terms apply: Tern is for personal, non-commercial
+use.
 
 ## Licence
 

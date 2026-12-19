@@ -3008,3 +3008,13 @@ for a new session now says `CLAUDE.md` is already loaded.
   (backup branch `backup/pre-scrub5-2026-12-19`, local only). Tests 1797 passed.
 - Open (the user's call): TMDB/JustWatch credits in README.md.
 - Pushed `main` only; the `backup/*` branches stay local.
+
+## 2026-12-19 — Backup branches deleted; README rewritten
+
+- Asked: "delete the backup branches. update the readme too. is the build command just
+  `make image` ?" The six local `backup/*` branches (pre-rewrite history, never pushed) are
+  deleted. README.md: what Tern does, building (`TERN_UI=home make image`: plain
+  `make image` builds the text front end; `build-options` presets, personal images),
+  installing and updating, SSH's default login, the docs, and the data sources' notices
+  (TMDB "not endorsed or certified", JustWatch through TMDB, MDBList), closing the open
+  review item on credits.

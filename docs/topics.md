@@ -136,3 +136,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | Details one page; backdrop held until ready; per-season Sonarr requests, Request more | `journal.md:2964` 2026-12-18 — Details as one page; … | [0015](decisions/0015-requests-to-radarr-and-sonarr.md) | `docs/logs/2026-12-18-season-requests-ui.md` |
 | d739360-home built and installed | `journal.md:2985` 2026-12-19 — d739360-home built and installed | — | `docs/logs/2026-12-18-pi-update-d739360.log` |
 | Pre-push review of the unpushed commits; soft details reworded; pushed | `journal.md:2997` 2026-12-19 — Pre-push review of the unpushed commits; pushed | [0015](decisions/0015-requests-to-radarr-and-sonarr.md) | `docs/logs/2026-12-19-review-prepush.md` |
+| Backup branches deleted; README rewritten (features, build, data sources) | `journal.md:3012` 2026-12-19 — Backup branches deleted; README rewritten | — | — |

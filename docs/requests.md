@@ -787,3 +787,7 @@ After trying image `bac9910-home`:
 - "run a thorough review of all the unpushed commits and push them. make sure none of them
   have any private or personal info." (A one-time permission to push `main`; the `backup/*`
   branches stay local.)
+
+## 2026-12-19 — Delete the backup branches; update the README; the build command
+
+- "delete the backup branches. update the readme too. is the build command just `make image` ?"
