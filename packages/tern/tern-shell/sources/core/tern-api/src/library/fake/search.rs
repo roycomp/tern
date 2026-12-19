@@ -133,10 +133,12 @@ impl FakeLibrary {
                 name(i).unwrap_or_default().to_lowercase(),
             )
         });
-        let mut entries: Vec<SearchEntry> = local
+        // each film once, a shown collection in its films' place (`films`)
+        let found = self.found(local.into_iter().map(|(_, i)| i).collect());
+        let mut entries: Vec<SearchEntry> = found
             .into_iter()
             .take(SEARCH_LOCAL)
-            .map(|(_, i)| SearchEntry::Local(i))
+            .map(SearchEntry::Local)
             .collect();
         if tmdb == TmdbSearch::Done {
             let mut remote = Vec::new();

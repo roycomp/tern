@@ -239,6 +239,9 @@ pub(crate) fn details(t: &TitleMeta) -> Details {
         ratings: ratings(&t.ratings),
         seasons: None,
         last_year: None,
+        versions: Vec::new(),
+        collection: None,
+        in_collection: None,
     }
 }
 

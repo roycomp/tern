@@ -301,6 +301,42 @@
 //! [`LibraryError::NoSuchItem`] for an item that isn't one file (a show's), [`LibraryError::Missing`]
 //! for a file missing, [`LibraryError::Busy`] while too many wait.
 //!
+//! # Versions and collections
+//!
+//! (docs/decisions/0018-versions-and-collections.md) **A film's versions:** its files on the
+//! box that TMDB matched to the same film (and the same part: `cd1` and `cd2` stay two items)
+//! are one film in every row and list: one item, the file of its **version played last**
+//! (else the first in order), whose state is the film's (in progress, watched) and which a
+//! `Play` of the item plays. With two or more, its [`Details::versions`] ([`Item::versions`])
+//! lists them all, in the order to offer them (the plain or theatrical version first, then
+//! by edition, the higher resolution first), each with its own item, label, edition, tags,
+//! resume point and watched mark (kept per file: a `SetWatched` or `ClearResume` of a
+//! version's item is that file's alone); one version alone lists none, so there is nothing
+//! to choose. A file TMDB hasn't matched is its own film. [`LibraryRequest::Details`] of any
+//! version's item answers it with the versions, and so do [`LibraryEvent::Item`] and
+//! [`LibraryEvent::ItemChanged`] of a version: a UI showing the film by another version's item
+//! (its versions name both) takes the film as it is then, and the rows are said changed when
+//! another version comes to stand for the film (one played).
+//!
+//! **Collections:** a film's TMDB collection with two or more of its films on the box is
+//! shown as one **entry** in place of its films, once, in every row and list of films
+//! ([`Row::RecentlyAdded`], [`Row::TopOfYear`], [`Row::TopRated`], [`LibraryRequest::All`] of
+//! films, a search's library half), where the first of its films would be in that order (its
+//! newest's in Recently added, its best's in a Top row; in the list by title at its own name).
+//! The entry is an [`Item`] whose [`Item::collection`] is set ([`Details::collection`]: its
+//! TMDB id, name, overview, how many films it has on the box and in all); its title a
+//! [`Title::Film`] with the collection's name (so a UI that knows no collections shows it as a
+//! film), its artwork the collection's poster, backdrop and logo, its genres its films',
+//! no state of its own. [`LibraryRequest::Details`] of the entry answers it with its films on
+//! the box in release order ([`Collection::members`], each as a row gives a film, with its
+//! versions). A `Play` of the entry plays its film played last while that one isn't watched,
+//! else its first film not watched, else its first; its marks, removal, artwork and file's
+//! information are refused [`LibraryError::NoSuchItem`] (they are its films'). A film of a
+//! shown collection names the entry ([`Details::in_collection`]). The films in progress
+//! ([`Row::Resume`], and [`Row::Continue`] of films) are the films themselves, never their
+//! collection. A collection with one film on the box isn't shown: the film is. Explore and
+//! its [`ExploreItem::in_library`] (a film's own item) are as before.
+//!
 //! # What the core records
 //!
 //! For every file played (through the library or the browser), the core keeps where it
@@ -641,6 +677,58 @@ pub struct Details {
     /// its last episode aired); none while it runs, and none but for an Explore show's
     /// details. With [`Details::year`], its years: "2015–2019", or "2015–" while it runs.
     pub last_year: Option<u16>,
+    /// A film's versions on the box, when it has two or more (the module's comment,
+    /// "Versions and collections"), in the order to offer them; the item's own among them.
+    /// Empty for a film with one version (no choice to offer), and for anything else.
+    pub versions: Vec<Version>,
+    /// A collection's entry: what the collection is (the item stands for it, not for a
+    /// film; [`Item::collection`]). None for anything else.
+    pub collection: Option<Box<Collection>>,
+    /// A film of a collection shown on the box: the collection's entry's item (as rows and
+    /// lists give it in the film's place). None for a film of no collection, or of one with
+    /// one film on the box.
+    pub in_collection: Option<ItemId>,
+}
+
+/// One of a film's versions: one of its files on the box ([`Details::versions`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Version {
+    /// The file's item: played, marked and asked about as any item.
+    pub item: ItemId,
+    /// What tells it from the film's other versions, from its file's name: its edition and
+    /// what its name says of its picture that the others' don't ("Extended", "Director's
+    /// Cut 2160p", "2160p HDR Remux"), else the file's name. The name's own words, for a UI
+    /// to show as they are.
+    pub label: String,
+    /// Its edition, as its file's name says ("Extended", "Director's Cut", "Theatrical").
+    pub edition: Option<String>,
+    /// What its name says of its picture and source, in this order: the resolution
+    /// (`2160p`, `1080p`, `720p`, `576p`, `480p`), `DV`, `HDR10+`, `HDR`, `HLG`, `Remux`, `3D`.
+    pub tags: Vec<String>,
+    /// Its length, once known: from playing it (as `state`'s duration); none before (a UI
+    /// may ask its [`LibraryRequest::FileInfo`]).
+    pub runtime: Option<Duration>,
+    /// Its own resume point and watched mark (kept per file).
+    pub state: UserState,
+}
+
+/// A TMDB collection shown on the box: two or more of its films there ([`Details::collection`]
+/// of its entry).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Collection {
+    /// TMDB's id of the collection (not a film's).
+    pub tmdb_id: u64,
+    /// TMDB's name ("The Loft Collection"), in the library's language.
+    pub name: String,
+    pub overview: Option<String>,
+    /// Its films on the box, each once whatever its versions.
+    pub films: u32,
+    /// The films TMDB counts in it, once the core has its details.
+    pub parts: Option<u32>,
+    /// Its films on the box in release order, each as a row gives a film (with its
+    /// versions): only in the answer to [`LibraryRequest::Details`] of the entry; empty in
+    /// rows and lists.
+    pub members: Vec<Item>,
 }
 
 /// One of a show's seasons on the box, with its episodes in order.
@@ -696,7 +784,21 @@ impl Item {
         }
     }
 
-    /// What it is: a film, an episode, or unknown.
+    /// The collection it is the entry of (the module's comment, "Versions and
+    /// collections"); none for a film or anything else.
+    pub fn collection(&self) -> Option<&Collection> {
+        self.details.as_deref()?.collection.as_deref()
+    }
+
+    /// A film's versions on the box when it has two or more (empty otherwise: nothing to
+    /// choose).
+    pub fn versions(&self) -> &[Version] {
+        self.details
+            .as_deref()
+            .map_or(&[], |d| d.versions.as_slice())
+    }
+
+    /// What it is: a film, an episode, or unknown (a collection's entry: a film).
     pub fn kind(&self) -> ItemKind {
         match self.title {
             Title::Film { .. } => ItemKind::Film,

@@ -64,10 +64,12 @@
 //! [`FakeLibrary::arrive_episodes`] adds the show's next episodes as one arrival.
 
 mod explore;
+mod films;
 mod news;
 mod search;
 mod sonarr;
 
+pub use films::{HARBOUR_SAGA, LANTERN_BAY, LOFT, loft_item};
 pub use sonarr::{SEASONS_PARTLY, SONARR_VERSION};
 
 use std::path::{Path, PathBuf};
@@ -175,6 +177,8 @@ pub struct FakeLibrary {
     sonarr: Option<Vec<(u64, Vec<super::ArrSeason>)>>,
     /// `FileInfo` answers set apart from the made-up ones.
     file_infos: Vec<(ItemId, Result<Box<super::FileInfo>, LibraryError>)>,
+    /// The collections (`films`; none until added).
+    collections: Vec<films::FakeCollection>,
 }
 
 /// What the fake Radarr says of [`REQUEST_THERE`]: downloading.
@@ -353,6 +357,19 @@ const PICTURES: &[(u64, u32, u32, [u8; 3], bool)] = &[
     (85, 185, 278, [140, 120, 140], false),
     (86, 185, 278, [110, 130, 120], false),
     (87, 185, 278, [130, 100, 100], false),
+    // the versions' and collections' films (`films`)
+    (91, 342, 513, [120, 100, 60], false),
+    (92, 1280, 720, [90, 70, 40], false),
+    (93, 342, 513, [160, 60, 60], false),
+    (94, 1280, 720, [120, 40, 40], false),
+    (95, 342, 513, [60, 60, 160], false),
+    (96, 1280, 720, [40, 40, 120], false),
+    (97, 342, 513, [60, 150, 150], false),
+    (98, 1280, 720, [40, 110, 110], false),
+    // "The Loft Trilogy"'s poster, backdrop and logo
+    (99, 342, 513, [140, 50, 90], false),
+    (100, 1280, 720, [100, 30, 60], false),
+    (101, 500, 180, [250, 220, 235], true),
 ];
 
 fn art(poster: u64, backdrop: u64, logo: Option<u64>, still: Option<u64>) -> Option<Box<Artwork>> {
@@ -638,6 +655,7 @@ impl FakeLibrary {
             requested: Vec::new(),
             sonarr: None,
             file_infos: Vec::new(),
+            collections: Vec::new(),
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -887,7 +905,10 @@ impl FakeLibrary {
         if id == show_item() {
             return self.has_show().then(|| self.show());
         }
-        self.entry(id).map(|e| e.item.clone())
+        if let Some(c) = self.shown_collection(id) {
+            return Some(self.collection_item(c, true));
+        }
+        self.entry(id).map(|e| self.film_item(e))
     }
 
     /// The file an item plays (what the fake player is given).
@@ -931,7 +952,7 @@ impl FakeLibrary {
     fn row(&self, row: Row, kind: Kind, limit: u16) -> Result<Vec<Item>, LibraryError> {
         let limit = usize::from(limit.min(MAX_ROW));
         let in_progress = |e: &&Entry| e.item.state.resume.is_some() && !e.item.state.watched;
-        let mut picked: Vec<&Entry> = match (row, kind) {
+        let picked: Vec<&Entry> = match (row, kind) {
             // films have no "next": theirs is the films in progress
             (Row::Resume, _) | (Row::Continue, Kind::Films) => {
                 let mut v: Vec<&Entry> = self.of_kind(kind).filter(in_progress).collect();
@@ -1072,8 +1093,13 @@ impl FakeLibrary {
                 v
             }
         };
-        picked.truncate(limit);
-        Ok(picked.into_iter().map(|e| e.item.clone()).collect())
+        let mut items = match (row, kind) {
+            (Row::Resume | Row::Continue, Kind::Films) => self.films_in_progress(picked),
+            (_, Kind::Films) => self.shelf(picked, false),
+            (_, Kind::Shows) => picked.into_iter().map(|e| e.item.clone()).collect(),
+        };
+        items.truncate(limit);
+        Ok(items)
     }
 
     fn list(&self, kind: Kind, sort: Sort) -> Result<List, LibraryError> {
@@ -1141,14 +1167,10 @@ impl FakeLibrary {
                 ))
             }),
         }
-        Ok(List {
-            truncated: picked.len() > MAX_ITEMS,
-            items: picked
-                .into_iter()
-                .take(MAX_ITEMS)
-                .map(|e| e.item.clone())
-                .collect(),
-        })
+        let mut items = self.shelf(picked, sort == Sort::Title);
+        let truncated = items.len() > MAX_ITEMS;
+        items.truncate(MAX_ITEMS);
+        Ok(List { truncated, items })
     }
 
     /// A UI's request, answered as the core answers it; a `Play` gives `sessions` its open.
@@ -1189,6 +1211,8 @@ impl FakeLibrary {
             LibraryRequest::Play { session, item } => {
                 let item = &if *item == show_item() {
                     self.next_episode().unwrap_or(*item)
+                } else if let Some(c) = self.shown_collection(*item) {
+                    self.collection_pick(c).unwrap_or(*item)
                 } else {
                     *item
                 };
@@ -1198,7 +1222,7 @@ impl FakeLibrary {
                 let (path, resume) = (e.path.clone(), e.item.state.resume);
                 let playing = LibraryEvent::Playing {
                     session: *session,
-                    item: e.item.clone(),
+                    item: self.film_item(e),
                 };
                 let open = PlaybackRequest::Open {
                     session: *session,
@@ -1834,22 +1858,27 @@ impl FakeLibrary {
                 e.item.state.watched = true;
             }
         }
-        let mut out: Vec<CoreEvent> = vec![
-            LibraryEvent::Item {
-                item: e.item.clone(),
-            }
-            .into(),
-        ];
-        // in or out of the row, or to its front
+        let kind = e.kind;
         let in_row = |s: &UserState| s.resume.is_some() && !s.watched;
-        if first || in_row(&was) != in_row(&e.item.state) {
+        let row = first || in_row(&was) != in_row(&e.item.state);
+        let Some(item) = self.item(p.item) else {
+            return Vec::new();
+        };
+        // a film of several versions: the one played stands for it now
+        let versions = first && !item.versions().is_empty();
+        let mut out: Vec<CoreEvent> = vec![LibraryEvent::Item { item }.into()];
+        // in or out of the row, or to its front
+        if row {
             out.push(
                 LibraryEvent::RowChanged {
                     row: Row::Resume,
-                    kind: e.kind,
+                    kind,
                 }
                 .into(),
             );
+        }
+        if versions {
+            out.extend(removed(Kind::Films));
         }
         out
     }
