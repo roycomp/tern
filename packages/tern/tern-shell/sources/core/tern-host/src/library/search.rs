@@ -620,7 +620,7 @@ impl Searcher {
         };
         // a title gone since the index was made is left out
         for target in made.index.find(q, SEARCH_LOCAL) {
-            add_title(lib, &mut found, target)?;
+            add_title(lib, &mut found, &[], target)?;
         }
         Ok(found)
     }
@@ -664,7 +664,7 @@ impl Searcher {
                     InLibrary::Show(g) => (SearchTarget::Show(g), conv::show_item_id(g)),
                 };
                 if !local.has(id) && !extra.has(id) {
-                    let _ = add_title(lib, &mut extra, target);
+                    let _ = add_title(lib, &mut extra, &[local], target);
                 }
                 continue;
             }
@@ -775,11 +775,14 @@ impl Searcher {
     }
 }
 
-/// The library's title `target` added to `found` as its item (a film's file with it); one
-/// gone (or missing) is left out.
+/// The library's title `target` added to `found` as its item (a film's file with it), unless
+/// `found` or `before` has it already; one gone (or missing) is left out. A film comes as the
+/// rows show it (the API's comment, "Versions and collections"): its version that stands for
+/// it, or its shown collection's entry in its place.
 fn add_title(
     lib: &mut Library,
     found: &mut Found,
+    before: &[&Found],
     target: SearchTarget,
 ) -> Result<(), LibraryError> {
     match target {
@@ -787,10 +790,16 @@ fn add_title(
             if let Some((item, missing)) = lib.item(f).map_err(|e| conv::error(&e))?
                 && !missing
             {
-                found
-                    .files
-                    .push((conv::item_id(item.file), item.path.clone()));
-                found.items.push(conv::item(&item));
+                for e in lib.film_entries(vec![item]).map_err(|e| conv::error(&e))? {
+                    let api = conv::entry(&e);
+                    if found.has(api.id) || before.iter().any(|b| b.has(api.id)) {
+                        continue;
+                    }
+                    if let tern_library::store::films::Entry::Film(i) = &e {
+                        found.files.push((conv::item_id(i.file), i.path.clone()));
+                    }
+                    found.items.push(api);
+                }
             }
         }
         SearchTarget::Show(g) => {

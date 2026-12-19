@@ -687,6 +687,11 @@ impl Control for Ctl<'_> {
 
     fn explore_wanted(&mut self) -> Option<ExploreWish> {
         let mut w = self.shared.lock();
+        // the settings changed since the round began (its context is of the old ones: an
+        // Explore list fetched with it would be of the old country): left for the next round
+        if w.generation != self.generation {
+            return None;
+        }
         let (wish, queries) = w.explore.pop_front()?;
         w.exploring = Some(wish);
         self.exploring = Some((wish, queries));
@@ -1336,7 +1341,11 @@ fn tell(notify: &Notify, lib: &mut Library, news: News) {
         // list show it anew
         News::Collection { .. } => return films_changed(notify),
     };
-    tell_group(notify, lib, group, kind);
+    // a film matched to a title with another version on the box, or to a collection shown:
+    // every row of films (it joins them, or makes the collection shown)
+    if tell_group(notify, lib, group, kind) {
+        films_changed(notify);
+    }
 }
 
 /// Every row and the full list of films said to have changed (a collection's entry, or a
@@ -1357,10 +1366,19 @@ pub(super) fn films_changed(notify: &Notify) {
     ));
 }
 
-/// The items of `group` as they are now, each said changed (a show's own item too).
-pub(super) fn tell_group(notify: &Notify, lib: &mut Library, group: GroupId, kind: TitleKind) {
+/// The items of `group` as they are now, each said changed (a show's own item too); whether
+/// one of them is a film with versions or in a collection shown (the rows of films show it
+/// folded).
+pub(super) fn tell_group(
+    notify: &Notify,
+    lib: &mut Library,
+    group: GroupId,
+    kind: TitleKind,
+) -> bool {
+    let mut folded = false;
     for f in lib.files_of_group(group).unwrap_or_default() {
         if let Ok(Some((item, _))) = lib.item(f) {
+            folded |= !item.versions.is_empty() || item.collection.is_some();
             let path = item.path.clone();
             notify(LibraryNote::Event(
                 LibraryEvent::ItemChanged {
@@ -1380,6 +1398,7 @@ pub(super) fn tell_group(notify: &Notify, lib: &mut Library, group: GroupId, kin
             Vec::new(),
         ));
     }
+    folded
 }
 
 #[cfg(test)]

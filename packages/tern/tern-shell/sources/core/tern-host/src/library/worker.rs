@@ -91,6 +91,9 @@ impl Worker {
             } => {
                 let limit = usize::from(limit.min(MAX_ROW));
                 let k = conv::kind(kind);
+                if kind == Kind::Films {
+                    return self.film_row(lib, id, row, limit);
+                }
                 let found = match row {
                     Row::Resume => lib.resume_row(k, limit),
                     Row::RecentlyAdded if kind == Kind::Shows => lib.recent_shows_row(limit),
@@ -125,17 +128,18 @@ impl Worker {
                 sort,
             } => self.shows(lib, id, sort),
             LibraryRequest::All { id, kind, sort } => {
+                // films each once, a shown collection in place of its films
                 let found = order(lib, kind, sort).and_then(|order| {
-                    lib.list(conv::kind(kind), order, MAX_ITEMS + 1)
+                    lib.film_list(order, MAX_ITEMS + 1)
                         .map_err(|e| conv::error(&e))
                 });
                 match found {
-                    Ok(mut stored) => {
-                        let truncated = stored.len() > MAX_ITEMS;
-                        stored.truncate(MAX_ITEMS);
+                    Ok(mut entries) => {
+                        let truncated = entries.len() > MAX_ITEMS;
+                        entries.truncate(MAX_ITEMS);
                         let list = List {
                             truncated,
-                            items: stored.iter().map(conv::item).collect(),
+                            items: entries.iter().map(conv::entry).collect(),
                         };
                         self.tell_with(
                             LibraryEvent::All {
@@ -144,7 +148,7 @@ impl Worker {
                                 sort,
                                 list: Ok(list),
                             },
-                            &stored,
+                            &films_of(&entries),
                         );
                     }
                     Err(e) => self.tell(LibraryEvent::All {
@@ -264,6 +268,9 @@ impl Worker {
             }
             LibraryRequest::Episodes { id, show } => self.episodes(lib, id, show),
             LibraryRequest::Details { id, item } => {
+                if let Some(tmdb) = conv::collection_of_item(item) {
+                    return self.collection(lib, id, item, tmdb);
+                }
                 if let Some(group) = conv::show_of_item(item) {
                     let found = match lib.show(group) {
                         Ok(Some(s)) => Ok(conv::show_item(&s)),
@@ -318,6 +325,68 @@ impl Worker {
         }
     }
 
+    /// A row of films (the API's comment, "Versions and collections"): each film once, a
+    /// shown collection in place of its films; the films in progress as films.
+    fn film_row(&self, lib: &mut Library, id: QueryId, row: Row, limit: usize) {
+        let kind = Kind::Films;
+        let found = match row {
+            // films have no "next": theirs is the films in progress
+            Row::Resume | Row::Continue => lib.resume_films(limit).map(|items| {
+                items
+                    .into_iter()
+                    .map(|i| tern_library::store::films::Entry::Film(Box::new(i)))
+                    .collect()
+            }),
+            Row::RecentlyAdded => lib.recent_films(limit),
+            Row::TopOfYear => return self.top_of_year(lib, id, kind, None, limit),
+            Row::TopRated(w) => return self.top_of_year(lib, id, kind, Some(w), limit),
+        };
+        match found {
+            Ok(entries) => self.tell_with(
+                LibraryEvent::Row {
+                    id,
+                    row,
+                    kind,
+                    items: Ok(entries.iter().map(conv::entry).collect()),
+                },
+                &films_of(&entries),
+            ),
+            Err(e) => self.tell(LibraryEvent::Row {
+                id,
+                row,
+                kind,
+                items: Err(conv::error(&e)),
+            }),
+        }
+    }
+
+    /// A collection's entry with its films on the box, in release order (`Details` of it).
+    fn collection(&self, lib: &mut Library, id: QueryId, item: ItemId, tmdb: i64) {
+        match lib.collection_films(tmdb) {
+            Ok(Some((c, films))) => {
+                let members = films.iter().map(conv::item).collect();
+                self.tell_with(
+                    LibraryEvent::Details {
+                        id,
+                        item,
+                        details: Ok(conv::collection_item(&c, members)),
+                    },
+                    &films,
+                );
+            }
+            Ok(None) => self.tell(LibraryEvent::Details {
+                id,
+                item,
+                details: Err(LibraryError::NoSuchItem),
+            }),
+            Err(e) => self.tell(LibraryEvent::Details {
+                id,
+                item,
+                details: Err(conv::error(&e)),
+            }),
+        }
+    }
+
     /// "Top of the year" (`tern_api::library::Row::TopOfYear`), or "Top rated" in `window`
     /// (`Row::TopRated`, by `explore.top_rated_by`'s score), of `kind` at the wall clock's
     /// now: not yet while no ratings of the kind were fetched; the films' files go with it,
@@ -348,8 +417,8 @@ impl Worker {
         let limit = limit.min(usize::from(MAX_TOP_OF_YEAR));
         let now = (self.wall)();
         let films = |lib: &mut Library| match window {
-            None => lib.top_films(now, limit),
-            Some(w) => lib.top_rated_films(now, conv::window(w), by, limit),
+            None => lib.top_film_entries(now, limit),
+            Some(w) => lib.top_rated_film_entries(now, conv::window(w), by, limit),
         };
         let shows = |lib: &mut Library| match window {
             None => lib.top_shows(now, limit),
@@ -357,14 +426,14 @@ impl Worker {
         };
         match kind {
             Kind::Films => match films(lib) {
-                Ok(stored) => self.tell_with(
+                Ok(entries) => self.tell_with(
                     LibraryEvent::Row {
                         id,
                         row,
                         kind,
-                        items: Ok(stored.iter().map(conv::item).collect()),
+                        items: Ok(entries.iter().map(conv::entry).collect()),
                     },
-                    &stored,
+                    &films_of(&entries),
                 ),
                 Err(e) => answer(Err(conv::error(&e))),
             },
@@ -963,6 +1032,10 @@ impl Worker {
             },
             std::slice::from_ref(&item),
         );
+        // another of a film's versions may stand for it now: every row of films
+        if row && !item.versions.is_empty() {
+            return super::fetcher::films_changed(&self.notify);
+        }
         if row && let Ok(Some(k)) = lib.kind_of(file) {
             self.tell(LibraryEvent::RowChanged {
                 row: Row::Resume,
@@ -1084,6 +1157,13 @@ pub(super) fn resolve(lib: &mut Library, item: ItemId) -> Result<(PathBuf, Item)
     if let Some(group) = conv::show_of_item(item) {
         return next_episode(lib, group);
     }
+    if let Some(tmdb) = conv::collection_of_item(item) {
+        let film = lib
+            .collection_pick(tmdb)
+            .map_err(|e| conv::error(&e))?
+            .ok_or(LibraryError::NoSuchItem)?;
+        return resolve(lib, conv::item_id(film.file));
+    }
     let file = conv::file_id(item).ok_or(LibraryError::NoSuchItem)?;
     match lib.item(file) {
         Ok(Some((_, true))) => Err(LibraryError::Missing),
@@ -1112,6 +1192,17 @@ fn next_episode(
         .or_else(|| eps.first())
         .ok_or(LibraryError::NoSuchItem)?;
     Ok((pick.path.clone(), conv::item(pick)))
+}
+
+/// The films of a row's or a list's entries (their files go with it, for the loop).
+fn films_of(entries: &[tern_library::store::films::Entry]) -> Vec<tern_library::store::Item> {
+    entries
+        .iter()
+        .filter_map(|e| match e {
+            tern_library::store::films::Entry::Film(i) => Some((**i).clone()),
+            tern_library::store::films::Entry::Collection(_) => None,
+        })
+        .collect()
 }
 
 /// Every kind (for the changes a scan makes).

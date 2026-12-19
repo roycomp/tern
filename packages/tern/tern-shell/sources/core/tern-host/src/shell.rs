@@ -2642,8 +2642,9 @@ impl<S: EventSource> Shell<S> {
                 let now = self.clock;
                 match found {
                     Ok((path, playing)) => {
-                        // a show's item plays its next episode: looked up each time
-                        if crate::api::library::show_of_item(item).is_none() {
+                        // a show's item plays its next episode, a collection's one of its films: looked
+                        // up each time
+                        if !crate::api::library::looked_up_each_time(item) {
                             self.items.insert(item, (path.clone(), playing.clone()));
                         }
                         self.play_item(session, item, path, playing, now);

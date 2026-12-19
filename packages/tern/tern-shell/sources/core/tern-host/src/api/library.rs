@@ -20,6 +20,10 @@ use tern_library::store::{self, FileId, Order, PlaceId, PlaceSummary};
 /// A show's item id: this bit and its group's id (a file's id never has it).
 const SHOW_BIT: u64 = 1 << 62;
 
+/// A collection's entry's item id: this bit and the collection's TMDB id (a file's or a
+/// show's id never has it).
+const COLLECTION_BIT: u64 = 1 << 61;
+
 /// The API's id of a library file.
 pub(crate) fn item_id(f: FileId) -> ItemId {
     ItemId(u64::try_from(f.0).unwrap_or(0))
@@ -29,8 +33,27 @@ pub(crate) fn item_id(f: FileId) -> ItemId {
 pub(crate) fn file_id(i: ItemId) -> Option<FileId> {
     i64::try_from(i.0)
         .ok()
-        .filter(|&n| n > 0 && i.0 & SHOW_BIT == 0)
+        .filter(|&n| n > 0 && i.0 & (SHOW_BIT | COLLECTION_BIT) == 0)
         .map(FileId)
+}
+
+/// The item id of a collection's entry.
+pub(crate) fn collection_item_id(tmdb: i64) -> ItemId {
+    ItemId(COLLECTION_BIT | u64::try_from(tmdb).unwrap_or(0))
+}
+
+/// The collection (its TMDB id) of a collection's entry's item id; none for any other.
+pub(crate) fn collection_of_item(i: ItemId) -> Option<i64> {
+    (i.0 & COLLECTION_BIT != 0 && i.0 & SHOW_BIT == 0)
+        .then(|| i64::try_from(i.0 & !COLLECTION_BIT).ok())
+        .flatten()
+        .filter(|&n| n > 0)
+}
+
+/// An item a `Play` of looks up each time (it plays one of its titles: a show's next
+/// episode, a collection's film), never kept as a file.
+pub(crate) fn looked_up_each_time(i: ItemId) -> bool {
+    show_of_item(i).is_some() || collection_of_item(i).is_some()
 }
 
 /// The API's id of a show (its group).
@@ -53,7 +76,7 @@ pub(crate) fn show_item_id(g: GroupId) -> ItemId {
 
 /// The show of a show's item id; none for any other.
 pub(crate) fn show_of_item(i: ItemId) -> Option<GroupId> {
-    (i.0 & SHOW_BIT != 0)
+    (i.0 & SHOW_BIT != 0 && i.0 & COLLECTION_BIT == 0)
         .then(|| group_of(ShowId(i.0 & !SHOW_BIT)))
         .flatten()
 }
@@ -361,6 +384,77 @@ fn artwork(t: &TitleMeta, still: Option<meta::PictureId>) -> Box<Artwork> {
     })
 }
 
+fn user_state(s: &store::State) -> UserState {
+    UserState {
+        resume: if s.watched {
+            None
+        } else {
+            millis(s.position_ms)
+        },
+        duration: s.duration_ms.and_then(millis),
+        watched: s.watched,
+    }
+}
+
+/// A film's version for a UI.
+fn version(v: &store::films::Version) -> api::Version {
+    let state = user_state(&v.state);
+    api::Version {
+        item: item_id(v.file),
+        label: v.label.clone(),
+        edition: v.edition.clone(),
+        tags: v.tags.iter().map(|t| (*t).to_string()).collect(),
+        runtime: state.duration,
+        state,
+    }
+}
+
+/// A shown collection's entry for a UI (the API's comment, "Versions and collections"):
+/// `members`, its films in release order (in the answer to `Details` only).
+pub(crate) fn collection_item(c: &store::films::CollectionEntry, members: Vec<Item>) -> Item {
+    Item {
+        id: collection_item_id(c.tmdb),
+        title: Title::Film {
+            title: c.name.clone(),
+            edition: None,
+            part: None,
+        },
+        year: None,
+        state: UserState::default(),
+        artwork: Some(Box::new(Artwork {
+            poster: c.poster.map(picture_id),
+            backdrop: c.backdrop.map(picture_id),
+            logo: c.logo.map(picture_id),
+            still: None,
+        })),
+        show: None,
+        matched: MatchState::Matched,
+        details: Some(Box::new(Details {
+            title: c.name.clone(),
+            overview: c.overview.clone(),
+            genres: c.genres.clone(),
+            collection: Some(Box::new(api::Collection {
+                tmdb_id: u64::try_from(c.tmdb).unwrap_or(0),
+                name: c.name.clone(),
+                overview: c.overview.clone(),
+                films: c.films,
+                parts: c.parts,
+                members,
+            })),
+            ..Details::default()
+        })),
+        show_details: None,
+    }
+}
+
+/// A row's or a list's entry of films for a UI.
+pub(crate) fn entry(e: &store::films::Entry) -> Item {
+    match e {
+        store::films::Entry::Film(i) => item(i),
+        store::films::Entry::Collection(c) => collection_item(c, Vec::new()),
+    }
+}
+
 /// A library file as the API's item: what it was recognised as, the user's state, and once
 /// matched its details and artwork (an episode's own and its show's).
 pub(crate) fn item(i: &store::Item) -> Item {
@@ -385,20 +479,11 @@ pub(crate) fn item(i: &store::Item) -> Item {
         ),
         Recognised::Unknown { name } => (Title::Unknown { name: name.clone() }, None),
     };
-    let watched = i.state.watched;
     Item {
         id: item_id(i.file),
         title,
         year,
-        state: UserState {
-            resume: if watched {
-                None
-            } else {
-                millis(i.state.position_ms)
-            },
-            duration: i.state.duration_ms.and_then(millis),
-            watched,
-        },
+        state: user_state(&i.state),
         artwork: i
             .title
             .as_ref()
@@ -409,7 +494,11 @@ pub(crate) fn item(i: &store::Item) -> Item {
         },
         matched: match_state(i.group),
         details: match (&i.what, &i.title) {
-            (Recognised::Film(_), Some(t)) => Some(Box::new(details(t))),
+            (Recognised::Film(_), Some(t)) => Some(Box::new(Details {
+                versions: i.versions.iter().map(version).collect(),
+                in_collection: i.collection.as_ref().map(|c| collection_item_id(c.tmdb)),
+                ..details(t)
+            })),
             (Recognised::Episode(e), Some(_)) => i.episode.as_ref().map(|ep| {
                 Box::new(Details {
                     title: ep
@@ -541,6 +630,14 @@ mod tests {
         assert_eq!(file_id(show), None);
         assert_eq!(show_of_item(show), Some(GroupId(5)));
         assert_eq!(show_of_item(ItemId(5)), None);
+        // a collection's entry: neither a file nor a show
+        let entry = collection_item_id(900);
+        assert_eq!(collection_of_item(entry), Some(900));
+        assert_eq!((file_id(entry), show_of_item(entry)), (None, None));
+        assert_eq!(collection_of_item(show), None);
+        assert_eq!(collection_of_item(ItemId(7)), None);
+        assert!(looked_up_each_time(entry) && looked_up_each_time(show));
+        assert!(!looked_up_each_time(ItemId(7)));
         assert_eq!(group_of(show_id(GroupId(5))), Some(GroupId(5)));
         assert_eq!(group_of(ShowId(SHOW_BIT | 5)), None);
     }

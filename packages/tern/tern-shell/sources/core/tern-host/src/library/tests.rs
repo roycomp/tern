@@ -1539,6 +1539,7 @@ fn a_season_is_all_or_nothing() {
 }
 
 mod arr;
+mod films;
 mod hook;
 mod search;
 mod tmdb;
