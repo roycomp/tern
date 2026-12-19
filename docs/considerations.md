@@ -313,3 +313,8 @@ registration vs typed by the user; a listening port on the box.
   name set as type (today's fallback), or the first film's logo (wrong for most series).
   - 2026-12-19, the user: "keep as is for now": collections keep their name as text; no
     fanart.tv for now.
+- 2026-12-19, settled: the player thread no longer wakes at idle (28b778b); shares at boot:
+  mounts wait for an address and a warm-up retries (f5e7c77), the core checks a share that
+  isn't up every 10 s for 3 minutes after start without showing it offline (shell-dev).
+  Open with the user: read every film's length (not only films with 2+ versions); the
+  3-minute/10-second numbers; MXF left out of FFmpeg's formats.

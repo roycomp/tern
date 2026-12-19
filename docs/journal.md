@@ -3161,3 +3161,22 @@ for a new session now says `CLAUDE.md` is already loaded.
   (read-only), a crafted umask-077 image refused.
 - Researched, not built: file-level tryboot (A/B) on the one FAT partition.
 - Logs: 2026-12-19-update-gate.md, 2026-12-19-tryboot-research.md.
+
+## 2026-12-19 — The no-screen list done
+
+- os-dev: f5e7c77 share mounts wait for an address (`tern-share-wait`, 30 s) and
+  `tern-sources warm` retries for 90 s, never blocking boot; folders Tern creates are
+  recorded and only those, unmounted and empty, are removed. c1c8cc3 tern-shell's
+  bounding set is CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH (untested on the Pi: a
+  "drmSetMaster failed" would mean adding CAP_SYS_ADMIN back). 7e56eb2 build paths remapped
+  out of the binary.
+- media-dev: 3d35cea FFmpeg opens only listed demuxers (checked before any demuxer reads;
+  also `format_whitelist`; protocols stay `fd`); MXF out. 28b778b the player thread blocks
+  until there's work (200 idle wakeups per 10 s to 0; commands answered in 0.27 ms).
+- shell-dev: d450dc1, d7561bc, 2b6d527, 265dea5, 76dd7e8: versions' lengths read by the
+  probe after each TMDB round (films with 2+ versions; schema 17); network places not up in
+  the first 3 minutes checked every 10 s, not shown offline; seven flaky tests fixed at
+  their causes (a lost Scan in the scanner, a UI-wait race, a queue of two, "Text file
+  busy" scripts, a port number containing an id): 13 of 30 loaded runs failed before, 0 of
+  30 twice after; the suite 1860 passed twice under load.
+- Logs: 2026-12-19-noscreen-core.md, -noscreen-media.md.
