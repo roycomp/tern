@@ -868,3 +868,9 @@ After trying image `bac9910-home`:
   session to be able to pick up seamlessly. The key is to be concise and short but keep all
   relevant information. /handoff should also automatically run / clear and paste in the
   handover note into the new session."
+
+## 2026-12-19 — /handoff's note isn't shown
+
+- "i am not seeing anything get pasted in, but the handoff note does get renamed from
+  handoff-next.md to handoff-last.md. fix this. it should also get picked up when i launch
+  claude again, but again nothing gets pasted, it only gets renamed." (Done.)

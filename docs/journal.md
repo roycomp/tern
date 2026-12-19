@@ -3198,3 +3198,9 @@ for a new session now says `CLAUDE.md` is already loaded.
   `docs/logs/handoff-next.md` (gitignored); a SessionStart hook in `.claude/settings.json`
   (`startup|clear`) prints it into the new session and moves it to `handoff-last.md`, so it's
   pasted once. A skill can't run `/clear` itself: the user types it after `/handoff`.
+- 2026-12-19: handover note written (docs/logs/handoff-next.md).
+- Fix, the note was never seen on screen: a SessionStart hook's plain stdout goes only into
+  Claude's context. The hook now returns JSON (built with `jq`) with the note in both
+  `systemMessage` (shown to the user) and `additionalContext` (read by Claude), and renames the
+  file only once `jq` succeeded. Checked in a real `claude` under tmux: the note shows at start
+  and after `/clear`. Claude Code caps each of the two strings at 10,000 characters.

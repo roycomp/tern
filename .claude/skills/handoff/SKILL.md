@@ -5,8 +5,9 @@ disable-model-invocation: true
 ---
 
 Write the handover note for the next session to `docs/logs/handoff-next.md` (gitignored; overwrite
-it). A SessionStart hook in `.claude/settings.json` pastes it into the next session on `/clear` or
-a new start, then moves it to `docs/logs/handoff-last.md`.
+it). A SessionStart hook in `.claude/settings.json` gives it to the next session on `/clear` or a
+new start, on screen and in Claude's context (at most 10,000 characters), then moves it to
+`docs/logs/handoff-last.md`.
 
 The note is for Claude, not the user. Short: at most about 40 lines, terse bullets, no prose, no
 recap of what CLAUDE.md, memory or `docs/` already say. Keep every fact the next session would
