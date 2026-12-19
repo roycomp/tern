@@ -1001,7 +1001,8 @@ view should slide up to the top and the description expand to its full text. the
 details should slide up from below and take up half the screen."). As built:
 
 - **One screen in two halves, all of it at once**: nothing scrolls and no key is needed
-  to see any of it. Reached by the hero's Details (or OK on a film's tile).
+  to see any of it. Reached only by a Details button (2026-12-19, below: "Details only by
+  Details").
 - **The top half**: the logo's box at 64 px (inside the safe area; the bars hidden), the
   facts line with its ratings on the content's whole width (96 to 1824), the **whole
   overview** wrapped to the content's width (1728 px), as many lines as the half holds over
@@ -1028,14 +1029,90 @@ details should slide up from below and take up half the screen."). As built:
   come in one after another); the buttons ride under it. At the same time the pane
   **comes up from below the frame** into the bottom half: it moves, it doesn't fade
   (`Layer::rises`).
-- **Back** runs it backwards: the pane goes down out of the frame (`View::blend` sinks the
-  screen's pane, kept until it is out), the cluster slides back down to the hero's place,
-  the overview closes to its two lines, Options becomes Details again.
+- **Back** runs it backwards: the pane goes down out of the frame, the cluster slides back
+  down to the hero's place, the overview closes to its two lines, Options becomes Details
+  again; frame for frame the opening's frames in reverse order (below, "Back is the
+  opening run backwards").
 - **Up and Down do nothing** on the screen (nothing is above or below the buttons; the
   focus stays where it is). Left and Right move between Play and Options, OK acts (Options
   opens the film's Options menu, as before), Play plays, Back leaves.
-- **No cast row**: the core's credits are left as they are (Explore's people line names the
-  cast); the screen shows no portraits and asks for none.
+- **No cast row**: the core's credits are left as they are (an Explore title's pane names
+  its cast, "With"); the screen shows no portraits and asks for none.
 - **A show's screen** has no information part yet: its screen is the seasons and episodes
   list, with no buttons to scroll down from; its creators and cast would need a place of
   their own there (open, below).
+
+### Details only by Details, sliding both ways (the user, 2026-12-19)
+
+"apply the same behaviour of the details page to everywhere else where its applicable. also
+fix that the slide back when leaving the details page, like when pressing the back button,
+is janky. it should be a smooth slide too, reverse of what it did to open the details page."
+Then: "selecting a movie or episode in the library or in explore should never automatically
+take me to the details page. it should show what it did before. the details page should
+only show when the details button is pressed, never automatically. when a title is
+selected, depending on context, it will either resume, continue next episode, or show the
+hero view for that title, with play and details buttons, as they have been. in the details
+view, which should do the sliding animation not the fading one, should have the layout i
+described earlier. the two buttons should be play and options."
+
+- **Selecting a title** does what it did: a film in progress resumes, an episode plays, a
+  show opens its seasons and episodes; any other film opens **the title's hero**: its
+  backdrop over the frame (cross-fading in, as a change of screen does), its cluster where
+  Home's hero has it with the rows peeking (logo or title, facts and ratings, two lines of
+  overview), **Play** (Resume) and **Details**, the focus on Play. Rows, the full list,
+  Search's results and Explore's posters alike. An Explore poster or a TMDB result not in
+  the library opens its own hero the same way: **Request** (the instance's state, as
+  before), Request more for a show with seasons not all there, **Details**, the "Not in
+  your library" capsule, and the request's line under them.
+- **The details open only by a Details button**: a hero's (Movies', TV's, Explore's) or a
+  title's hero's. Always the slide, never a fade: the cluster rises into the top half as
+  the overview opens to its whole, the pane comes up from below the frame into the bottom
+  half, Details becomes Options, on the hero's spring (`View::openness`). From a title's
+  hero it all happens on the one screen (nothing cross-fades, `DetailView::open`,
+  `ExploreDetail::open`); from Home's or Explore's hero the hero's cluster is held through
+  the change of screen (`View::morph_held`), the bars, rows and backdrop cross-fading round
+  it.
+- **Back** from the details: the slide run backwards, to the hero it came from (a title's
+  hero, or Home's or Explore's with the focus on Details); Back from a title's hero leaves
+  it as before (a cross-fade). Back, or Details again, part way through either slide turns
+  it round from where it is, at the speed it had (`View::run_morph`).
+- **The buttons on the details**: Play (Resume) and Options for a film. For a title not in
+  the library (nothing to play) the title hero's first button, Request, stays, and Details
+  becomes Options; Options there has nothing to set ("A title not in your library has no
+  options"). From Explore's own hero (Play dimmed, Details) its Play and Details go out over
+  the first third of the slide and Request, Options and the capsule come in over the middle
+  third, so the two rows are never drawn over each other. *Open*: whether the user wants a
+  dimmed Play there instead of Request, and what Options should hold for such a title.
+- **An Explore title's details** (not in the library): the top half as a film's (its title
+  in large type, it has no logo; facts and ratings on the whole width; the whole overview),
+  the bottom half a pane of two columns: **the film** or **the show** (Directors, Writers,
+  Runtime, Released, Rated, or Created by, Seasons, Aired "2019–2023", Rated; then With, the
+  first six of the cast; Ratings), "Asking TMDB…" until TMDB's details come (or why they
+  can't); and **your request**: Radarr's (Sonarr's) state ("Requested", "Downloading 45%")
+  and its line. The seasons' list for a show opens under the buttons, over the pane. The
+  hero's words keep what the screen learnt of the title (`ExploreView::last_details`), so
+  going back changes no word.
+- **A show from a hero's Details** (Explore's TV half; TV's hero when it shows a show): the
+  hero's cluster lifts towards the top as it fades out (gone at 70 % of the way) while the
+  episodes' list comes up from below the frame into its place; the bar of seasons and its
+  bubbles cross-fade in where Home's bars were. Back: the list goes down out of the frame,
+  the cluster comes down fading in. A show opened from a tile cross-fades as before.
+
+**Back is the opening run backwards** (what made it jank, 2026-12-19): Back drew the hero
+under a fade meant for the page passing under the bar, so the logo's top half vanished at
+the first frame and came back as it slid down; the pane sank from a still picture of the
+last frame on a longer path than it rose on; the morph's spring called itself settled 5 %
+from its end (a 0-to-1 value given a pixel's tolerance), so the last ~27 px of both slides
+were a jump; the haze under the words grew to the screen's width the moment a wider line
+came in and shrank back at the last frame; and Back part way through the opening restarted
+the morph from fully open. Now the cluster and the pane are drawn live at every frame from
+how far open the screen is (the screen going is kept and drawn as it goes,
+`View::closing`); the morph's spring rests within a ten-thousandth (`Spring::fraction`);
+the haze's size goes from the card's to the screen's with the overview's growth; a morph
+turned round goes back from where it is with its speed. Tests
+(`layout/tests.rs`): the close sampled a millisecond a frame, each shared rectangle (Play,
+Options, the haze, the pane) moving one way, never more in a millisecond than the spring's
+peak speed allows, the cluster and pane never faded; every 7th frame of the close equal to
+the opening's frame as far open, to a hundredth of a pixel; the last frame equal to the
+card; the same for Back part way through the opening and Details part way through going
+back, and for a tile's title hero and its Details.
