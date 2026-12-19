@@ -207,7 +207,12 @@ fn add_series(
         Value::Bool(inst.search_on_add),
     );
     let options = match which {
-        seasons::Pick::All => vec![("monitor".into(), Value::String("all".into())), search],
+        // seasons to come monitored too (what "All" promises; v3 has no such field and
+        // ignores it)
+        seasons::Pick::All => {
+            body.set("monitorNewItems", Value::String("all".into()));
+            vec![("monitor".into(), Value::String("all".into())), search]
+        }
         // the seasons' own flags: episodes follow them (Sonarr's options of old, which v3
         // and v4 both take), seasons to come not monitored
         seasons::Pick::Only(_) => {

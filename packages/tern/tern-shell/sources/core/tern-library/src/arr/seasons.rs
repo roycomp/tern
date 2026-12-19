@@ -6,7 +6,8 @@
 //! (`GET /api/v3/series/lookup?term=tvdb:<id>`, as for a whole show).
 //!
 //! - **A show Sonarr hasn't** ([`Pick::All`]): added as a whole show's request adds it
-//!   (`addOptions.monitor: all`: every season but the specials, and those to come).
+//!   (`addOptions.monitor: all`: every season but the specials; `monitorNewItems: all`:
+//!   and those to come).
 //!   [`Pick::Only`]: the lookup's `seasons` each `monitored` as picked (the specials only if
 //!   picked), `monitorNewItems: none` (a season to come isn't monitored), and `addOptions`
 //!   without a `monitor` (Sonarr then makes each episode follow its season's flag: its
@@ -14,8 +15,9 @@
 //!   setting says. None of the picked seasons the show's: [`Fail::NoMatch`], nothing sent.
 //! - **A show Sonarr has** (the lookup's `id` above 0): `GET /api/v3/series/<id>`; the picked
 //!   seasons ([`Pick::All`]: every one but the specials) set `monitored`, and the show too if
-//!   it wasn't; nothing else of the object changed, nothing ever set unmonitored. Only if a
-//!   flag changed: `PUT /api/v3/series/<id>` with it, and `GET /api/v3/series/<id>` again,
+//!   it wasn't; for [`Pick::All`], `monitorNewItems` set `all` too where the series has the
+//!   field (v4; a one-season add left it `none`); nothing else of the object changed,
+//!   nothing ever set unmonitored. Only if a flag changed: `PUT /api/v3/series/<id>` with it, and `GET /api/v3/series/<id>` again,
 //!   which must show those flags set (else [`Fail::Unreachable`], nothing searched). Then,
 //!   when the setting says to search, `POST /api/v3/command`: `SeasonSearch` (`seriesId`,
 //!   `seasonNumber`) for each season picked, at most [`SEASON_SEARCHES`] (more, or
@@ -94,7 +96,11 @@ fn monitor(
     if wanted.is_empty() {
         return Err(Fail::NoMatch);
     }
-    let changed = set_monitored(&mut show, &wanted);
+    let all = matches!(which, Pick::All);
+    let mut changed = set_monitored(&mut show, &wanted);
+    if all {
+        changed |= set_new_items(&mut show);
+    }
     if changed {
         let resp = call(t, &ArrRequest::put(&target, show.to_text().into_bytes()))?;
         match resp.status {
@@ -104,7 +110,7 @@ fn monitor(
         }
         // read back: the flags must be set now
         let after = series(t, &target, id)?;
-        if !monitored(&after, &wanted) {
+        if !monitored(&after, &wanted) || (all && !new_items(&after)) {
             return Err(Fail::Unreachable);
         }
     }
@@ -192,6 +198,24 @@ fn set_monitored(show: &mut Value, wanted: &[u16]) -> bool {
         }
     }
     changed
+}
+
+/// The series' seasons to come monitored (`monitorNewItems: all`) where it has the field
+/// (Sonarr v4; v3 has none): whether it changed.
+fn set_new_items(show: &mut Value) -> bool {
+    if show.get("monitorNewItems").is_none() || new_items(show) {
+        return false;
+    }
+    show.set("monitorNewItems", Value::String("all".into()));
+    true
+}
+
+/// Whether the series' seasons to come are monitored, or it has no such field (v3).
+fn new_items(show: &Value) -> bool {
+    match show.get("monitorNewItems") {
+        None => true,
+        Some(v) => v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("all")),
+    }
 }
 
 /// Whether the show and each season `wanted` are monitored.

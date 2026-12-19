@@ -232,7 +232,11 @@ fn all_seasons_of_a_show_not_there_is_the_whole_show_s_request() {
     let body = &t.sent(Method::Post)[0].1;
     let options = body.get("addOptions").expect("addOptions");
     assert_eq!(options.get("monitor").and_then(Value::as_str), Some("all"));
-    assert_eq!(body.get("monitorNewItems"), None);
+    assert_eq!(
+        body.get("monitorNewItems").and_then(Value::as_str),
+        Some("all"),
+        "and the seasons to come"
+    );
     // the lookup's own flags are left to Sonarr's `monitor: all`
     assert_eq!(monitored_seasons(body), vec![1, 2]);
 }
@@ -388,4 +392,92 @@ fn a_refused_command_gives_its_message() {
     t.command = 400;
     let got = request_seasons(&mut t, &instance(true), TVDB, &Pick::Only(vec![1]));
     assert_eq!(got, Err(Fail::Refused("400".into())));
+}
+
+/// `SERIES` with its `monitorNewItems` as given (none: the field taken out, as Sonarr v3).
+fn series_with_new_items(value: Option<&str>) -> Value {
+    let mut v = series();
+    match value {
+        Some(x) => v.set("monitorNewItems", Value::String(x.into())),
+        None => v.remove("monitorNewItems"),
+    }
+    v
+}
+
+#[test]
+fn all_seasons_of_a_show_added_one_season_at_a_time_take_the_seasons_to_come() {
+    // a one-season add left `none`: All sets `all`, with the seasons' flags and nothing else
+    let before = series_with_new_items(Some("none"));
+    let mut t = Sonarr::new(LOOKUP_THERE, &before.to_text());
+    let got = request_seasons(&mut t, &instance(true), TVDB, &Pick::All);
+    assert_eq!(got, Ok(Outcome::Added));
+    let put = &t.sent(Method::Put)[0].1;
+    assert_eq!(
+        put.get("monitorNewItems").and_then(Value::as_str),
+        Some("all")
+    );
+    assert_eq!(monitored_seasons(put), vec![1, 2]);
+    let mut a = without_flags(put);
+    let mut b = without_flags(&before);
+    a.remove("monitorNewItems");
+    b.remove("monitorNewItems");
+    assert_eq!(a, b, "only the flags and monitorNewItems differ");
+    // read back before the search
+    let methods: Vec<Method> = t.seen.iter().map(|r| r.method).collect();
+    assert_eq!(
+        methods,
+        vec![
+            Method::Get,
+            Method::Get,
+            Method::Put,
+            Method::Get,
+            Method::Post
+        ]
+    );
+    t.harmless(&before);
+    // every season monitored already, the seasons to come not: still a PUT of that alone
+    let mut v = series_with_new_items(Some("none"));
+    if let Value::Object(m) = &mut v
+        && let Some((_, Value::Array(seasons))) = m.iter_mut().find(|(k, _)| k == "seasons")
+    {
+        for s in seasons.iter_mut().skip(1) {
+            s.set("monitored", Value::Bool(true));
+        }
+    }
+    let mut t = Sonarr::new(LOOKUP_THERE, &v.to_text());
+    let got = request_seasons(&mut t, &instance(false), TVDB, &Pick::All);
+    assert_eq!(got, Ok(Outcome::Added));
+    let put = &t.sent(Method::Put)[0].1;
+    let mut expected = v.clone();
+    expected.set("monitorNewItems", Value::String("all".into()));
+    assert_eq!(put, &expected);
+    // the change not read back: no search
+    let mut t = Sonarr::new(LOOKUP_THERE, &before.to_text());
+    t.deaf = true;
+    let got = request_seasons(&mut t, &instance(true), TVDB, &Pick::All);
+    assert_eq!(got, Err(Fail::Unreachable));
+    assert!(t.sent(Method::Post).is_empty());
+}
+
+#[test]
+fn some_seasons_leave_the_seasons_to_come_and_a_v3_series_gets_no_new_field() {
+    // Only: `none` kept as it was
+    let before = series_with_new_items(Some("none"));
+    let mut t = Sonarr::new(LOOKUP_THERE, &before.to_text());
+    let got = request_seasons(&mut t, &instance(false), TVDB, &Pick::Only(vec![2]));
+    assert_eq!(got, Ok(Outcome::Added));
+    let put = &t.sent(Method::Put)[0].1;
+    assert_eq!(
+        put.get("monitorNewItems").and_then(Value::as_str),
+        Some("none")
+    );
+    assert_eq!(without_flags(put), without_flags(&before));
+    // Sonarr v3 (no such field): All adds none, and the read-back doesn't ask for it
+    let before = series_with_new_items(None);
+    let mut t = Sonarr::new(LOOKUP_THERE, &before.to_text());
+    let got = request_seasons(&mut t, &instance(false), TVDB, &Pick::All);
+    assert_eq!(got, Ok(Outcome::Added));
+    let put = &t.sent(Method::Put)[0].1;
+    assert_eq!(put.get("monitorNewItems"), None);
+    assert_eq!(without_flags(put), without_flags(&before));
 }

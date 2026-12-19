@@ -65,7 +65,10 @@ shares Tern reads; they take a title by its id over an HTTP API (v3) with an API
    lists, files, monitored, downloading, `complete`), Sonarr's, else TMDB's (one more GET
    of TMDB, kept an hour) while Sonarr hasn't the show; a season not `complete` is one to
    offer under "Request more". Seasons go by Sonarr's (TVDB's) numbers, which TMDB's match
-   for most shows.
+   for most shows. `All` sets `monitorNewItems: all` too (on an add, and on a show Sonarr
+   has, in the same read-modify-`PUT`; an `Only` add sets `none`). That an add with no
+   `addOptions.monitor` makes each episode follow its season's flag is proven against the
+   fake only: to be confirmed on a real Sonarr.
 
 ## Consequences
 
