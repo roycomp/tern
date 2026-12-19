@@ -26,7 +26,12 @@ Extends [ADR-0013](0013-the-library.md) (the library).
      says of its picture that the film's other versions' names don't (`2160p`, `1080p`, …,
      `DV`, `HDR10+`, `HDR`, `HLG`, `Remux`, `3D`); else the file's name without extension;
      the file's name too when two labels would be the same;
-   - its own resume point and watched mark (kept per file, as before).
+   - its own resume point and watched mark (kept per file, as before);
+   - its **length** (`Version::runtime`), read by the file's probe (the one a UI's `FileInfo`
+     uses: one file at a time, at nice 19) in the background after the TMDB thread's rounds,
+     for every version of a film with two or more on the box (a film alone has TMDB's
+     runtime), never while a file plays; kept with the file's size and time (a file
+     changed is read again; schema step 17); the length a file played with is the fallback.
    **Order** (stable, as offered): the plain or theatrical version first, then by edition
    name; within an edition the higher resolution first; then by file name.
    **The version that stands for the film** (its item, state, "Resume" and what a `Play`
@@ -71,7 +76,9 @@ Extends [ADR-0013](0013-the-library.md) (the library).
 
 - A plain version beside edition versions is labelled by its file name: say "Theatrical"
   instead?
-- A version's runtime is known once it was played (or its file's information asked): probe
-  each version at scan time?
+- ~~A version's runtime is known once it was played: probe each version at scan time?~~
+  Done 2026-12-19 (the main session's brief): the versions of films with two or more are
+  read in the background (item 1); single films are not (TMDB's runtime; a read per file
+  over a share would cost each film's opening on the server, for a length TMDB has).
 - Collections' logos from `/collection/{id}/images` are read when TMDB gives them; whether it
   does for collections is to be seen on the box.

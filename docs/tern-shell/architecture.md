@@ -1815,7 +1815,11 @@ a share.
   order; its `Play` is looked up each time (`collection_pick`). The TMDB thread asks a shown
   collection's `/collection/{id}` and its images after the seasons (`News::Collection`: every
   row and the list of films said changed, as after a version played first or a film matched
-  into a version or a shown collection).
+  into a version or a shown collection). After each of its rounds it reads the length of
+  every version of a film with two or more not read yet (`tern-host`'s `library::runtimes`:
+  the file's probe, one file at a time at nice 19, in the queue a UI's `FileInfo` waits in;
+  schema step 17: `runtimes`, each length kept with the file's size and time), stepping back
+  while a file plays or a round would start, and going on once the file stops.
 - The settings: `library.tmdb_key` and `library.mdblist_key` (a `Secret`: a UI sees only
   whether it is set and its last 4 characters, from 12 characters on; never logged, never in
   `describe`), their starting values from `/usr/share/tern-shell/keys.conf` (os-dev writes it

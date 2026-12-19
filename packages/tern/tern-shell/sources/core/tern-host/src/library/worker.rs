@@ -524,6 +524,7 @@ impl Worker {
                 path: stored.path,
                 size: stored.size,
                 mtime_ns: stored.mtime_ns,
+                reply: None,
             };
             match &self.probe {
                 Some(p) => p.ask(job),

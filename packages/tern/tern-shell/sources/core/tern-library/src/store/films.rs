@@ -47,6 +47,19 @@ pub struct Version {
     /// What tells it from the film's other versions ([`versions::labels`]).
     pub label: String,
     pub state: State,
+    /// Its length as its file's probe read it ([`Library::versions_to_probe`]), while the
+    /// file is as it was then; none before, or when it has none.
+    pub runtime_ms: Option<i64>,
+}
+
+/// A version whose length isn't known yet, for the probe ([`Library::versions_to_probe`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToProbe {
+    pub file: FileId,
+    /// The file's full path on the box.
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime_ns: i64,
 }
 
 /// The collection a film belongs to, when it is shown (two or more of its films on the box).
@@ -188,6 +201,7 @@ fn versions_in_order(files: &[Item]) -> (Vec<Version>, usize) {
             tags: versions::quality_tags(&names[i]),
             label: labels[i].clone(),
             state: files[i].state,
+            runtime_ms: None,
         })
         .collect();
     let stands = ordered
@@ -436,7 +450,9 @@ impl Library {
                 .map(|f| f.iter().filter(|i| key_of(i) == key).cloned().collect())
                 .unwrap_or_default();
             item.versions = if files.len() >= 2 {
-                versions_in_order(&files).0
+                let mut versions = versions_in_order(&files).0;
+                self.fill_runtimes(&mut versions)?;
+                versions
             } else {
                 Vec::new()
             };
@@ -509,7 +525,8 @@ impl Library {
             };
             let mut item = item;
             if files.len() >= 2 {
-                let (versions, stands) = versions_in_order(&files);
+                let (mut versions, stands) = versions_in_order(&files);
+                self.fill_runtimes(&mut versions)?;
                 let file = versions[stands].file;
                 if let Some(rep) = files.into_iter().find(|f| f.file == file) {
                     item = rep;
@@ -678,6 +695,76 @@ impl Library {
         let all = None;
         let kept = slots(items, shown, true, false, files.len());
         self.entries(kept, all, shown)
+    }
+
+    /// The versions' lengths their files' probes read, while each file is as it was then.
+    fn fill_runtimes(&mut self, versions: &mut [Version]) -> Result<()> {
+        for v in versions {
+            v.runtime_ms = self
+                .stmt(
+                    "SELECT x.runtime_ms FROM runtimes x JOIN files f ON f.id = x.file \
+                     WHERE x.file = ?1 AND x.size = f.size AND x.mtime = f.mtime",
+                )?
+                .query(&[Value::Int(v.file.0)], |r| r.opt_int(0))?
+                .into_iter()
+                .next()
+                .flatten();
+        }
+        Ok(())
+    }
+
+    /// At most `limit` files whose length the probe hasn't read as they are now, of the films
+    /// with two or more versions on the box (the module's comment: one title and part), the
+    /// files there only; in the order they came to the store.
+    pub fn versions_to_probe(&mut self, limit: usize) -> Result<Vec<ToProbe>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        Ok(self
+            .stmt(
+                "SELECT f.id, p.root, f.path, f.size, f.mtime FROM files f \
+                 JOIN places p ON p.id = f.place JOIN recognised r ON r.file = f.id \
+                 JOIN groups g ON g.id = r.grp JOIN titles t ON t.id = g.title \
+                 WHERE f.missing_since IS NULL AND r.kind = 1 AND g.state = 1 AND t.kind = 1 \
+                 AND NOT EXISTS (SELECT 1 FROM runtimes x WHERE x.file = f.id \
+                     AND x.size = f.size AND x.mtime = f.mtime) \
+                 AND EXISTS (SELECT 1 FROM files f2 JOIN recognised r2 ON r2.file = f2.id \
+                     JOIN groups g2 ON g2.id = r2.grp \
+                     WHERE f2.id <> f.id AND f2.missing_since IS NULL AND r2.kind = 1 \
+                     AND g2.state = 1 AND g2.title = t.id AND r2.part IS r.part) \
+                 ORDER BY f.id LIMIT ?1",
+            )?
+            .query(&[Value::Int(limit)], |r| {
+                Ok(ToProbe {
+                    file: FileId(r.int(0)?),
+                    path: super::full_path(&r.blob(1)?, &r.blob(2)?),
+                    size: u64::try_from(r.int(3)?).unwrap_or(0),
+                    mtime_ns: r.int(4)?,
+                })
+            })?)
+    }
+
+    /// Keeps `file`'s length as its probe read it at `size` and `mtime_ns` (none: it has
+    /// none); false, nothing kept, when the file is no longer so (changed or gone since).
+    pub fn put_runtime(
+        &mut self,
+        file: FileId,
+        size: u64,
+        mtime_ns: i64,
+        runtime_ms: Option<i64>,
+    ) -> Result<bool> {
+        let n = self
+            .stmt(
+                "INSERT INTO runtimes (file, size, mtime, runtime_ms) \
+                 SELECT id, size, mtime, ?4 FROM files WHERE id = ?1 AND size = ?2 AND mtime = ?3 \
+                 ON CONFLICT (file) DO UPDATE SET size = excluded.size, mtime = excluded.mtime, \
+                 runtime_ms = excluded.runtime_ms",
+            )?
+            .execute(&[
+                Value::Int(file.0),
+                Value::Int(i64::try_from(size).unwrap_or(i64::MAX)),
+                Value::Int(mtime_ns),
+                runtime_ms.map_or(Value::Null, Value::Int),
+            ])?;
+        Ok(n > 0)
     }
 
     /// A shown collection and its films on the box in release order (the earliest first;

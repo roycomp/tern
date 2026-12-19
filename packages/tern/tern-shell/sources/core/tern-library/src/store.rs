@@ -408,6 +408,15 @@ pub const MIGRATIONS: &[&str] = &[
     ) STRICT;
     UPDATE groups SET tried = NULL WHERE state = 1 AND kind = 1;
     UPDATE titles SET fetched = 0 WHERE kind = 1;",
+    // 17: a film's versions' lengths as the file's probe read them (ADR-0018), each with
+    // the size and time it was read at (a file changed since is read again); no length:
+    // read, and it has none (not media)
+    "CREATE TABLE runtimes (
+        file INTEGER PRIMARY KEY REFERENCES files (id) ON DELETE CASCADE,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        runtime_ms INTEGER
+    ) STRICT;",
 ];
 
 /// The connection's settings, at every open.
@@ -610,15 +619,20 @@ fn small<T: TryFrom<i64>>(v: Option<i64>) -> Option<T> {
     v.and_then(|v| T::try_from(v).ok())
 }
 
-fn read_item(r: &sqlite::Row<'_>) -> sqlite::Result<Item> {
-    let root = r.blob(1)?;
-    let rel = r.blob(2)?;
-    let mut full = root;
+/// A file's full path: its place's root and its path there.
+fn full_path(root: &[u8], rel: &[u8]) -> PathBuf {
+    let mut full = root.to_vec();
     if !full.ends_with(b"/") {
         full.push(b'/');
     }
-    full.extend_from_slice(&rel);
-    let path = PathBuf::from(OsString::from_vec(full));
+    full.extend_from_slice(rel);
+    PathBuf::from(OsString::from_vec(full))
+}
+
+fn read_item(r: &sqlite::Row<'_>) -> sqlite::Result<Item> {
+    let root = r.blob(1)?;
+    let rel = r.blob(2)?;
+    let path = full_path(&root, &rel);
     let ids = Ids {
         tmdb: small(r.opt_int(15)?),
         imdb: r.opt_text(16)?,

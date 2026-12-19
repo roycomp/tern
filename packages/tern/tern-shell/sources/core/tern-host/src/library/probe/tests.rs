@@ -287,6 +287,7 @@ impl Rig {
                 path: PathBuf::from(path),
                 size,
                 mtime_ns: 1_000,
+                reply: None,
             })
             .expect("asked");
         loop {
@@ -379,6 +380,7 @@ fn a_full_queue_is_busy() {
         path: PathBuf::from(PATH),
         size: 1,
         mtime_ns: 1,
+        reply: None,
     };
     let answers: Vec<_> = (1..=PROBE_JOBS as i64 + 3)
         .map(|n| r.ask.ask(job(n)))

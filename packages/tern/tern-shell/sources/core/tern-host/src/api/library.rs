@@ -404,7 +404,8 @@ fn version(v: &store::films::Version) -> api::Version {
         label: v.label.clone(),
         edition: v.edition.clone(),
         tags: v.tags.iter().map(|t| (*t).to_string()).collect(),
-        runtime: state.duration,
+        // as its file's probe read it, else as it played
+        runtime: v.runtime_ms.and_then(millis).or(state.duration),
         state,
     }
 }

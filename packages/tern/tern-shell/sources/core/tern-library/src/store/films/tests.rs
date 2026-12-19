@@ -428,7 +428,8 @@ fn schema_16_fetches_every_film_again_for_its_collection() {
     Connection::open_writable(&s.0)
         .expect("open")
         .execute_batch(
-            "DROP TABLE collections;
+            "DROP TABLE runtimes;
+             DROP TABLE collections;
              DROP INDEX titles_by_collection;
              ALTER TABLE titles DROP COLUMN collection;
              PRAGMA user_version = 15;",
@@ -515,4 +516,77 @@ fn a_row_reads_in_proportion_to_its_length_not_the_library() {
     assert_eq!((list.len(), more), (10, true));
     let r = lib.reads;
     assert!(r.rows <= 20 && r.titles == 0 && r.credits <= 10, "{r:?}");
+}
+
+/// The versions' lengths: only the files of films with two or more versions are to be
+/// probed (not a film alone, a part, a film matched to nothing); a length kept fills its
+/// version while the file stays as it was read, a file changed since is to be probed again
+/// and a length read before the change isn't kept; a file with none isn't asked again.
+#[test]
+fn the_versions_lengths_are_probed_once_per_file_as_it_is() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("films-runtimes");
+    let (mut lib, ids) = library(&s);
+    let to_probe = lib.versions_to_probe(50).expect("to probe");
+    // Ten Lanterns' three files only (Paper Boat's parts are two films of one version each)
+    assert_eq!(
+        to_probe.iter().map(|v| v.file).collect::<Vec<_>>(),
+        [ids[0], ids[3], ids[4]]
+    );
+    assert_eq!(
+        to_probe[2].path,
+        Path::new("/m/Ten Lanterns (1999) - Extended 2160p.mkv")
+    );
+    assert_eq!((to_probe[0].size, to_probe[0].mtime_ns), (1000, 0));
+    assert_eq!(lib.versions_to_probe(1).expect("one").len(), 1);
+
+    assert_eq!(lib.put_runtime(ids[0], 1000, 0, Some(5_880_000)), Ok(true));
+    assert_eq!(lib.put_runtime(ids[3], 1000, 0, None), Ok(true));
+    // read before a change: not kept
+    assert_eq!(lib.put_runtime(ids[4], 999, 0, Some(1)), Ok(false));
+    assert_eq!(
+        lib.versions_to_probe(50)
+            .expect("to probe")
+            .iter()
+            .map(|v| v.file)
+            .collect::<Vec<_>>(),
+        [ids[4]]
+    );
+    assert_eq!(lib.put_runtime(ids[4], 1000, 0, Some(7_000_000)), Ok(true));
+    assert!(lib.versions_to_probe(50).expect("none").is_empty());
+    let item = lib.item(ids[0]).expect("item").expect("there").0;
+    let lanterns = lib.with_versions(vec![item]).expect("versions").remove(0);
+    assert_eq!(
+        lanterns
+            .versions
+            .iter()
+            .map(|v| v.runtime_ms)
+            .collect::<Vec<_>>(),
+        [Some(5_880_000), None, Some(7_000_000)]
+    );
+    // the rows' entries carry them too
+    let recent = lib.recent_films(50).expect("recent");
+    let Some(Entry::Film(row)) = recent.iter().find(|e| said(e) == "Ten Lanterns (1999)") else {
+        panic!("Ten Lanterns in the row");
+    };
+    assert_eq!(row.versions[2].runtime_ms, Some(7_000_000));
+
+    // the extended file replaced: probed again, its old length no longer said
+    lib.update_file(ids[4], 2000, 5).expect("changed");
+    assert_eq!(
+        lib.versions_to_probe(50)
+            .expect("to probe")
+            .iter()
+            .map(|v| (v.file, v.size, v.mtime_ns))
+            .collect::<Vec<_>>(),
+        [(ids[4], 2000, 5)]
+    );
+    let item = lib.item(ids[0]).expect("item").expect("there").0;
+    let lanterns = lib.with_versions(vec![item]).expect("versions").remove(0);
+    assert_eq!(lanterns.versions[2].runtime_ms, None);
+    // a file missing isn't probed
+    lib.set_missing(ids[4], NOW).expect("missing");
+    assert!(lib.versions_to_probe(50).expect("none").is_empty());
 }

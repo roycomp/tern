@@ -494,6 +494,8 @@ pub(super) struct FetchThread {
     pub(super) log_every: Duration,
     /// The rows imports added: looked at after each match (`super::arrivals`).
     pub(super) arrivals: super::arrivals::SharedArrivals,
+    /// The versions' lengths, read after each round (`super::runtimes`).
+    pub(super) runtimes: super::runtimes::Runtimes,
 }
 
 /// The round's world, on the thread.
@@ -941,23 +943,39 @@ impl FetchThread {
         let mut told_key = None::<bool>;
         // the settings the last round ran with
         let mut last = None::<u64>;
+        // the versions' lengths stepped back for a file playing: read once it stops
+        let mut lengths_left = false;
         loop {
             // until kicked, the next round due, or the end; after a failure, only new
-            // settings end the wait early (a kick waits for the round due)
+            // settings end the wait early (a kick waits for the round due). Meanwhile, the
+            // versions' lengths left once no file plays
             let (prefs, region, generation) = {
                 let mut w = self.shared.lock();
                 let due = Instant::now() + self.wait(offline);
-                while !wakes(&w, offline, last) {
-                    let left = due.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        break;
+                loop {
+                    while !wakes(&w, offline, last) && !(lengths_left && !w.playing) {
+                        let left = due.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        w = self
+                            .shared
+                            .changed
+                            .wait_timeout(w, left)
+                            .map(|(g, _)| g)
+                            .unwrap_or_else(|p| p.into_inner().0);
                     }
-                    w = self
-                        .shared
-                        .changed
-                        .wait_timeout(w, left)
-                        .map(|(g, _)| g)
-                        .unwrap_or_else(|p| p.into_inner().0);
+                    if lengths_left
+                        && !w.playing
+                        && !wakes(&w, offline, last)
+                        && Instant::now() < due
+                    {
+                        drop(w);
+                        lengths_left = self.read_lengths(&mut lib, offline, last);
+                        w = self.shared.lock();
+                        continue;
+                    }
+                    break;
                 }
                 if w.stop {
                     return;
@@ -1086,11 +1104,40 @@ impl FetchThread {
                 _ => MatchActivity::Done,
             });
             self.round_end(&mut lib, &prefs, &pace, &mut report, activity);
+            // the versions' lengths the round's scan and matches left to read
+            lengths_left = self.read_lengths(&mut lib, offline, last);
             if outcome == Outcome::BadKey {
                 // waits for a kick with a new key: no recheck of a refused one
                 self.wait_for_change(generation);
             }
         }
+    }
+
+    /// The versions' lengths not read yet (`super::runtimes`), until a file plays or a round
+    /// would start (`wakes` with `offline` and `last`); their films said changed when some
+    /// were kept. True when it stepped back with some left.
+    fn read_lengths(&mut self, lib: &mut Library, offline: usize, last: Option<u64>) -> bool {
+        let shared = self.shared.clone();
+        let step = self.runtimes.step(lib, &|| {
+            let w = shared.lock();
+            w.playing || wakes(&w, offline, last)
+        });
+        if step.kept > 0 {
+            films_changed(&self.notify);
+        }
+        if step.kept + step.failed > 0 {
+            log!(
+                "library: versions' lengths: {} read, {} not readable now{}",
+                step.kept,
+                step.failed,
+                if step.stepped_back {
+                    "; the rest later"
+                } else {
+                    ""
+                }
+            );
+        }
+        step.stepped_back
     }
 
     /// A round's end: `Matching` for a UI, and the journal's line when the round matched
@@ -1467,6 +1514,7 @@ mod tests {
                 Arc::new(|_| {}),
                 &super::super::told::ArrTiming::on_the_box(),
             )),
+            runtimes: super::super::runtimes::Runtimes::new(None, Duration::from_secs(1)),
         };
         (t, heard)
     }

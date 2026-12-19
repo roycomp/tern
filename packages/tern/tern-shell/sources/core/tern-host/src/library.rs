@@ -28,6 +28,9 @@
 //! - `library-pictures` ([`pictures`]): a UI's `Picture` requests from a bounded queue
 //!   ([`PICTURE_JOBS`]), read from the box's picture cache ([`PICTURES_PATH`]) and decoded.
 //!
+//! The lengths of a film's versions are read on `library-tmdb` too, after each of its rounds,
+//! by the file's probe ([`runtimes`]), never while a file plays.
+//!
 //! Step 3 (MDBList's ratings, Explore's lists) runs on `library-tmdb` too: the ratings after
 //! TMDB's work in each round, Explore's lists and films when a UI asks (the worker answers at
 //! once from the store, the TMDB thread fetches and says so: [`fetcher`]).
@@ -61,6 +64,7 @@ pub(crate) mod probe;
 pub(crate) mod recorder;
 pub(crate) mod region;
 mod requested;
+mod runtimes;
 mod scanner;
 mod search;
 pub(crate) mod told;
@@ -420,6 +424,10 @@ impl LibraryHost {
             progress_every: cfg.progress_every,
             log_every: cfg.match_log_every,
             arrivals: arrivals.clone(),
+            runtimes: runtimes::Runtimes::new(
+                host.prober.as_ref().and_then(probe::Prober::asker),
+                cfg.probe_within,
+            ),
         };
         // a failed start of a thread stops those started (the host's drop)
         host.fetcher = Some(threads::spawn("library-tmdb", move || {

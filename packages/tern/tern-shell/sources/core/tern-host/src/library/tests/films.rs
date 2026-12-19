@@ -257,3 +257,244 @@ fn a_film_s_versions_and_its_collection_in_the_rows_lists_and_details() {
         .collect();
     assert_eq!(local, [loft]);
 }
+
+/// A stand-in probe: the files it was asked for, each answered by `answer`.
+fn stand_in(
+    answer: fn(&Path) -> Result<tern_media::probe::FileFacts, tern_media::probe::ProbeFailure>,
+) -> (super::probe::ProbeFn, Arc<Mutex<Vec<PathBuf>>>) {
+    let asked: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let a = asked.clone();
+    let probe: super::probe::ProbeFn = Arc::new(move |p: &Path| {
+        a.lock().expect("asked").push(p.to_path_buf());
+        answer(p)
+    });
+    (probe, asked)
+}
+
+/// A file's facts with its length only.
+fn lasting(seconds: i64) -> tern_media::probe::FileFacts {
+    tern_media::probe::FileFacts {
+        media: tern_media::backend::MediaInfo {
+            duration_us: seconds * 1_000_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+const PLAIN: &str = "/media/videos/Lantern Bay (2012).mkv";
+const EXTENDED: &str = "/media/videos/Lantern Bay (2012) - Extended.mkv";
+
+/// The plain version lasts 100 minutes, the extended one 125.
+fn lengths(p: &Path) -> Result<tern_media::probe::FileFacts, tern_media::probe::ProbeFailure> {
+    Ok(lasting(if p == Path::new(EXTENDED) {
+        125 * 60
+    } else {
+        100 * 60
+    }))
+}
+
+/// The films of [`films`] scanned and matched, the store open for the test.
+fn scanned_and_matched(scratch: &Scratch) -> tern_library::store::Library {
+    let mut r = Rig::start(config(scratch, &films()));
+    r.scanned();
+    drop(r);
+    match_all(scratch);
+    tern_library::store::Library::open(&scratch.db()).expect("the store")
+}
+
+/// The lengths kept for Lantern Bay's versions, in their order.
+fn kept_lengths(lib: &mut tern_library::store::Library) -> Vec<Option<i64>> {
+    let plain = lib
+        .file_at(Path::new(PLAIN))
+        .ok()
+        .flatten()
+        .expect("the file");
+    let item = lib.item(plain).expect("item").expect("there").0;
+    lib.with_versions(vec![item]).expect("versions")[0]
+        .versions
+        .iter()
+        .map(|v| v.runtime_ms)
+        .collect()
+}
+
+/// The versions' lengths, read by the probe one file at a time: only the versions of a film
+/// with two (Lantern Bay's; not a film alone), none while told to step back, the rest once
+/// it may go on, each file once.
+#[test]
+fn the_versions_lengths_are_read_once_each_stepping_back_when_told() {
+    use super::runtimes::{Runtimes, Step};
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let mut lib = scanned_and_matched(&scratch);
+    let (probe, asked) = stand_in(lengths);
+    let notify: Notify = Arc::new(|_| {});
+    let prober = super::probe::Prober::start(probe, notify, Duration::from_secs(2)).expect("up");
+    let mut rt = Runtimes::new(prober.asker(), Duration::from_secs(2));
+    let calls = || asked.lock().expect("asked").len();
+
+    // a file plays (or a round waits): nothing read
+    let step = rt.step(&mut lib, &|| true);
+    assert_eq!(
+        step,
+        Step {
+            kept: 0,
+            failed: 0,
+            stepped_back: true
+        }
+    );
+    assert_eq!(calls(), 0);
+    // one read (the file the store had first), then a file starts
+    let step = rt.step(&mut lib, &|| calls() >= 1);
+    assert_eq!((step.kept, step.stepped_back), (1, true));
+    assert_eq!(kept_lengths(&mut lib), [None, Some(7_500_000)]);
+    // the rest once it stops
+    let step = rt.step(&mut lib, &|| false);
+    assert_eq!((step.kept, step.stepped_back), (1, false));
+    assert_eq!(kept_lengths(&mut lib), [Some(6_000_000), Some(7_500_000)]);
+    // each once, Lantern Bay's only
+    assert_eq!(
+        *asked.lock().expect("asked"),
+        [PathBuf::from(EXTENDED), PathBuf::from(PLAIN)]
+    );
+    assert_eq!(rt.step(&mut lib, &|| false), Step::default());
+    assert_eq!(calls(), 2);
+}
+
+/// A file that isn't media is kept as read with no length; one that can't be read is left
+/// for this run; a probe that times out ends the step (not a step back: the next round);
+/// a build without the probe asks nothing more.
+#[test]
+fn the_versions_lengths_survive_what_the_probe_can_t_read() {
+    use super::runtimes::{Runtimes, Step};
+    use tern_media::probe::ProbeFailure;
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let mut lib = scanned_and_matched(&scratch);
+    let notify: Notify = Arc::new(|_| {});
+
+    let (probe, asked) = stand_in(|p| {
+        if p == Path::new(PLAIN) {
+            Err(ProbeFailure::NotMedia)
+        } else {
+            Err(ProbeFailure::Unreadable)
+        }
+    });
+    let prober =
+        super::probe::Prober::start(probe, notify.clone(), Duration::from_secs(2)).expect("up");
+    let mut rt = Runtimes::new(prober.asker(), Duration::from_secs(2));
+    assert_eq!(
+        rt.step(&mut lib, &|| false),
+        Step {
+            kept: 1,
+            failed: 1,
+            stepped_back: false
+        }
+    );
+    assert_eq!(kept_lengths(&mut lib), [None, None]);
+    // neither asked again in this run: the plain one is read, the other failed
+    assert_eq!(rt.step(&mut lib, &|| false), Step::default());
+    assert_eq!(asked.lock().expect("asked").len(), 2);
+    drop(prober);
+
+    // a probe that doesn't answer in time: the step ends at it
+    let (probe, asked) = stand_in(|p| {
+        if p == Path::new(EXTENDED) {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        lengths(p)
+    });
+    let prober =
+        super::probe::Prober::start(probe, notify.clone(), Duration::from_millis(200)).expect("up");
+    let mut rt = Runtimes::new(prober.asker(), Duration::from_millis(200));
+    assert_eq!(
+        rt.step(&mut lib, &|| false),
+        Step {
+            kept: 0,
+            failed: 1,
+            stepped_back: false
+        }
+    );
+    assert_eq!(*asked.lock().expect("asked"), [PathBuf::from(EXTENDED)]);
+    drop(prober);
+
+    // no probe in this build
+    let (probe, asked) = stand_in(|_| Err(ProbeFailure::NoProbe));
+    let prober = super::probe::Prober::start(probe, notify, Duration::from_secs(2)).expect("up");
+    let mut rt = Runtimes::new(prober.asker(), Duration::from_secs(2));
+    assert_eq!(rt.step(&mut lib, &|| false), Step::default());
+    assert_eq!(rt.step(&mut lib, &|| false), Step::default());
+    assert_eq!(asked.lock().expect("asked").len(), 1);
+}
+
+/// Through the TMDB thread: after a round, the versions' lengths are read, never while a
+/// file plays, and come with the film's versions (its details, its rows).
+#[test]
+fn a_round_reads_the_versions_lengths_once_no_file_plays() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = films();
+    let (probe, asked) = stand_in(lengths);
+    let mut cfg = config(&scratch, &fs);
+    let tmdb: Arc<Mutex<Vec<String>>> = Arc::default();
+    let t = tmdb.clone();
+    cfg.transport = Arc::new(move || {
+        Some(Box::new(super::tmdb::FakeTmdb(t.clone()))
+            as Box<dyn tern_library::tmdb::http::Transport>)
+    });
+    cfg.probe = probe;
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    match_all(&scratch);
+    let plain = {
+        let mut lib = tern_library::store::Library::open(&scratch.db()).expect("the store");
+        // nothing for the round to ask TMDB (the backdrops at the settings' size, the
+        // collection's details there): it ends at once, though a file plays
+        let size = tern_library::tmdb::api::backdrop(tern_core::prefs::BackdropSize::default());
+        lib.use_backdrop_size(size, NOW).expect("the size");
+        lib.collection_failed(900, "en-US", NOW).expect("kept");
+        lib.file_at(Path::new(PLAIN))
+            .ok()
+            .flatten()
+            .expect("the file")
+    };
+    // a file plays as the key comes: the round runs, then nothing is read
+    r.host.playing(true);
+    r.host.set_prefs(super::tmdb::prefs());
+    r.wait("the round's end", |n| match n {
+        LibraryNote::Event(LibraryEvent::Matching { .. }, _) => Some(()),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert!(!r.comes(Duration::from_millis(300), |_| false));
+    assert!(asked.lock().expect("asked").is_empty());
+    // it stops: both read without another round, the films said changed
+    r.host.playing(false);
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    let versions = loop {
+        let item = r.details_of(conv::item_id(plain)).expect("details");
+        let v: Vec<Option<Duration>> = item.versions().iter().map(|v| v.runtime).collect();
+        if v.iter().all(Option::is_some) || std::time::Instant::now() > end {
+            break v;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        versions,
+        [
+            Some(Duration::from_secs(100 * 60)),
+            Some(Duration::from_secs(125 * 60))
+        ]
+    );
+    assert!(r.told(&LibraryEvent::ListChanged { kind: Kind::Films }));
+    assert_eq!(asked.lock().expect("asked").len(), 2);
+    assert!(
+        tmdb.lock().expect("asked").is_empty(),
+        "the round asked TMDB nothing"
+    );
+}

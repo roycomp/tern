@@ -17,6 +17,11 @@
 //!   since (rescanned) is probed again; [`CACHED`] at most, the least recently asked go
 //!   first. A failure to read isn't kept.
 //!
+//! - **The library's own asks:** the TMDB thread reads the lengths of the films' versions
+//!   through the same threads (`super::runtimes`): its job names a channel of its own for
+//!   the answer ([`ProbeJob::reply`]) instead of a UI's query, and waits in the same queue,
+//!   one probe at a time with a UI's.
+//!
 //! The journal says a probe's failures and timeouts, never a path or a title.
 
 use std::path::{Path, PathBuf};
@@ -57,11 +62,14 @@ pub(crate) struct ProbeJob {
     pub(crate) path: PathBuf,
     pub(crate) size: u64,
     pub(crate) mtime_ns: i64,
+    /// Where the answer goes when the library asks for itself (`super::runtimes`); none: to
+    /// the UI that asked, as `LibraryEvent::FileInfo` of `id` and `item`.
+    pub(crate) reply: Option<SyncSender<Answer>>,
 }
 
 /// A file as cached: its row, size and time.
 type Key = (FileId, u64, i64);
-type Answer = Result<Box<FileInfo>, LibraryError>;
+pub(crate) type Answer = Result<Box<FileInfo>, LibraryError>;
 
 /// The worker's way to the probe.
 #[derive(Clone)]
@@ -176,6 +184,11 @@ impl Outer {
             let Some(info) = self.answer(key, &job.path) else {
                 break;
             };
+            if let Some(reply) = job.reply {
+                // one answer for one ask: its room is there (gone: no longer waited for)
+                let _ = reply.try_send(info);
+                continue;
+            }
             (self.notify)(LibraryNote::Event(
                 LibraryEvent::FileInfo {
                     id: job.id,
