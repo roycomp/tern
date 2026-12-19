@@ -3018,3 +3018,14 @@ for a new session now says `CLAUDE.md` is already loaded.
   installing and updating, SSH's default login, the docs, and the data sources' notices
   (TMDB "not endorsed or certified", JustWatch through TMDB, MDBList), closing the open
   review item on credits.
+
+## 2026-12-19 — 316257e-home (the user's build) installed; the box didn't come back
+
+- Asked: "copy the latest build to the box and reboot it to update". The user's own build
+  316257e-home (checksum OK) was copied with `pi.sh update` at 00:45:51 UTC and the box
+  rebooted. It stayed unreachable (no route to host) for 13 minutes, so it was
+  power-cycled once with `tools/tern/plug.py cycle` at 00:59:30 (the 2026-12-18 rule; the
+  plug reported on again). Still unreachable 10 minutes later; not cycled again. The user
+  was told. Unknown yet whether it hung, is installing, or its network is down.
+- Meanwhile: details v3 (9bc70cf: the film's screen in two halves at once) built as
+  9bc70cf-home, not installed; ui-dev set to Opus high (c7e5b0a).

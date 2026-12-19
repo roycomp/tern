@@ -791,3 +791,11 @@ After trying image `bac9910-home`:
 ## 2026-12-19 — Delete the backup branches; update the README; the build command
 
 - "delete the backup branches. update the readme too. is the build command just `make image` ?"
+- "no. i just built again. copy the latest build to the box and reboot it to update."
+- "the details page is still wrong. i shouldnt need to click down. clicking the options button
+  should change the screen to the details view as i described it before. everything on one
+  page with no need to press down. the hero view should slide up to the top and the
+  description expand to its full text. the further details should slide up from below and
+  take up half the screen."
+- "when its done build and flash it"
+- "change the ui dev to be opus high."
