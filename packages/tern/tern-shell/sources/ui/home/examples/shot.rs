@@ -12,7 +12,8 @@
 //!      explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|explore-detail-show|search|
 //!      search-nokey|settings-requests|settings-hook|settings-hook-on|settings-hook-failed|
 //!      wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|wizard-change|
-//!      wizard-password|wizard-summary|settings-ssh]
+//!      wizard-password|wizard-summary|settings-ssh|
+//!      slide-<movies|tile|search|explore|title|show>-<open|close>-<percent>]
 //!     [out.png] [frost percent]
 //! ```
 //!

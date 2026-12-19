@@ -204,6 +204,10 @@ pub enum Shot {
     /// The hero's card with Details focused (0), the film's screen it opens (100), or the
     /// change between them that far (percent of the morph: its Details becoming Options).
     HeroMorph(u8),
+    /// A title's details sliding in from a hero's Details, or back out on Back
+    /// ([`SlideShot`]): the frame `pct` percent through the change (going back: the
+    /// opening's frame as far open, `pct` percent through going back).
+    Slide(SlideShot, u8, bool),
     /// Its artwork to choose from.
     ArtChoose,
     /// The full list of films as posters.
@@ -282,8 +286,51 @@ pub enum SetupShot {
     Services,
 }
 
+/// Where a title's details are opened from, for [`Shot::Slide`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlideShot {
+    /// The Movies tab's hero: a film's details.
+    Movies,
+    /// A film's tile on a row: the title's hero first, then its Details.
+    Tile,
+    /// A film from the Search tab's results: its hero, then its Details.
+    Search,
+    /// Explore's hero, a film not in the library.
+    ExploreHero,
+    /// An Explore poster not in the library: its hero, then its Details.
+    ExploreTitle,
+    /// Explore's TV hero on a show the library has: its seasons and episodes.
+    Show,
+}
+
+impl SlideShot {
+    fn parse(s: &str) -> Option<SlideShot> {
+        Some(match s {
+            "movies" => SlideShot::Movies,
+            "tile" => SlideShot::Tile,
+            "search" => SlideShot::Search,
+            "explore" => SlideShot::ExploreHero,
+            "title" => SlideShot::ExploreTitle,
+            "show" => SlideShot::Show,
+            _ => return None,
+        })
+    }
+}
+
 impl Shot {
     pub fn parse(s: &str) -> Option<Shot> {
+        // slide-<place>-<open|close>-<percent>
+        if let Some(rest) = s.strip_prefix("slide-") {
+            let mut it = rest.split('-');
+            let place = SlideShot::parse(it.next()?)?;
+            let back = match it.next()? {
+                "open" => false,
+                "close" => true,
+                _ => return None,
+            };
+            let pct: u8 = it.next()?.parse().ok()?;
+            return Some(Shot::Slide(place, pct.min(100), back));
+        }
         match s {
             "row" => Some(Shot::Row),
             "bar" => Some(Shot::Bar),
@@ -1229,6 +1276,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::Notice { .. }
         | Shot::DetailInfo(_)
         | Shot::HeroMorph(_)
+        | Shot::Slide(..)
         | Shot::ArtChoose
         | Shot::ArtAll
         | Shot::Row
@@ -1515,6 +1563,7 @@ pub fn png(
         | Shot::Notice { .. }
         | Shot::DetailInfo(_)
         | Shot::HeroMorph(_)
+        | Shot::Slide(..)
         | Shot::ArtChoose
         | Shot::ArtAll
         | Shot::Explore
@@ -1580,6 +1629,7 @@ pub fn png(
             | Shot::Notice { .. }
             | Shot::DetailInfo(_)
             | Shot::HeroMorph(_)
+            | Shot::Slide(..)
             | Shot::ArtChoose
             | Shot::ArtAll
             | Shot::Explore
@@ -1637,7 +1687,12 @@ pub fn png(
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
         Shot::Notice { .. } => &[],
         Shot::DetailInfo(_) => &[Key::Right, Key::Select],
-        Shot::HeroMorph(_) => &[Key::Right],
+        Shot::HeroMorph(_) | Shot::Slide(SlideShot::Movies, ..) => &[Key::Right],
+        Shot::Slide(SlideShot::Tile, ..) => &[Key::Down, Key::Right],
+        Shot::Slide(
+            SlideShot::Search | SlideShot::ExploreHero | SlideShot::ExploreTitle | SlideShot::Show,
+            ..,
+        ) => &[],
         Shot::ArtChoose => &[
             Key::Right,
             Key::Select,
@@ -1819,6 +1874,7 @@ pub fn png(
         | Shot::ArtTv
         | Shot::ArtDetail
         | Shot::HeroMorph(_) => {}
+        Shot::Slide(place, ..) => slide_from(&mut home, place, now),
         Shot::DetailInfo(which) => {
             if let Some(details) = home.detail.as_mut().and_then(|d| d.item.details.as_mut()) {
                 people(details);
@@ -2216,6 +2272,11 @@ pub fn png(
         ));
         pics.resolve(&mut scene);
     }
+    if let Shot::Slide(_, pct, back) = shot {
+        scene = slide(
+            &mut home, &mut view, &fonts, &mut pics, at, scene, pct, back,
+        );
+    }
     if let Shot::LateBackdrop(n) = shot {
         let (late, s) = late_backdrops(&mut home, &fonts, pictures, &mut r, n, at)?;
         pics = late;
@@ -2245,6 +2306,142 @@ pub fn png(
         pics.textures(),
     );
     Ok((crate::png::encode(size.0, size.1, &px)?, line))
+}
+
+/// The hero whose Details a [`Shot::Slide`] chooses, the focus on its Details: Explore's
+/// (a film not in the library; a show the library has), an Explore poster's or a search
+/// result's own hero, a tile's (the Movies tab's own needs only its keys).
+fn slide_from(home: &mut Home, place: SlideShot, now: Duration) {
+    match place {
+        SlideShot::Movies => {}
+        SlideShot::Tile => {
+            home.key(Key::Select, false, now);
+            home.key(Key::Right, false, now);
+        }
+        SlideShot::Search => {
+            search(home, false, now);
+            // the first result, the library's film
+            home.key(Key::Left, false, now);
+            home.key(Key::Select, false, now);
+            home.key(Key::Right, false, now);
+        }
+        SlideShot::ExploreHero => {
+            explore(home, &art_films(), &[Key::Down, Key::Down, Key::Right], now);
+            explored_details(home);
+        }
+        SlideShot::ExploreTitle => {
+            explore(home, &art_films(), &[Key::Down, Key::Down, Key::Down], now);
+            home.key(Key::Select, false, now);
+            home.key(Key::Right, false, now);
+            explored_details(home);
+        }
+        SlideShot::Show => {
+            // Popular's second show, the library's: the hero follows it; then its Details
+            explore_tv(home, &[Key::Down, Key::Down, Key::Right], now);
+            home.key(Key::Up, false, now);
+            home.key(Key::Right, false, now);
+        }
+    }
+}
+
+/// Made-up fuller details of the Explore film shown (its screen's or its hero's), as TMDB
+/// would give them.
+fn explored_details(home: &mut Home) {
+    let e = match (&home.explore_detail, home.explore.hero_item()) {
+        (Some(d), _) => d.item.clone(),
+        (None, Some(h)) => h.clone(),
+        (None, None) => return,
+    };
+    let mut d = Details {
+        title: e.title.clone(),
+        year: e.year,
+        overview: e.overview.clone(),
+        runtime: Some(Duration::from_secs(112 * 60)),
+        genres: vec!["Drama".into(), "Mystery".into()],
+        certification: Some("12A".into()),
+        ratings: e.ratings,
+        ..Details::default()
+    };
+    people(&mut d);
+    home.explore_details_answered(e.kind, e.tmdb_id, Ok(Box::new(d)));
+}
+
+/// How far open the title's screen shown (or going) is.
+fn openness(home: &Home, view: &View) -> f32 {
+    if let Some((_, p)) = view.closing() {
+        return p;
+    }
+    let open = home.detail.as_ref().map(|d| d.open).unwrap_or(false)
+        || home.explore_detail.as_ref().is_some_and(|d| d.open)
+        || home.show.is_some();
+    view.openness(open)
+}
+
+/// [`Shot::Slide`]: from the hero shown (`first`, its frame at rest), Details chosen and the
+/// view's clock stepped a millisecond a frame, as the front draws, to `pct` percent of the
+/// way open; or (`back`) open at rest, then Back, to `pct` percent of the way back.
+#[allow(clippy::too_many_arguments)]
+fn slide(
+    home: &mut Home,
+    view: &mut View,
+    fonts: &Fonts,
+    pics: &mut Pictures,
+    at: Duration,
+    first: Scene,
+    pct: u8,
+    back: bool,
+) -> Scene {
+    let mut last = first;
+    let mut t = at;
+    view.restart(t);
+    let mut frame = |home: &Home, view: &mut View, last: &mut Scene, t: Duration| {
+        view.sync(home, t);
+        if view.leaving() {
+            view.leave(Some(last.clone()));
+        }
+        view.step(t);
+        let mut s = view.blend(layout::scene_with(
+            home,
+            view,
+            fonts,
+            pics,
+            at,
+            Transfer::Sdr,
+        ));
+        pics.resolve(&mut s);
+        *last = s;
+    };
+    home.key(Key::Select, false, t);
+    // who made it (the pane's; the cluster's words stay the hero's own)
+    if let Some(details) = home.detail.as_mut().and_then(|d| d.item.details.as_mut()) {
+        people(details);
+    }
+    read_file(home);
+    if home.show.is_some() {
+        home.episodes_answered(SHOW, Ok(art_seasons()));
+    }
+    let want = f32::from(pct) / 100.0;
+    let goal = if back { 1.0 } else { want };
+    for _ in 0..5000 {
+        t += Duration::from_millis(1);
+        frame(home, view, &mut last, t);
+        let p = openness(home, view);
+        if (goal < 1.0 && p >= goal) || !view.animating() {
+            break;
+        }
+    }
+    if back {
+        home.key(Key::Back, false, t);
+        for _ in 0..5000 {
+            t += Duration::from_millis(1);
+            frame(home, view, &mut last, t);
+            let p = openness(home, view);
+            if (want < 1.0 && p <= 1.0 - want) || !view.animating() {
+                break;
+            }
+        }
+    }
+    last
 }
 
 /// The Movies tab's hero moved on quickly over three titles whose backdrops come late, as
