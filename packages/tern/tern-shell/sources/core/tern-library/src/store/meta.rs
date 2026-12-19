@@ -365,6 +365,17 @@ pub struct TitleRecord {
     pub directors: Vec<PersonRecord>,
     /// A film's writers (screenplay, writer): person id, name.
     pub writers: Vec<PersonRecord>,
+    /// The TMDB collection a film belongs to (its `belongs_to_collection`), none for a show.
+    pub collection: Option<CollectionRecord>,
+}
+
+/// A film's collection as its details name it: TMDB's id, its name, its poster and backdrop.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CollectionRecord {
+    pub tmdb: i64,
+    pub name: String,
+    pub poster: Option<PictureRef>,
+    pub backdrop: Option<PictureRef>,
 }
 
 /// A season to keep, with its episodes.
@@ -436,9 +447,22 @@ macro_rules! titles_there {
      JOIN files ff ON ff.id = rr.file WHERE ff.missing_since IS NULL AND gg.title IS NOT NULL)"
     };
 }
+/// The collections shown on the box (a subquery of TMDB ids): two or more of their films have
+/// a file there (`store::films`).
+macro_rules! collections_there {
+    () => {
+        concat!(
+            "(SELECT tt.collection FROM titles tt WHERE tt.kind = 1 \
+     AND tt.collection IS NOT NULL AND tt.id IN ",
+            titles_there!(),
+            " GROUP BY tt.collection HAVING count(DISTINCT tt.id) >= 2)"
+        )
+    };
+}
 /// A picture to fetch now (`p` the picture; `?1` the tries, `?3` fetched before then is
 /// stale): a UI wants it, or it is a matched title's with a file there (its poster, backdrop
-/// or logo, or a still of one of its episodes), never fetched or stale. The titles' pictures
+/// or logo, or a still of one of its episodes) or a collection's shown on the box, never
+/// fetched or stale. The titles' pictures
 /// are collected once (not walked for each picture: a row no title names would walk them
 /// all).
 macro_rules! picture_due {
@@ -454,6 +478,12 @@ macro_rules! picture_due {
             titles_there!(),
             " UNION SELECT ee.still FROM episodes ee WHERE ee.title IN ",
             titles_there!(),
+            " UNION SELECT cc.poster FROM collections cc WHERE cc.tmdb IN ",
+            collections_there!(),
+            " UNION SELECT cc.backdrop FROM collections cc WHERE cc.tmdb IN ",
+            collections_there!(),
+            " UNION SELECT cc.logo FROM collections cc WHERE cc.tmdb IN ",
+            collections_there!(),
             ")))"
         )
     };
@@ -469,7 +499,10 @@ macro_rules! pictures_named {
      UNION SELECT still FROM episodes WHERE still IS NOT NULL \
      UNION SELECT poster FROM explore_items WHERE poster IS NOT NULL \
      UNION SELECT backdrop FROM explore_items WHERE backdrop IS NOT NULL \
-     UNION SELECT profile FROM credits WHERE profile IS NOT NULL)"
+     UNION SELECT profile FROM credits WHERE profile IS NOT NULL \
+     UNION SELECT poster FROM collections WHERE poster IS NOT NULL \
+     UNION SELECT backdrop FROM collections WHERE backdrop IS NOT NULL \
+     UNION SELECT logo FROM collections WHERE logo IS NOT NULL)"
     };
 }
 
@@ -789,6 +822,12 @@ impl Library {
                 .stmt("SELECT id FROM titles WHERE kind = ?1 AND tmdb = ?2")?
                 .query_one(&[Value::Int(kind.code()), Value::Int(t.tmdb)], |r| r.int(0))?
                 .unwrap_or(0);
+            let collection = match &t.collection {
+                Some(c) => Some(lib.collection_named(c, language)?),
+                None => None,
+            };
+            lib.stmt("UPDATE titles SET collection = ?2 WHERE id = ?1")?
+                .execute(&[Value::Int(id), int(collection)])?;
             lib.stmt("DELETE FROM credits WHERE title = ?1")?
                 .execute(&[Value::Int(id)])?;
             let people = t
@@ -876,7 +915,9 @@ impl Library {
                  OR logo = ?1) + (SELECT count(*) FROM seasons WHERE poster = ?1) \
                  + (SELECT count(*) FROM episodes WHERE still = ?1) \
                  + (SELECT count(*) FROM explore_items WHERE poster = ?1 OR backdrop = ?1) \
-                 + (SELECT count(*) FROM credits WHERE profile = ?1)",
+                 + (SELECT count(*) FROM credits WHERE profile = ?1) \
+                 + (SELECT count(*) FROM collections WHERE poster = ?1 OR backdrop = ?1 \
+                 OR logo = ?1)",
             )?
             .query_one(&[Value::Int(old)], |r| r.int(0))?
             .unwrap_or(0);
@@ -1230,6 +1271,9 @@ impl Library {
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             )?
             .execute(&[Value::Text(size)])?;
+            // the collections' backdrops chosen again at the new size, at the next round
+            lib.stmt("UPDATE collections SET fetched = NULL")?
+                .execute(&[])?;
             let mut groups = Vec::new();
             for title in moved {
                 for g in lib
@@ -1494,6 +1538,8 @@ impl Library {
                 .execute(&[])?;
             lib.stmt("UPDATE titles SET fetched = 0")?.execute(&[])?;
             lib.stmt("UPDATE seasons SET fetched = 0")?.execute(&[])?;
+            lib.stmt("UPDATE collections SET fetched = NULL")?
+                .execute(&[])?;
             let pictures = lib.stmt("DELETE FROM pictures")?.execute(&[])?;
             lib.stmt("DELETE FROM explore_lists")?.execute(&[])?;
             lib.stmt("UPDATE groups SET tried = NULL WHERE state = 1")?

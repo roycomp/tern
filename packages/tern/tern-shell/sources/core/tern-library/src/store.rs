@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 15, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 16, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -58,6 +58,12 @@
 //!   (`credits.profile`, a picture row fetched only when a UI asks); the table made anew, and
 //!   every matched title due to be fetched again (as step 11) for its 20 of the cast and its
 //!   writers.
+//! - Step 16 (ADR-0018, `films`): `titles.collection`, a film's TMDB collection, and
+//!   `collections`: each one a film named (its TMDB id, name, poster and backdrop as the film's
+//!   details gave them), and once its own details are fetched (`fetched`, in `language`) its
+//!   overview, how many films TMDB counts in it (`parts`), and its pictures chosen as a
+//!   title's are (a logo when TMDB has one); every matched film due to be fetched again (as
+//!   step 15) for its collection.
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -384,6 +390,24 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE credits_new RENAME TO credits;
     UPDATE groups SET tried = NULL WHERE state = 1;
     UPDATE titles SET fetched = 0;",
+    // 16: collections (ADR-0018): a film's TMDB collection (`titles.collection`), each
+    // collection's name, pictures and, once its own details are fetched, overview and count
+    // of films; every matched film fetched again for its collection, due at once
+    "ALTER TABLE titles ADD COLUMN collection INTEGER;
+    CREATE INDEX titles_by_collection ON titles (collection) WHERE collection IS NOT NULL;
+    CREATE TABLE collections (
+        tmdb INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        overview TEXT,
+        poster INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        backdrop INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        logo INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        parts INTEGER,
+        language TEXT NOT NULL,
+        fetched INTEGER
+    ) STRICT;
+    UPDATE groups SET tried = NULL WHERE state = 1 AND kind = 1;
+    UPDATE titles SET fetched = 0 WHERE kind = 1;",
 ];
 
 /// The connection's settings, at every open.
@@ -503,6 +527,11 @@ pub struct Item {
     pub title: Option<meta::TitleMeta>,
     /// An episode's own, once its season was fetched.
     pub episode: Option<meta::EpisodeMeta>,
+    /// A matched film's versions, when it has two or more on the box (`films`); filled by
+    /// [`Library::with_versions`] and the films' rows, empty otherwise.
+    pub versions: Vec<films::Version>,
+    /// A matched film's collection, when that is shown (`films`); filled as `versions`.
+    pub collection: Option<films::CollectionRef>,
 }
 
 /// A film's files (versions, editions, parts), by title and year.
@@ -629,6 +658,8 @@ fn read_item(r: &sqlite::Row<'_>) -> sqlite::Result<Item> {
         group,
         title: meta::read_title(r, 25, 45)?,
         episode: meta::read_episode(r, 40)?,
+        versions: Vec::new(),
+        collection: None,
     })
 }
 
@@ -1290,6 +1321,7 @@ impl Library {
     }
 }
 
+pub mod films;
 pub mod meta;
 pub mod ratings;
 mod rows;

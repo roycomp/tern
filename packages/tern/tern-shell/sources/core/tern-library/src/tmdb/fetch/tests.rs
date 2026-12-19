@@ -115,6 +115,8 @@ impl Transport for FakeTmdb {
                 ok(SEASON.as_bytes())
             } else if t.starts_with("/3/tv/701?") {
                 ok(TV.as_bytes())
+            } else if let Some(body) = loft_answer(t) {
+                ok(body.as_bytes())
             } else if let Some(body) = mdb::tmdb_answer(t) {
                 ok(body.as_bytes())
             } else if t.starts_with("/3/find/tt0000042?") {
@@ -1079,3 +1081,72 @@ fn a_round_drops_the_pictures_nothing_names() {
 }
 
 mod mdb;
+
+/// TMDB's answers for the films of two collections (ADR-0018): "Loft One" (611) and "Loft
+/// Two" (612) of collection 9001, "Lone Harbour" (621) alone of 9002 on the box.
+fn loft_answer(t: &str) -> Option<String> {
+    let film = |id: u32, title: &str, date: &str, c: u32, name: &str| {
+        format!(
+            r#"{{"id":{id},"title":"{title}","release_date":"{date}","belongs_to_collection":
+            {{"id":{c},"name":"{name}","poster_path":"/c{c}.jpg","backdrop_path":null}}}}"#
+        )
+    };
+    let (_, rest) = t.split_once("/3/")?;
+    Some(match rest.split('?').next()? {
+        "movie/611" => film(611, "Loft One", "2001-05-01", 9001, "Loft Collection"),
+        "movie/612" => film(612, "Loft Two", "2004-06-01", 9001, "Loft Collection"),
+        "movie/621" => film(
+            621,
+            "Lone Harbour",
+            "2010-01-01",
+            9002,
+            "Harbour Collection",
+        ),
+        "collection/9001" => r#"{"id":9001,"name":"The Loft Films","overview":"Three films.",
+            "poster_path":"/own.jpg","parts":[{"id":611},{"id":612},{"id":613}]}"#
+            .to_string(),
+        "collection/9001/images" => r#"{"posters":[],"backdrops":[
+            {"file_path":"/loftb.jpg","iso_639_1":null}]}"#
+            .to_string(),
+        _ => return None,
+    })
+}
+
+/// A collection shown on the box (two of its films there) has its details and pictures
+/// fetched once, in two requests, and is told; one with one film there is never asked; a
+/// round after asks nothing again.
+#[test]
+fn a_shown_collection_is_fetched_once() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world(
+        "collection",
+        &[
+            "Loft One {tmdb-611}.mkv",
+            "Loft Two {tmdb-612}.mkv",
+            "Lone Harbour {tmdb-621}.mkv",
+        ],
+    );
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let targets: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
+    let of = |p: &str| targets.iter().filter(|t| t.starts_with(p)).count();
+    assert_eq!(of("/3/collection/9001?language=en-US"), 1, "{targets:?}");
+    assert_eq!(of("/3/collection/9001/images?"), 1);
+    assert_eq!(of("/3/collection/9002"), 0);
+    assert!(ctl.news.contains(&News::Collection { tmdb: 9001 }));
+    // the collection's pictures come in the same round: its own poster, its backdrop
+    // without text
+    assert_eq!(of("/t/p/w342/own.jpg"), 1);
+    assert_eq!(of("/t/p/original/loftb.jpg"), 1);
+    assert_eq!(of("/t/p/w342/c9002.jpg"), 0, "a collection not shown");
+    let (c, films) = w.lib.collection_films(9001).expect("read").expect("shown");
+    assert_eq!(
+        (c.name.as_str(), c.overview.as_deref(), c.parts, films.len()),
+        ("The Loft Films", Some("Three films."), Some(3), 2)
+    );
+    let before = w.asked().len();
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    assert_eq!(w.asked().len(), before);
+}

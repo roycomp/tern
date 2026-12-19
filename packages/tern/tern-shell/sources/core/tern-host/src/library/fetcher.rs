@@ -1332,8 +1332,29 @@ fn tell(notify: &Notify, lib: &mut Library, news: News) {
             }
             return;
         }
+        // a collection's own details (its name, overview, pictures): the films' rows and
+        // list show it anew
+        News::Collection { .. } => return films_changed(notify),
     };
     tell_group(notify, lib, group, kind);
+}
+
+/// Every row and the full list of films said to have changed (a collection's entry, or a
+/// film's versions, are other than they were).
+pub(super) fn films_changed(notify: &Notify) {
+    for row in Row::ALL {
+        notify(LibraryNote::Event(
+            LibraryEvent::RowChanged {
+                row,
+                kind: Kind::Films,
+            },
+            Vec::new(),
+        ));
+    }
+    notify(LibraryNote::Event(
+        LibraryEvent::ListChanged { kind: Kind::Films },
+        Vec::new(),
+    ));
 }
 
 /// The items of `group` as they are now, each said changed (a show's own item too).

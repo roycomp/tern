@@ -751,3 +751,72 @@ fn a_show_s_seasons_from_its_details() {
     assert_eq!(read_tv_seasons(br#"{"id":1}"#, 10), Ok(vec![]));
     assert!(read_tv_seasons(b"<html>", 10).is_err());
 }
+
+/// A film's collection from its details, and a collection's own details and pictures
+/// (ADR-0018); the requests carry the collection's id, the language and nothing else.
+#[test]
+fn a_film_s_collection_and_the_collection_s_details() {
+    let c = ctx("en-US");
+    assert_eq!(
+        target(&c.collection(9001)),
+        "/3/collection/9001?language=en-US"
+    );
+    assert_eq!(
+        target(&c.collection_images(9001)),
+        "/3/collection/9001/images?include_image_language=en%2Cnull"
+    );
+    let film = r#"{"id":611,"title":"Loft One","belongs_to_collection":{"id":9001,
+        "name":"Loft Collection","poster_path":"/cp.jpg","backdrop_path":"/cb.jpg"}}"#;
+    let t = read_movie(film.as_bytes(), &c).expect("read");
+    let k = t.collection.expect("its collection");
+    assert_eq!((k.tmdb, k.name.as_str()), (9001, "Loft Collection"));
+    assert_eq!(
+        k.poster.map(|p| (p.path, p.size)),
+        Some(("/cp.jpg".to_string(), POSTER))
+    );
+    assert_eq!(
+        k.backdrop.map(|p| (p.path, p.size)),
+        Some(("/cb.jpg".to_string(), "original"))
+    );
+    for none in [
+        r#"{"id":611,"title":"Loft One","belongs_to_collection":null}"#,
+        r#"{"id":611,"title":"Loft One"}"#,
+        r#"{"id":611,"title":"Loft One","belongs_to_collection":{"name":"No id"}}"#,
+        r#"{"id":611,"title":"Loft One","belongs_to_collection":{"id":0,"name":"Zero"}}"#,
+        r#"{"id":611,"title":"Loft One","belongs_to_collection":{"id":5}}"#,
+    ] {
+        let t = read_movie(none.as_bytes(), &c).expect("read");
+        assert_eq!(t.collection, None, "{none}");
+    }
+    let details = r#"{"id":9001,"name":"The Loft Films","overview":"Three films in one house.",
+        "poster_path":"/own.jpg","backdrop_path":"/ownb.jpg",
+        "parts":[{"id":611,"title":"Loft One","release_date":"2001-05-01"},
+                 {"id":612,"title":"Loft Two","release_date":"2004-06-01"},
+                 {"id":613,"title":"Loft Three","release_date":"2009-01-01"}]}"#;
+    let images = r#"{"posters":[{"file_path":"/pde.jpg","iso_639_1":"de"},
+        {"file_path":"/pen.jpg","iso_639_1":"en","vote_average":5}],
+        "backdrops":[{"file_path":"/btext.jpg","iso_639_1":"en","vote_average":9},
+        {"file_path":"/bnone.jpg","iso_639_1":null,"vote_average":2}],
+        "logos":[{"file_path":"/l.png","iso_639_1":"en"}]}"#;
+    let k = read_collection(details.as_bytes(), Some(images.as_bytes()), &c).expect("read");
+    assert_eq!(
+        (k.tmdb, k.name.as_str(), k.parts),
+        (9001, "The Loft Films", 3)
+    );
+    assert_eq!(k.overview.as_deref(), Some("Three films in one house."));
+    assert_eq!(k.poster.map(|p| p.path), Some("/pen.jpg".into()));
+    assert_eq!(k.backdrop.map(|p| p.path), Some("/bnone.jpg".into()));
+    assert_eq!(k.logo.map(|p| p.path), Some("/l.png".into()));
+    // without the images' answer: its own paths, no logo
+    let k = read_collection(details.as_bytes(), None, &c).expect("read");
+    assert_eq!(k.poster.map(|p| p.path), Some("/own.jpg".into()));
+    assert_eq!(k.backdrop.map(|p| p.path), Some("/ownb.jpg".into()));
+    assert_eq!(k.logo, None);
+    let k = read_collection(details.as_bytes(), Some(b"not json"), &c).expect("read");
+    assert_eq!(k.poster.map(|p| p.path), Some("/own.jpg".into()));
+    assert_eq!(
+        read_collection(br#"{"id":1}"#, None, &c),
+        Err(ReadError::Shape("no name"))
+    );
+    assert!(read_collection(b"[", None, &c).is_err());
+}

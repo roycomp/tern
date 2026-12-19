@@ -26,8 +26,10 @@
 //!   else the US one: a film's theatrical release first, then the others; a show's content
 //!   rating.
 
+use crate::store::films::CollectionDetails;
 use crate::store::meta::{
-    CastRecord, EpisodeRecord, PersonRecord, PictureRef, SeasonRecord, TitleKind, TitleRecord,
+    CastRecord, CollectionRecord, EpisodeRecord, PersonRecord, PictureRef, SeasonRecord, TitleKind,
+    TitleRecord,
 };
 use tern_core::json::{self, Value};
 use tern_core::prefs::BackdropSize;
@@ -431,6 +433,24 @@ impl Context {
         self.api(
             &format!("/3/{}/{id}", tmdb_path(kind)),
             &[("language", self.language.as_str())],
+        )
+    }
+
+    /// A collection's details: its name, overview and films (`parts`), ADR-0018.
+    pub fn collection(&self, id: i64) -> Request {
+        self.api(
+            &format!("/3/collection/{id}"),
+            &[("language", self.language.as_str())],
+        )
+    }
+
+    /// A collection's posters and backdrops (and logos, when TMDB gives them), in the
+    /// library's language, English and without words, to choose its pictures as a title's.
+    pub fn collection_images(&self, id: i64) -> Request {
+        let images = self.image_languages();
+        self.api(
+            &format!("/3/collection/{id}/images"),
+            &[("include_image_language", images.as_str())],
         )
     }
 
@@ -986,6 +1006,64 @@ pub fn read_movie(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> 
         cast,
         directors,
         writers,
+        collection: belongs_to(&v, ctx),
+    })
+}
+
+/// The collection a film's details name (`belongs_to_collection`: an id, a name, its
+/// poster's and backdrop's paths); none when it is `null` or without an id or a name.
+fn belongs_to(v: &Value, ctx: &Context) -> Option<CollectionRecord> {
+    let c = v.get("belongs_to_collection")?;
+    let path = |key: &str, size: &'static str| {
+        text(c, key)
+            .filter(|p| picture(size, p).is_some())
+            .map(|path| PictureRef { path, size })
+    };
+    Some(CollectionRecord {
+        tmdb: c.get("id")?.as_i64().filter(|&id| id > 0)?,
+        name: text(c, "name")?,
+        poster: path("poster_path", POSTER),
+        backdrop: path("backdrop_path", ctx.backdrop_size()),
+    })
+}
+
+/// A collection's details (`/3/collection/{id}`), its pictures chosen from its images'
+/// answer when there is one (`/3/collection/{id}/images`: posters and logos in the library's
+/// language first, backdrops without text first, as a title's), else its own paths.
+pub fn read_collection(
+    body: &[u8],
+    images: Option<&[u8]>,
+    ctx: &Context,
+) -> Result<CollectionDetails, ReadError> {
+    let v = parse(body)?;
+    let tmdb = v
+        .get("id")
+        .and_then(Value::as_i64)
+        .ok_or(ReadError::Shape("no id"))?;
+    let name = text(&v, "name").ok_or(ReadError::Shape("no name"))?;
+    let images = images.and_then(|b| parse(b).ok());
+    let list = |key: &str| images.as_ref().and_then(|i| i.get(key));
+    let parts = v.get("parts").map_or(0, |p| p.items().len());
+    Ok(CollectionDetails {
+        tmdb,
+        name,
+        overview: text(&v, "overview"),
+        poster: choose(
+            list("posters"),
+            ctx,
+            POSTER,
+            Words::Language,
+            text(&v, "poster_path"),
+        ),
+        backdrop: choose(
+            list("backdrops"),
+            ctx,
+            ctx.backdrop_size(),
+            Words::Without,
+            text(&v, "backdrop_path"),
+        ),
+        logo: choose(list("logos"), ctx, LOGO, Words::Language, None),
+        parts: u32::try_from(parts).unwrap_or(u32::MAX),
     })
 }
 
@@ -1050,6 +1128,7 @@ pub fn read_tv(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> {
         cast,
         directors: creators,
         writers: Vec::new(),
+        collection: None,
     })
 }
 

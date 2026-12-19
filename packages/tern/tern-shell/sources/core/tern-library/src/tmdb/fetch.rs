@@ -9,7 +9,9 @@
 //!    ([`super::matcher::pick`]); a show by its name; then the title's details in one
 //!    request, and for a show the seasons of its episodes on the box; after each, one
 //!    matched title's poster (the shelves fill as matching goes);
-//! 3. the seasons new episodes need;
+//! 3. the seasons new episodes need, then the collections shown on the box (two or more of
+//!    their films there: `store::films`) whose own details aren't fetched (or are old, or
+//!    in another language), each in two requests (its details, its pictures);
 //! 4. the posters, backdrops, logos and episode stills of the matched titles (never
 //!    fetched, or fetched 150 days ago: `store::meta::REFRESH_AFTER`), into the cache,
 //!    which is then held under its size by dropping what was used longest ago.
@@ -89,6 +91,8 @@ pub enum News {
     Changed { group: GroupId, kind: TitleKind },
     /// Ratings of titles of this kind were stored (a batch of them).
     Ratings { kind: TitleKind },
+    /// A collection's own details came (ADR-0018): the films' rows and lists show it anew.
+    Collection { tmdb: i64 },
 }
 
 /// A title's posters and its backdrops to choose from: each the picture, and its preview.
@@ -299,6 +303,15 @@ impl Fetcher<'_> {
                 if self.seasons(ctx, group, tmdb, ctl)? == 0 {
                     return Ok(());
                 }
+                continue;
+            }
+            if let Some(c) = self
+                .lib
+                .collections_to_fetch(&ctx.language, since, 1)?
+                .into_iter()
+                .next()
+            {
+                self.collection(ctx, c, ctl)?;
                 continue;
             }
             if let Some(p) = pics.first() {
@@ -607,6 +620,28 @@ impl Fetcher<'_> {
             );
         }
         Ok(stored)
+    }
+
+    /// A shown collection's own details and pictures fetched and kept (two requests: its
+    /// details, then its images, whose failure keeps the details' own pictures). An answer
+    /// that isn't its details keeps what was had, not asked again until it is due.
+    fn collection(&mut self, ctx: &Context, tmdb: i64, ctl: &mut dyn Control) -> Step<()> {
+        let now = ctl.wall();
+        let resp = self.send(&ctx.collection(tmdb), ctl)?;
+        if resp.status != 200 {
+            self.lib.collection_failed(tmdb, &ctx.language, now)?;
+            return Ok(());
+        }
+        let images = self.send(&ctx.collection_images(tmdb), ctl)?;
+        let images = (images.status == 200).then_some(images.body);
+        match api::read_collection(&resp.body, images.as_deref(), ctx) {
+            Ok(c) if c.tmdb == tmdb => {
+                self.lib.put_collection(&c, &ctx.language, now)?;
+                ctl.tell(self.lib, News::Collection { tmdb });
+            }
+            Ok(_) | Err(_) => self.lib.collection_failed(tmdb, &ctx.language, now)?,
+        }
+        Ok(())
     }
 
     /// A picture fetched into the cache, the cache held under its size.

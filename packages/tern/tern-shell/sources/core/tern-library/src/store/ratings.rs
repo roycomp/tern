@@ -340,6 +340,13 @@ impl Library {
     /// best first (more votes first among equals, then by title), one item each (its file
     /// with no edition and its first part first), at most `limit`.
     pub fn top_films(&mut self, now: i64, limit: usize) -> Result<Vec<Item>> {
+        let mut top = self.top_film_items(now)?;
+        top.truncate(limit);
+        self.with_credits(top)
+    }
+
+    /// [`Library::top_films`]' films, all of them, without their credits.
+    pub(crate) fn top_film_items(&mut self, now: i64) -> Result<Vec<Item>> {
         let past = PastYear::at(now);
         let rated = self
             .stmt(item_query!(concat!(
@@ -351,16 +358,14 @@ impl Library {
             )))?
             .query(&[], read_item)?;
         let mut seen = std::collections::HashSet::new();
-        let top = rated
+        Ok(rated
             .into_iter()
             .filter(|i| {
                 i.title
                     .as_ref()
                     .is_some_and(|t| past.holds(t) && seen.insert(t.id))
             })
-            .take(limit)
-            .collect();
-        self.with_credits(top)
+            .collect())
     }
 
     /// "Top of the year" for shows: the matched shows with an episode there and a score
@@ -392,7 +397,17 @@ impl Library {
         by: RatingSource,
         limit: usize,
     ) -> Result<Vec<Item>> {
-        let span = Span::at(window, now);
+        let mut films = self.top_rated_film_items(Span::at(window, now), by)?;
+        films.truncate(limit);
+        self.with_credits(films)
+    }
+
+    /// [`Library::top_rated_films`]' films in `span`, all of them, without their credits.
+    pub(crate) fn top_rated_film_items(
+        &mut self,
+        span: Span,
+        by: RatingSource,
+    ) -> Result<Vec<Item>> {
         let mut films = self
             .stmt(item_query!(
                 "WHERE f.missing_since IS NULL AND r.kind = 1 AND g.state = 1 AND t.kind = 1 \
@@ -409,8 +424,7 @@ impl Library {
         by_score(&mut films, |i| {
             i.title.as_ref().and_then(|t| score_of(&t.ratings, by))
         });
-        films.truncate(limit);
-        self.with_credits(films)
+        Ok(films)
     }
 
     /// "Top rated" for shows: the matched shows with an episode there first aired in

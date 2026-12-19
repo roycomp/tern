@@ -61,6 +61,7 @@ fn film_record(tmdb: i64) -> TitleRecord {
             .collect(),
         directors: vec![(200, "Dara Quill".into())],
         writers: vec![(201, "Eli Stone".into()), (200, "Dara Quill".into())],
+        collection: None,
     }
 }
 
@@ -879,7 +880,7 @@ fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
         (boat, meadow, old, picked)
     };
     // a library of schema 10 (the steps before are the same; step 13's columns and step
-    // 14's table undone, as they can't run twice)
+    // 14's and 16's tables undone, as they can't run twice)
     Connection::open_writable(&s.0)
         .expect("open")
         .execute_batch(
@@ -887,6 +888,9 @@ fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
              ALTER TABLE ratings DROP COLUMN rt_critics_at;
              ALTER TABLE ratings DROP COLUMN rt_audience_at;
              DROP TABLE arr_hints;
+             DROP TABLE collections;
+             DROP INDEX titles_by_collection;
+             ALTER TABLE titles DROP COLUMN collection;
              PRAGMA user_version = 10;",
         )
         .expect("schema 10");

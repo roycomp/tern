@@ -475,6 +475,8 @@ mod tests {
             group: None,
             title: None,
             episode: None,
+            versions: Vec::new(),
+            collection: None,
         }
     }
 

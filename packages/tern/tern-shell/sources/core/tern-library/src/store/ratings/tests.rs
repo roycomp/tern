@@ -40,6 +40,7 @@ fn record(tmdb: i64, title: &str) -> TitleRecord {
         cast: Vec::new(),
         directors: Vec::new(),
         writers: Vec::new(),
+        collection: None,
     }
 }
 

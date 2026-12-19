@@ -74,32 +74,42 @@ pub const MAX_ITEMS: usize = 10_000;
 impl Library {
     /// Files started and not finished of `kind`, the last played first: the resume row.
     pub fn resume_row(&mut self, kind: Kind, limit: usize) -> Result<Vec<Item>> {
-        let items = self
-            .stmt(item_query!(concat!(
-                "WHERE f.missing_since IS NULL AND s.position_ms > 0 AND s.watched = 0 AND ",
-                kind_is!(),
-                " ORDER BY s.last_played DESC, f.id DESC LIMIT ?2"
-            )))?
-            .query(
-                &[Value::Int(kind.code()), Value::Int(to_i64(limit as u64))],
-                read_item,
-            )?;
+        let items = self.resume_files(kind, limit)?;
         self.with_credits(items)
+    }
+
+    /// [`Library::resume_row`]'s files, without their credits.
+    pub(crate) fn resume_files(&mut self, kind: Kind, limit: usize) -> Result<Vec<Item>> {
+        self.stmt(item_query!(concat!(
+            "WHERE f.missing_since IS NULL AND s.position_ms > 0 AND s.watched = 0 AND ",
+            kind_is!(),
+            " ORDER BY s.last_played DESC, f.id DESC LIMIT ?2"
+        )))?
+        .query(
+            &[Value::Int(kind.code()), Value::Int(to_i64(limit as u64))],
+            read_item,
+        )
+        .map_err(Into::into)
     }
 
     /// The files of `kind` added last.
     pub fn recent_row(&mut self, kind: Kind, limit: usize) -> Result<Vec<Item>> {
-        let items = self
-            .stmt(item_query!(concat!(
-                "WHERE f.missing_since IS NULL AND ",
-                kind_is!(),
-                " ORDER BY f.first_seen DESC, f.mtime DESC, f.id DESC LIMIT ?2"
-            )))?
-            .query(
-                &[Value::Int(kind.code()), Value::Int(to_i64(limit as u64))],
-                read_item,
-            )?;
+        let items = self.recent_files(kind, limit)?;
         self.with_credits(items)
+    }
+
+    /// [`Library::recent_row`]'s files, without their credits.
+    pub(crate) fn recent_files(&mut self, kind: Kind, limit: usize) -> Result<Vec<Item>> {
+        self.stmt(item_query!(concat!(
+            "WHERE f.missing_since IS NULL AND ",
+            kind_is!(),
+            " ORDER BY f.first_seen DESC, f.mtime DESC, f.id DESC LIMIT ?2"
+        )))?
+        .query(
+            &[Value::Int(kind.code()), Value::Int(to_i64(limit as u64))],
+            read_item,
+        )
+        .map_err(Into::into)
     }
 
     /// TV's recently added: one item per show (its file added last), the show with the
@@ -186,6 +196,17 @@ impl Library {
 
     /// Every file of `kind` there, in `order`, at most `limit`.
     pub fn list(&mut self, kind: Kind, order: Order, limit: usize) -> Result<Vec<Item>> {
+        let items = self.list_files(kind, order, limit)?;
+        self.with_credits(items)
+    }
+
+    /// [`Library::list`]'s files, without their credits.
+    pub(crate) fn list_files(
+        &mut self,
+        kind: Kind,
+        order: Order,
+        limit: usize,
+    ) -> Result<Vec<Item>> {
         let params = [Value::Int(kind.code()), Value::Int(to_i64(limit as u64))];
         let stmt = match order {
             Order::Title => self.stmt(item_query!(concat!(
@@ -221,8 +242,7 @@ impl Library {
                  r.air_date, r.edition, r.part, f.path LIMIT ?2"
             )))?,
         };
-        let items = stmt.query(&params, read_item)?;
-        self.with_credits(items)
+        Ok(stmt.query(&params, read_item)?)
     }
 
     /// The file `id` with what it is and the user's state, and whether it is missing now;
@@ -234,7 +254,8 @@ impl Library {
         let Some(item) = item else {
             return Ok(None);
         };
-        let item = self.with_credits(vec![item])?.into_iter().next();
+        let item = self.with_credits(vec![item])?;
+        let item = self.with_versions(item)?.into_iter().next();
         let Some(item) = item else {
             return Ok(None);
         };
