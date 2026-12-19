@@ -3029,3 +3029,16 @@ for a new session now says `CLAUDE.md` is already loaded.
   was told. Unknown yet whether it hung, is installing, or its network is down.
 - Meanwhile: details v3 (9bc70cf: the film's screen in two halves at once) built as
   9bc70cf-home, not installed; ui-dev set to Opus high (c7e5b0a).
+
+## 2026-12-19 — Why 316257e broke the box: an image built under umask 077
+
+- The user rebooted the box: "a lot of failed to start errors on the loading screen"; still
+  no network. The update tar was intact (KERNEL and SYSTEM md5 OK; KERNEL identical to
+  c0b6f03's), but its SYSTEM squashfs had 7162 of 8108 entries mode 0700/0600 (c0b6f03's
+  and 9bc70cf's: only the three intended 0600 files). The user's build ran with umask 077,
+  so only root could read the system: the services running as other users failed and the
+  network never came up. The 9bc70cf image (built here, umask 002) is sound.
+- Fix 11da7dd: `tools/tern/libreelec.sh` sets `umask 022` before building.
+- Recovery (the user's hands; no network on the box): put the SD card in a computer and copy
+  9bc70cf-home's `.tar` into the STORAGE partition's `.update/`, then boot; the update runs
+  from the KERNEL's initramfs before SYSTEM is used. Or reflash the `.img.gz` (loses /storage).

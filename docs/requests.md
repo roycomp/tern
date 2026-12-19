@@ -799,3 +799,4 @@ After trying image `bac9910-home`:
   take up half the screen."
 - "when its done build and flash it"
 - "change the ui dev to be opus high."
+- "i rebooted and there was a lot of failed to start errors on the loading screen"
