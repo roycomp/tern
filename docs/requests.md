@@ -816,3 +816,4 @@ After trying image `bac9910-home`:
   for that title, with play and details buttons, as they have been. in the details view,
   which should do the sliding animation not the fading one, should have the layout i
   described earlier. the two buttons should be play and options."
+- "build and flash it"
