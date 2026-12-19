@@ -21,6 +21,19 @@ StartLimitBurst=5
 # test settings (TERN_*=value), read at each start: /storage/.config/tern-shell.conf.sample
 EnvironmentFile=-/storage/.config/tern-shell.conf
 ExecStart=/usr/bin/tern-shell
+# Root, like Kodi, but with the capabilities it uses and no more (it reads what the network
+# and the shares hand it, so a flaw in it should not reach the system's administration).
+# What it does: opens the DRM card (root owns the device nodes: no capability), becomes DRM
+# master by being the card's first opener (the kernel asks CAP_SYS_ADMIN of drmSetMaster only
+# when its fd was never master), the DMA heaps, CEC, evdev, i2c and V4L2 nodes (owner access),
+# `systemctl` for power and tern-ssh/tern-timezone (D-Bus, as uid 0), a listener on port 8376.
+# What needs a capability: the helpers read root's shadow file, which is mode 000
+# (CAP_DAC_OVERRIDE), and files on shares and the Videos folder that others made
+# (CAP_DAC_READ_SEARCH). If the journal ever says "drmSetMaster failed" (another program held
+# the display when it started), CAP_SYS_ADMIN is what lets it take the display over: add it
+# here then. The children inherit the set.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+AmbientCapabilities=
 Restart=on-failure
 RestartSec=2
 
