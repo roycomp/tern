@@ -294,7 +294,7 @@ registration vs typed by the user; a listening port on the box.
   (requested / downloading n% from `/queue` / not there), and clear on a delete event.
 - 2026-12-18, tern-ssh's default-password check compares root's hash with the image's
   `/usr/cache/shadow`, but each build hashes ROOT_PASSWORD with a new salt, so after any
-  update a box still on root / tern reads "changed" (seen on e3c8ce5: "changed" while the
+  update a box still on root / tern reads "changed" (seen on 6c0b3e3: "changed" while the
   default still logged in). Needs another way (the public default kept 0600 only when it is
   the distribution's; else "unknown").
 - 2026-12-18, settled: "Requested" now shows the instance's own state (ADR-0015 items 6-7,
@@ -302,7 +302,7 @@ registration vs typed by the user; a listening port on the box.
   point 4). Still open: `explore_lists_come_with_the_library_s_film` is flaky under load
   (failed 1 of 2 full runs during an image build; passes alone): wait for the list before
   its last assert.
-- 2026-12-18, review of f3b9076..3c38393: commit 3a88ddf put no-op `Row::TopRated` arms in
+- 2026-12-18, review of 5da7898..45a7d08: commit 74b2051 put no-op `Row::TopRated` arms in
   `ui/home/src/home.rs` together with the core change (a new variant left ui/home no way to
   compile), against ADR-0011's one-side-per-commit rule. Recorded as an exception rather
-  than rewriting history; ui-dev replaced the arms in 3b22f4d.
+  than rewriting history; ui-dev replaced the arms in a2936fa.

@@ -2738,12 +2738,12 @@ for a new session now says `CLAUDE.md` is already loaded.
   unconfirmed: the code drops nothing but null/N/A; the user may check MDBList's answer for
   TMDB 604 (`logs/2026-12-18-core-missing-rt.md`).
 
-## 2026-12-18 — Image 8ad9ccb-home built and installed; the reboot hung again
+## 2026-12-18 — Image 7b2ab85-home built and installed; the reboot hung again
 
-- Built `TERN_UI=home make image` at `8ad9ccb` (checksums and contents checked) and installed
+- Built `TERN_UI=home make image` at `7b2ab85` (checksums and contents checked) and installed
   it with `tools/tern/pi.sh update`. The box did not answer within 10 minutes
-  (`logs/2026-12-18-pi-after-8ad9ccb.md`). The third update reboot that hung (`3c651df`,
-  `4c5aea3`, `8ad9ccb`); the two `6c42117` updates came back by themselves. Cause unknown;
+  (`logs/2026-12-18-pi-after-7b2ab85.md`). The third update reboot that hung (`3c651df`,
+  `4c5aea3`, `7b2ab85`); the two `6c42117` updates came back by themselves. Cause unknown;
   the journal isn't persistent, so the hung boot leaves nothing to read.
 
 ## 2026-12-18 — The box's power plug seen through Home Assistant
@@ -2753,11 +2753,11 @@ for a new session now says `CLAUDE.md` is already loaded.
   off. Something else in the user's setup also switches that plug (`private.md`); the user
   is told.
 
-## 2026-12-18 — The hung box power-cycled; 8ad9ccb up; where the update hangs
+## 2026-12-18 — The hung box power-cycled; 7b2ab85 up; where the update hangs
 
 - `tools/tern/plug.py` reads or power-cycles the box's smart plug through Home Assistant (its
   only writes: that plug off and on; plug and address in `private.md`). Used once, after the
-  box had not answered for 90 minutes; it came back on `8ad9ccb`, no panics, no SD errors,
+  box had not answered for 90 minutes; it came back on `7b2ab85`, no panics, no SD errors,
   GPU about 10 ms a frame just after boot.
 - The update was installed **after** the power cycle: `/storage/.update` was last changed 17 s
   into a boot whose clock read 1970. So the hang is in the reboot out of the old system (or
@@ -2769,11 +2769,11 @@ for a new session now says `CLAUDE.md` is already loaded.
 
 ## 2026-12-18 — Wait for the network at boot
 
-- `tern-network-wait.service` (`b0df99d`): `connmand-wait-online --timeout=10` (an address is
+- `tern-network-wait.service` (`3c553e3`): `connmand-wait-online --timeout=10` (an address is
   enough); the generated share mounts want and follow it, tern-shell does not, so the screen
   is not delayed. Being before `network-online.target`, it also holds Samba and the LED fix (and
   `multi-user.target`) for up to 10 s when there is no network.
-- Setting `network.wait_at_boot`, default on (`d6ba106`; UI row `1bbfebc`, under LibreELEC:
+- Setting `network.wait_at_boot`, default on (`11cf614`; UI row `76e8059`, under LibreELEC:
   Network): off is the marker `/storage/.config/tern-no-network-wait`; from the next boot.
 - Not in an image yet. To see on the Pi: shares mount at first access after boot; with no
   cable the unit ends after 10 s; a reboot unmounts the shares before the network stops.
@@ -2784,27 +2784,27 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Asked: Radarr/Sonarr should tell Tern when a title is imported or deleted; the least manual
   setup; Tern's entry on them added only after the user confirms, with as many checks as
   possible. Kodi's old connections only notify Kodi; nothing to reuse (No Kodi).
-- ADR-0016 (671e9ca, updated 49bf213). Core, part A (1f932bc, fbe816a, 512fe4d): event
+- ADR-0016 (71db1df, updated 3730250). Core, part A (0badc29, 587c54b, 546a4a2): event
   parsers for webhooks and history; catch-up from `/history/since` every 5 min, at start
   and at wake; hourly title-list comparison; mapping instance paths to places; one-folder
   scans with the instance's ids; upgrades and renames carry `user_state`; a row goes at once
-  only when its place is reachable and the file is gone. Part B (403ee16, 91bc55d, 31cd3cb,
-  e7ecfea): per-root-folder mappings, sooner retries, kept id hints (schema 14), TVDB to TMDB
+  only when its place is reachable and the file is gone. Part B (e708511, ee47110, 8b57990,
+  ae544fd): per-root-folder mappings, sooner retries, kept id hints (schema 14), TVDB to TMDB
   via `/3/find`, bounded DNS lookup; the listener (port 8376, only while an entry exists or
   an install runs; Basic auth with a per-instance secret, the confirmed sender only, 1 MiB,
   5 s); preview/install/remove through the API only, with the checks of ADR-0016 point 4;
   tests against a fake Radarr/Sonarr, including that nothing but those requests writes.
-- GPU UI (b5d9936): Settings › Radarr and Sonarr (Address, API key, status, profile, root
+- GPU UI (31345f1): Settings › Radarr and Sonarr (Address, API key, status, profile, root
   folder, search when added) and "Tell Tern about new and deleted files" with confirmation
   dialogs; "›" isn't in the baked font, drawn as ">".
-- Build (253fc26): the developer's options moved to `build-options` at the root (pruned of the
+- Build (d18f987): the developer's options moved to `build-options` at the root (pruned of the
   Kodi-era lines; a file left at the old place stops the build); Radarr/Sonarr URLs and keys
   seed the image's settings when set, empty ones stay blank. Package test 299 → 416 checks.
-- Batched review of 9106e15..671e9ca (log 2026-12-18-review-batch-9106e15-671e9ca.md):
-  fixed plug.py (dde9f5f), README counts (2ddc908), example country/language fixtures now
-  JP/ja-JP (4611b31), two private details in requests/journal reworded and the unpushed
+- Batched review of e9df2d4..71db1df (log 2026-12-18-review-batch-e9df2d4-71db1df.md):
+  fixed plug.py (74b4292), README counts (445f41f), example country/language fixtures now
+  JP/ja-JP (5d27be5), two private details in requests/journal reworded and the unpushed
   history rewritten. The Home Assistant token file is now `~/.config/home-assistant.env`
-  (c84ff0d). LibreELEC's firewall: off by default, "Home" lets the LAN reach the port.
+  (31be239). LibreELEC's firewall: off by default, "Home" lets the LAN reach the port.
 - Tests: core 1309 + UI 310 pass (one known-flaky tern-host test passed on rerun); fmt and
   clippy clean. Not tried on the Pi; no image built. Logs: 2026-12-18-arr-events-core-a.md,
   -core-b.md, 2026-12-18-arr-hook-ui.md, 2026-12-18-arr-webhooks-reference.md.
@@ -2825,72 +2825,72 @@ for a new session now says `CLAUDE.md` is already loaded.
   Chosen: a phone setup page, default in a first-boot wizard with "Continue on the TV", and
   SSH on/off with a strongly encouraged (never forced) change of root / tern. The user: the
   server "ultrlightweight, bare minimum", running only from the wizard or Settings' button.
-- ADR-0017 (ba2b3bf, amended d0520a3 and 0a55031). tern-ssh root helper (1c956c0):
+- ADR-0017 (2f082ba, amended 446433b and cb6187e). tern-ssh root helper (f2202f1):
   status/enable/disable/set-password (stdin only, cryptpw SHA-512 into /storage/.cache/shadow; no chpasswd in this
-  busybox), 480 checks. Core (01671b6, 59f6964, c0aba0c, cc8dbf6, 59de8c2): own QR encoder checked
+  busybox), 480 checks. Core (3e125fe, 342f073, a0aad69, f7f972d, 262c657): own QR encoder checked
   against segno fixtures; the setup page's own server on 8377 only during a session (one
   code, 5 wrong ends it, private senders, 64 KiB, 10 min, secrets write-only); TMDB key and
   Radarr/Sonarr checked on save; setup.done (boxes with settings or sources skip the
-  wizard); SSH through the helper. UI (757dd35, fd7a404): the wizard (phone path with the
+  wizard); SSH through the helper. UI (55d8733, 1b21311): the wizard (phone path with the
   QR as plain squares, TV path over Settings' rows, SSH step with Off first, summary with
   the default-password warning), Settings › System "Setup wizard", SSH rows and warning in
-  LibreELEC: Services. architecture.md's API table (02b867e).
+  LibreELEC: Services. architecture.md's API table (b373733).
 - Tests: core 1310, UI 334 pass (a known-flaky test passed on rerun); fmt and clippy clean.
   Not tried on the Pi; no image built. Logs: 2026-12-18-tern-ssh.md, -phone-setup-core.md,
   -wizard-ui.md (screenshots in 2026-12-18-wizard-ui/).
 
 ## 2026-12-18 — The batched review of the Radarr/Sonarr and setup work, fixed
 
-- Review of 671e9ca^..fd7a404 (29 commits; log 2026-12-18-review-batch-arr-setup.md): no
+- Review of 71db1df^..1b21311 (29 commits; log 2026-12-18-review-batch-arr-setup.md): no
   must-fix; 8 should-fix. Fixed: post_install's tracing off before any private value
-  (c839704, test 421 checks); tern-ssh tells the default by the image's own shadow entry,
-  no password in the image, sync before the rename (1d89ded, 488 checks; ADR 8814909);
-  SSH's password set before SSH goes on (a2a49cc); an arr key or a share's password is
+  (5e9a85b, test 421 checks); tern-ssh tells the default by the image's own shadow entry,
+  no password in the image, sync before the rename (e907cfb, 488 checks; ADR 84f6036);
+  SSH's password set before SSH goes on (8700985); an arr key or a share's password is
   cleared when its server (scheme, host, port; a share's host or user) changes, on the
-  phone and the TV (59c83b3); an update the instance took keeps its new secret, marked
-  needs-updating if the read-back failed (2e15028); both HTTP servers check Host, 8376
+  phone and the TV (d91a752); an update the instance took keeps its new secret, marked
+  needs-updating if the read-back failed (c3306bb); both HTTP servers check Host, 8376
   refuses non-private senders before reading, the setup thread closes its own socket
-  (7c30553); name lookups bounded to 4 (a3f2354); `.libreelec` kept ignored, ADR-0011's
-  exception for the page's words stated, README reaches ADR-0017 (c0f1819).
+  (bfed5ee); name lookups bounded to 4 (cb2b856); `.libreelec` kept ignored, ADR-0011's
+  exception for the page's words stated, README reaches ADR-0017 (8d0428f).
 - Tests: workspace 1689 pass; fmt and clippy clean. The reviewer tried to read the Home
   Assistant token file outside the repo while checking for keys; the permission system
   refused it and it reported so.
 
-## 2026-12-18 — e3c8ce5-home built and installed
+## 2026-12-18 — 6c0b3e3-home built and installed
 
 - Built in 2 min (cached); image-inspector PASS (tern-ssh in, no default password stored,
   keys.conf 0600 with the four keys by name, defaults.conf with the Radarr/Sonarr URLs, no
   unit on 8376/8377; personal image: carries the keys). Installed with `pi.sh update` at
-  18:45 UTC; back on e3c8ce5 at 18:46 (no hang this time).
+  18:45 UTC; back on 6c0b3e3 at 18:46 (no hang this time).
 - pi-inspector, read-only: tern-shell up, 0 restarts, no panics; network wait done before
   the shares mounted (no "unreachable"); setup.done=on from the first-start migration, no
   wizard; only 22/111/139/445/3702 listening (8376/8377 closed); SSH on with a changed
   password; Radarr and Sonarr answered at the second try (the first call came 3 s before
   the network was online) with their title lists; no key value in the journal; library
-  schema 14; no kernel errors. Log: 2026-12-18-pi-inspect-e3c8ce5.md (local).
+  schema 14; no kernel errors. Log: 2026-12-18-pi-inspect-6c0b3e3.md (local).
 
 ## 2026-12-18 — Radarr's real state on the Request button; profile and folder pick lists
 
 - Asked: a film removed in Radarr while downloading still showed "Requested". The box's
   journal shows Radarr's delete message arrived 36 s after the request; it dropped no row (no
   file) and "Requested" was only Home's memory of the run (ADR-0015), so nothing cleared it.
-- Core (ee92c00, 68fe7d6, bd7c482): `ArrTitleState` (not there / wanted / downloading n%
+- Core (27d3949, 122e5c7, 0203cdd): `ArrTitleState` (not there / wanted / downloading n%
   with eta and episode counts / downloaded / not monitored; GETs only), news
   `ArrTitleGone`/`ArrTitleChanged` from webhooks, history and the hourly comparison;
   `ArrChoices` (quality profiles, root folders); ADR-0015 items 6-7, ADR-0016 item 8. UI
-  (c6d94ba, 08c8815): the button shows the instance's answer, asked when the screen opens,
+  (8af9aec, 6d4772d): the button shows the instance's answer, asked when the screen opens,
   every 5 s while downloading, after a request and on news; Settings' profile and folder rows
   open a pick list fetched on opening (typing as the fallback).
-- tern-ssh (74442b5; ADR 104d3a9): the default judged by its text with root's own salt (the
+- tern-ssh (37019b7; ADR fd86636): the default judged by its text with root's own salt (the
   image-hash comparison read "changed" after every update). pi.sh tries this machine's SSH
-  key first (e0da54e): the user changed root's password and added the key.
+  key first (47db9bc): the user changed root's password and added the key.
 - Tests: workspace pass; tern-home-ui 341; fmt, clippy clean. Open wording: "The instance's
   first" vs "The instance's default"; "Downloading 0%" vs "Queued".
 
-## 2026-12-18 — 5add860-home built and installed
+## 2026-12-18 — 3ab8e29-home built and installed
 
 - Built (the four keys in keys.conf 0600, /usr/share/tern-ssh/default-password 0600, tar
-  checksum OK); installed at 20:05 UTC, back on 5add860 at 20:06 (no hang). Read-only: tern-
+  checksum OK); installed at 20:05 UTC, back on 3ab8e29 at 20:06 (no hang). Read-only: tern-
   shell active, 0 restarts, no panics; tern-ssh status ssh=on password=changed (correct: the
   user's own password); 8376 listening (both entries installed), 8377 closed.
 
@@ -2902,26 +2902,26 @@ for a new session now says `CLAUDE.md` is already loaded.
   ("Downloaded: Name" for a title requested through Tern); a film's information below its
   details with a cast row; Movies' Top row like Explore's with a time scale; no peeking rows;
   fixed caret icons. The first row under the hero keeps its peek (the user).
-- UI (b664578, 7daefdd, a60b88f, 9e8baca): hero and details shared rectangles equal (a 9 px
+- UI (dd9f88d, d53abf2, 7c41999, e9473eb): hero and details shared rectangles equal (a 9 px
   drop and a 5% Play growth before), one capsule morphs Details to Options; Resume/Continue
   from the core's Continue row; the clearlogo's shadow from its own alpha; the OSD bar 210 to
-  174 px; everything over video fades only (tested). 63cba5e, 13c6cbc: rows below draw
+  174 px; everything over video fades only (tested). 0d50003, 4c43b32: rows below draw
   nothing until near, Phosphor carets fixed bottom-left.
-- Core (38f5fd2, 4fc50bf, 6bfd0c6, 3e49201, cd33b03, 3a88ddf, fa8d5b1, eff4c58, b2be492):
+- Core (d377f47, 80780bd, d3119b4, 5081ea7, d5a7234, 74b2051, 210db8d, 1e6f3af, eac7766):
   writers/creators and 20 cast with portraits; `Arrived` notices (bursts coalesced after
   8 s; requests kept 30 days, 0600); a read-only file probe (nice 19, one at a time, 20 s,
   cached) giving container, video, HDR/DV, audio, subtitles; `Row::TopRated(Window)`.
-- UI (3b22f4d, 18325f7, 60a92c7): Top rated by window on Movies and TV (replaces "Top of the
+- UI (a2936fa, 983d401, 0d3b4d6): Top rated by window on Movies and TV (replaces "Top of the
   last 12 months"); the notice capsule (fade only, never focus; "N titles added" when
   queued); the film's information section and cast row. A show's screen has no such section
   yet (open: where its creators and cast go).
 - Tests: workspace pass (core 1749, UI 370); fmt and clippy clean. Logs:
   2026-12-18-hero-details.md, -rows-arrows.md, -arrived-info-core.md, -arrived-info-ui.md.
 
-## 2026-12-18 — a06a4f3-home built and installed
+## 2026-12-18 — f974319-home built and installed
 
 - Asked: "when its done build and flash it". Built `TERN_UI=home make image` (exit 0,
-  checksum OK) and installed with `pi.sh update` at 22:15 UTC; back at 22:16 on a06a4f3.
+  checksum OK) and installed with `pi.sh update` at 22:15 UTC; back at 22:16 on f974319.
 - Read-only checks: tern-shell active, 0 restarts, 0 panics; tern-ssh ssh=on,
   password=changed; the hooks' listener open (entries installed), the setup page closed;
   the library's start scan clean on every place. Two TMDB calls failed in the first 2 s
@@ -2929,33 +2929,33 @@ for a new session now says `CLAUDE.md` is already loaded.
   refetches matched titles' credits at the fetcher's pace, so writers and portraits fill
   in over time.
 
-## 2026-12-18 — Review of f3b9076..3c38393 and its fixes
+## 2026-12-18 — Review of 5da7898..45a7d08 and its fixes
 
 - tern-reviewer: 0 must-fix, 3 should-fix, 8 nits; 1762 tests passed; no private details.
-  Log: 2026-12-18-review-batch-3c38393.md.
-- Fixed (c4fc231, 2ef4015, fb4dba7): the scanner's loop spun while an unmatched arrival
+  Log: 2026-12-18-review-batch-45a7d08.md.
+- Fixed (668b28e, e7c080c, 92876c5): the scanner's loop spun while an unmatched arrival
   waited (`next_due(now)` now always ahead); Radarr/Sonarr-told imports run on their own
   `library-told` thread at nice 19 during playback, so the notice can show over video (full
   scans still pause; a full scan no longer marks missing a row added after it began). While
   an arrival waits for its title, TMDB's other work runs during playback too (at most
-  10 min). The ADR-0011 exception for 3a88ddf is recorded in considerations (bb11001).
-- Not yet on the box (a06a4f3 has the spin).
+  10 min). The ADR-0011 exception for 74b2051 is recorded in considerations (2f0a1b0).
+- Not yet on the box (f974319 has the spin).
 
 ## 2026-12-18 — A film's information state reworked
 
 - Asked: the logo and info line slide to the top; the info line fits exactly half the width,
   what doesn't fit slides down and left into a second line; the full plot on the left; the
   information panel fades in on the right; no cast row.
-- UI 99349d7: as asked. Choices: the panel's top meets the logo's box; the panel is
+- UI 0043daf: as asked. Choices: the panel's top meets the logo's box; the panel is
   tightened to the screen (file facts cut to the room) and never scrolls; a plot too long is
   capped with a fade; the buttons fade out (Play and Menu still work, Up or Back return);
   wrapped items move down then left. The screen at rest is unchanged (the hero morph holds).
   Portraits are no longer asked for. Log: 2026-12-18-details-rework.md.
 
-## 2026-12-18 — 276f96a-home built and installed
+## 2026-12-18 — 7602d9a-home built and installed
 
 - Asked: "when everything is done build and flash". Built (exit 0, checksum OK), installed
-  with `pi.sh update` at 22:53 UTC, back at 22:53 on 276f96a: the details rework and the
+  with `pi.sh update` at 22:53 UTC, back at 22:53 on 7602d9a: the details rework and the
   review's fixes (no spin while an arrival waits; told imports during playback).
 - Read-only checks: tern-shell active, 0 restarts, 0 panics; ssh=on, password=changed; the
   hooks' listener open, the setup page closed; the start scan clean, no TMDB failures this
@@ -2967,25 +2967,25 @@ for a new session now says `CLAUDE.md` is already loaded.
   width, Play and Options kept; hold the old backdrop until the new one is ready and fade
   straight to it; request a show's seasons one by one, with "Request more" (incomplete
   seasons plus "All") on Explore and TV, Play kept.
-- UI 636bb44, b5356d5 (a lint fix and the arms main needed): one column: logo, info line,
+- UI fc050d6, 98bbc4f (a lint fix and the arms main needed): one column: logo, info line,
   full plot (12 lines at most, the last two fading), Play/Options, then the information
   panel (film | file) whose top edge shows at the foot until Down scrolls the page.
-- UI 1cd14ca: the old backdrop stays until the focused title's is ready, then cross-fades;
+- UI 537f84a: the old backdrop stays until the focused title's is ready, then cross-fades;
   late arrivals for titles that lost the focus are never drawn; no backdrop at all fades to
   the plain background.
-- Core 00b3cb3, 06c10bc: `LibraryRequest::RequestSeasons { seasons: SeasonPick }` (adds
+- Core d5f32ab, a25b338: `LibraryRequest::RequestSeasons { seasons: SeasonPick }` (adds
   with only the picked seasons monitored and `monitorNewItems: none`, or flips only those
   seasons' flags on an existing series, read back; SeasonSearch, or SeriesSearch past 5;
   never an unmonitor or a delete; an unmonitored series is set monitored); `ArrTitleState`
-  gains per-season state. UI 0718bbf: the season chooser on a new show's Request;
+  gains per-season state. UI 8692c09: the season chooser on a new show's Request;
   "Request more" on Explore's title screen and as a bubble on the TV show's season bar.
 - Tests: workspace 1795 (UI 381); fmt and clippy clean. Logs: 2026-12-18-details-rework.md,
   -season-requests-core.md, -season-requests-ui.md.
 
-## 2026-12-19 — c0b6f03-home built and installed
+## 2026-12-19 — d739360-home built and installed
 
 - Asked: "when everything is done build and flash". Built (exit 0, checksum OK), installed
-  with `pi.sh update` at 23:58 UTC on 2026-12-18, back at 23:58 on c0b6f03: details as one
+  with `pi.sh update` at 23:58 UTC on 2026-12-18, back at 23:58 on d739360: details as one
   page, backdrops held, season requests.
 - Read-only checks: tern-shell active, 0 restarts, 0 panics; ssh=on, password=changed; the
   hooks' listener open, the setup page closed; load low; no kernel errors. Radarr and
@@ -2993,3 +2993,18 @@ for a new session now says `CLAUDE.md` is already loaded.
   history catch-up replayed 5 events from the reboot window: imports already picked up by
   the start scan (0 rows written) and one deleted file's row dropped (dropped only when
   the file is gone, ADR-0016).
+
+## 2026-12-19 — Pre-push review of the unpushed commits; pushed
+
+- Asked: "run a thorough review of all the unpushed commits and push them. make sure none of
+  them have any private or personal info." A pattern scan of every added and removed line
+  and message against the private files' values found none; tern-reviewer (whole range,
+  privacy over every line, code deepest on 45a7d08..HEAD): no hard identifier, a few soft
+  personal details in quoted requests and two journal lines, 0 must-fix, 3 should-fix.
+  Log: 2026-12-19-review-prepush.md.
+- Fixed: 1465503, "All seasons" sets Sonarr's `monitorNewItems` to all (an add and an
+  existing series); ADR-0015 notes the add's omitted `addOptions.monitor` is still to be
+  confirmed on a real Sonarr. The soft details were reworded throughout the unpushed history
+  (backup branch `backup/pre-scrub5-2026-12-19`, local only). Tests 1797 passed.
+- Open (the user's call): TMDB/JustWatch credits in README.md.
+- Pushed `main` only; the `backup/*` branches stay local.
