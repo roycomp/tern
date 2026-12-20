@@ -40,6 +40,10 @@
 
 mod all;
 mod arrivals;
+// the performance audit's harness and the pixel lock: tests only
+#[cfg(test)]
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+mod audit;
 mod browser;
 mod clock;
 mod collection;

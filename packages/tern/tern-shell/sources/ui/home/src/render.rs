@@ -287,6 +287,11 @@ pub struct Renderer {
     by_pass: bool,
     frame_no: u64,
     counts: Counts,
+    /// The pixel lock's (`crate::audit::pixels`): a capture's base keeps what it held
+    /// outside the capture's region instead of being invalidated first, so that a frame's
+    /// pixels are the same in every run (see `capture`).
+    #[cfg(test)]
+    defined: bool,
 }
 
 impl Renderer {
@@ -408,6 +413,8 @@ impl Renderer {
             by_pass: false,
             frame_no: 0,
             counts: Counts::default(),
+            #[cfg(test)]
+            defined: false,
             display,
             gl,
         };
@@ -911,7 +918,17 @@ impl Renderer {
         };
         add(&self.counts.captures, 1);
         let size = (base.tex.width, base.tex.height);
-        base.fbo.bind_invalidated();
+        // invalidated, and drawn into under a scissor: what the base holds outside the
+        // region is undefined from here on (the driver's to leave or to lose)
+        #[cfg(test)]
+        let keep = self.defined;
+        #[cfg(not(test))]
+        let keep = false;
+        if keep {
+            base.fbo.bind();
+        } else {
+            base.fbo.bind_invalidated();
+        }
         self.gl.scissor(Some(region.pixels(size)));
         self.lay_sharp(scene, ground, 0);
         self.gl.blend(true);
@@ -1136,6 +1153,12 @@ impl Renderer {
     #[cfg(test)]
     pub fn last_kept(&self) -> u32 {
         self.offscreen_stats.kept
+    }
+
+    /// The pixel lock's switch (the field's description).
+    #[cfg(test)]
+    pub(crate) fn define_captures(&mut self, on: bool) {
+        self.defined = on;
     }
 
     /// The scene drawn into a texture of its own and read back: RGBA8, rows top first. For
