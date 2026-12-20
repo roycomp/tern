@@ -8,15 +8,18 @@
 //! kept under `docs/logs/`, which git ignores).
 //!
 //! ```text
-//! AUDIT_PIXELS=record AUDIT_PIXELS_FILE=/abs/path tools/tern/cargo.sh test --release -q \
-//!     -p tern-home-ui audit::pixels::lock -- --ignored --nocapture --test-threads=1
-//! AUDIT_PIXELS=check  AUDIT_PIXELS_FILE=/abs/path ... (the same)
+//! AUDIT_PIXELS=record tools/tern/cargo.sh test --release -q -p tern-home-ui \
+//!     audit::pixels::lock -- --ignored --nocapture --test-threads=1 \
+//!     | sed -n 's/^LOCK\t//p' > /abs/path
+//! AUDIT_PIXELS=check AUDIT_PIXELS_FILE=/abs/path ... (the same, without the sed)
 //! ```
 //!
-//! `record` writes a line a frame (the variant, the scenario, the part, the frame's number
-//! in its part, the hash); `check` draws them again and fails on the first frame count or
-//! hash that differs, naming where. `AUDIT_ONLY` and `AUDIT_VARIANT` (substrings) narrow a
-//! run; a narrowed check compares only what it drew.
+//! `record` prints a line a frame after the word LOCK (the variant, the scenario, the part,
+//! the frame's number in its part, the hash), for the shell to keep: the test itself writes
+//! no file (nothing in Tern's sources does outside the core's allow-list,
+//! `core/tern-core/tests/no_writes.rs`). `check` reads the record, draws the frames again
+//! and fails on the first frame count or hash that differs, naming where. `AUDIT_ONLY` and
+//! `AUDIT_VARIANT` (substrings) narrow a run; a narrowed check compares only what it drew.
 
 use std::fmt::Write as _;
 
@@ -166,20 +169,21 @@ fn compare(record: &[String], now: &[String]) -> (usize, String) {
 
 /// The lock itself (the module's description).
 #[test]
-#[ignore = "the pixel lock: run by name, with AUDIT_PIXELS and AUDIT_PIXELS_FILE"]
+#[ignore = "the pixel lock: run by name, with AUDIT_PIXELS (and AUDIT_PIXELS_FILE to check)"]
 fn lock() {
     let mode = std::env::var("AUDIT_PIXELS").unwrap_or_default();
     let file = std::env::var("AUDIT_PIXELS_FILE").unwrap_or_default();
     assert!(
-        matches!(mode.as_str(), "record" | "check") && !file.is_empty(),
-        "set AUDIT_PIXELS=record|check and AUDIT_PIXELS_FILE=<absolute path>"
+        mode == "record" || (mode == "check" && !file.is_empty()),
+        "set AUDIT_PIXELS=record, or AUDIT_PIXELS=check and AUDIT_PIXELS_FILE=<absolute path>"
     );
     let now = draw().expect("the frames drawn (this needs the machine's GL)");
     if mode == "record" {
-        let mut text = now.join("\n");
-        text.push('\n');
-        std::fs::write(&file, text).expect("the record written");
-        println!("pixel lock: {} frames recorded in {file}", now.len());
+        // printed, for the shell to keep: no file is written from here
+        for line in &now {
+            println!("LOCK\t{line}");
+        }
+        println!("pixel lock: {} frames recorded", now.len());
         return;
     }
     let text = std::fs::read_to_string(&file).expect("the record read");
