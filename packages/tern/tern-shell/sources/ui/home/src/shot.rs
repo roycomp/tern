@@ -2830,6 +2830,7 @@ pub fn glass_reference(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene {
         transfer,
         frost,
         blur: true,
+        turn: None,
     }
 }
 
@@ -2873,6 +2874,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
         transfer,
         frost,
         blur: true,
+        turn: None,
     }
 }
 

@@ -850,6 +850,15 @@ fn slider(shapes: &mut Vec<Shape>, done: f32, x: f32, w: f32, cy: f32, a: f32, a
 }
 
 /// The pane's layers at `y` (its top as it slides in), each at opacity `a`.
+/// Where the pane's glass is while it turns in or out (it rises [`RISE`] pixels to its
+/// place): x, y, width, height.
+pub fn area() -> [f32; 4] {
+    [PANE_X, PANE_Y, PANE_W, PANE_H + RISE]
+}
+
+/// How far below its place the pane starts as it comes in.
+pub const RISE: f32 = 20.0;
+
 pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<Layer> {
     let s = &home.settings;
     let live = home.frost_now();

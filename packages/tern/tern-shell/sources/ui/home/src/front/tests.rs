@@ -41,6 +41,13 @@ struct Log {
     last: Option<Scene>,
     /// What the painter has to say.
     says: Vec<String>,
+    /// Each frame's turn as its scene says it (`scene::Turn`): none, there (no `s`), or
+    /// how far it is.
+    turns: Vec<Option<Option<f32>>>,
+    /// Each `turn_ahead`: the frames drawn by then and whether its scene was the last
+    /// drawn; and how many more of them the painter still wants.
+    aheads: Vec<(usize, bool)>,
+    ahead_parts: usize,
 }
 
 struct Recorder(Rc<RefCell<Log>>);
@@ -71,6 +78,14 @@ impl Painter for Recorder {
         std::mem::take(&mut self.0.borrow_mut().says)
     }
 
+    fn turn_ahead(&mut self, scene: &Scene) -> Result<bool, String> {
+        let mut log = self.0.borrow_mut();
+        let ahead = (log.frames.len(), log.last.as_ref() == Some(scene));
+        log.aheads.push(ahead);
+        log.ahead_parts = log.ahead_parts.saturating_sub(1);
+        Ok(log.ahead_parts > 0)
+    }
+
     fn warm_more(&mut self) -> bool {
         let mut log = self.0.borrow_mut();
         let frames = log.frames.len();
@@ -85,6 +100,8 @@ impl Painter for Recorder {
         log.last = Some(scene.clone());
         log.frames.push((buffer, scene.transfer, clear));
         log.frosts.push(scene.frost);
+        log.turns
+            .push(scene.turn.as_ref().map(|t| t.now.map(|n| n.s)));
         log.scene = Some(scene.clone());
         drop(log);
         Ok(Rendered {
@@ -2350,4 +2367,173 @@ fn the_painter_s_other_programs_are_made_after_the_first_frame_while_nothing_mov
     r.rest();
     assert_eq!(r.log.borrow().warmed_after.len(), 5);
     assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
+}
+
+/// Onto Settings' entry in the bar, at rest.
+fn to_the_entry(r: &mut Rig) {
+    r.key(Key::Up);
+    for _ in 0..6 {
+        if r.front.home.focus == crate::home::Focus::Bar(crate::home::Item::Settings) {
+            break;
+        }
+        r.key(Key::Right);
+    }
+    r.rest();
+    assert_eq!(
+        r.front.home.focus,
+        crate::home::Focus::Bar(crate::home::Item::Settings)
+    );
+}
+
+/// The frame without what it says of a turn and without its pictures' texture names (the
+/// order they went up in, which is not the same once turns of the loop go to a turn made
+/// ready).
+fn unnamed(mut scene: Scene) -> Scene {
+    scene.turn = None;
+    let shapes = scene
+        .background
+        .iter_mut()
+        .chain(scene.layers.iter_mut().flat_map(|l| l.shapes.iter_mut()));
+    for s in shapes {
+        if let Some(p) = s.pic.as_mut() {
+            p.tex = 0;
+        }
+    }
+    scene
+}
+
+#[test]
+fn what_ships_says_no_turn_and_asks_the_painter_for_none() {
+    let mut r = Rig::new();
+    r.stock();
+    r.rest();
+    to_the_entry(&mut r);
+    r.key(Key::Select);
+    r.rest();
+    r.key(Key::Back);
+    r.rest();
+    let log = r.log.borrow();
+    assert!(log.turns.iter().all(Option::is_none));
+    assert!(log.aheads.is_empty());
+}
+
+#[test]
+fn the_candidate_once_prepares_at_rest_marks_the_turn_s_frames_and_rests_on_the_shipped_frame() {
+    // the shipped way first: how many frames Settings takes to come in and to go
+    let mut shipped = Rig::new();
+    shipped.stock();
+    shipped.rest();
+    to_the_entry(&mut shipped);
+    let before = shipped.frames();
+    shipped.key(Key::Select);
+    shipped.rest();
+    let opening = shipped.frames() - before;
+    let open = shipped.log.borrow().scene.clone().expect("a frame");
+    shipped.key(Key::Back);
+    shipped.rest();
+    let closing = shipped.frames() - before - opening;
+    let closed = shipped.log.borrow().scene.clone().expect("a frame");
+
+    let mut r = Rig::new();
+    r.front
+        .set_candidate(crate::candidate::Candidate { once: true });
+    r.stock();
+    r.rest();
+    assert!(r.log.borrow().aheads.is_empty(), "no turn can begin here");
+    // on the entry: the painter makes ready, three things, a turn of the loop each, the
+    // frame that shows being the one it is told
+    r.log.borrow_mut().ahead_parts = 3;
+    to_the_entry(&mut r);
+    let before = r.frames();
+    {
+        let log = r.log.borrow();
+        assert_eq!(log.aheads, vec![(before, true); 3]);
+        assert_eq!(
+            log.turns.last(),
+            Some(&Some(None)),
+            "a turn may begin: not yet"
+        );
+        // told of the rest all the same, after that
+        assert_eq!(log.rests.last(), Some(&(before, true)));
+    }
+    // coming in: every frame of the motion says how far it is, the last at 1; then one
+    // frame more, the shipped one, which stays
+    r.key(Key::Select);
+    r.rest();
+    {
+        let log = r.log.borrow();
+        let turns = &log.turns[before..];
+        assert_eq!(turns.len(), opening + 1);
+        let (last, moving) = turns.split_last().expect("frames");
+        let far: Vec<f32> = moving
+            .iter()
+            .map(|t| t.flatten().expect("a turn"))
+            .collect();
+        assert!(far.windows(2).all(|w| w[0] < w[1]), "{far:?}");
+        assert_eq!(far.last(), Some(&1.0));
+        assert_eq!(last, &Some(None), "at rest: no turn said");
+        let rest = log.scene.clone().expect("a frame");
+        assert!(rest.turn.is_some());
+        assert_eq!(
+            unnamed(rest),
+            unnamed(open),
+            "Settings at rest: the shipped frame"
+        );
+        // made ready again for the way back, on that frame
+        assert_eq!(log.aheads.last(), Some(&(log.frames.len(), true)));
+    }
+    // going: the same, and Home's own frame is the last (it says no turn at 0)
+    let before = r.frames();
+    r.key(Key::Back);
+    r.rest();
+    let log = r.log.borrow();
+    let turns = &log.turns[before..];
+    assert_eq!(turns.len(), closing);
+    let (last, moving) = turns.split_last().expect("frames");
+    let far: Vec<f32> = moving
+        .iter()
+        .map(|t| t.flatten().expect("a turn"))
+        .collect();
+    assert!(far.windows(2).all(|w| w[0] > w[1]), "{far:?}");
+    assert_eq!(last, &Some(None));
+    let rest = log.scene.clone().expect("a frame");
+    assert!(rest.turn.is_some());
+    assert_eq!(
+        unnamed(rest),
+        unnamed(closed),
+        "Home at rest: the shipped frame"
+    );
+}
+
+#[test]
+fn a_key_during_the_turn_turns_it_back_from_where_it_is() {
+    let mut r = Rig::new();
+    r.front
+        .set_candidate(crate::candidate::Candidate { once: true });
+    r.stock();
+    r.rest();
+    to_the_entry(&mut r);
+    r.key(Key::Select);
+    for _ in 0..6 {
+        r.frame();
+    }
+    let at = r.log.borrow().turns.last().copied().flatten().flatten();
+    let at = at.expect("in the turn");
+    assert!(at > 0.2 && at < 0.9, "{at}");
+    let before = r.frames();
+    r.key(Key::Back);
+    r.rest();
+    let log = r.log.borrow();
+    let far: Vec<Option<f32>> = log.turns[before..].iter().map(|t| t.flatten()).collect();
+    let (last, moving) = far.split_last().expect("frames");
+    // every frame of the way back is a turn's, from where it was (it runs on a little
+    // before it turns); Home's own frame last
+    assert!(moving.iter().all(Option::is_some), "{far:?}");
+    assert!(moving[0].is_some_and(|s| (s - at).abs() < 0.2), "{far:?}");
+    assert!(
+        moving.last().is_some_and(|s| s.is_some_and(|s| s < 0.1)),
+        "{far:?}"
+    );
+    assert_eq!(*last, None);
+    assert_eq!(r.front.home.overlay, None);
 }

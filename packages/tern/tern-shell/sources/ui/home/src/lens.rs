@@ -79,7 +79,6 @@ pub const RIM_CLEAR: f32 = 0.7;
 pub const SLOPE_MAX: f32 = 40.0;
 
 /// The bevel's width for a shape `w` by `h` pixels.
-#[cfg(test)]
 pub fn bevel(w: f32, h: f32) -> f32 {
     (0.5 * w.min(h) * BEVEL).clamp(0.0, BEVEL_MAX)
 }

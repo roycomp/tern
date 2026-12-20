@@ -678,6 +678,9 @@ pub struct View {
     pub content: Spring,
     pub menu: Spring,
     pub settings: Spring,
+    /// The candidate `once` (`crate::candidate`): the layout says where Settings turns
+    /// (`scene::Turn`). Off in what ships.
+    pub once: bool,
     pub toast: Spring,
     /// The arrival notice shown (1) or not (0), and its words, kept while it fades out.
     pub notice: Spring,
@@ -815,6 +818,7 @@ impl View {
             content: Spring::new(1.0, speed::FADE),
             menu: Spring::new(0.0, speed::FADE),
             settings: Spring::new(0.0, speed::FADE),
+            once: false,
             toast: Spring::new(0.0, speed::FADE),
             notice: Spring::new(0.0, speed::FADE),
             notice_text: crate::arrivals::Notice {

@@ -101,6 +101,14 @@ pub trait Painter {
         false
     }
 
+    /// With nothing to draw, `scene` being the frame that shows and a pane may turn over it
+    /// (`scene::Turn`): one more thing made ready for that turn (the candidate `once`,
+    /// `crate::once`). True while more remains. Nothing in what ships.
+    fn turn_ahead(&mut self, scene: &Scene) -> Result<bool, String> {
+        let _ = scene;
+        Ok(false)
+    }
+
     /// What the painter has to say since the last call, for the journal (a program a frame
     /// had to make, one that can't be made): each a line's body.
     fn take_lines(&mut self) -> Vec<String> {

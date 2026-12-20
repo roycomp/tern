@@ -964,6 +964,47 @@ closes at 12.2 (12.7) for 16.5 (17.2). The numbers are the same; they are rounde
 once where they were twice, so those frames differ from before by up to 4 of 255 (86 of
 2970 frames on the box, 87 on the build machine). `ui/home/src/ground.rs` (`merged`).
 
+### Settings' turn from what is blurred once: a candidate (2026-12-20)
+
+Not what ships: a way of drawing behind the audit's switch (`AUDIT_CANDIDATE=once`), to be
+measured on the Pi and looked at by the user before it replaces the shipped way.
+
+While Settings comes in over Home, or goes, the page beneath fades and the scrim darkens from
+frame to frame, so the shipped way draws everything beneath the pane a second time in each
+frame, at half size, and blurs it for the pane's glass (4.5 ms of the Pi 5's GPU at 1080p),
+then draws the scrim over the whole frame and the glass over three quarters of it (17.5 ms):
+22 ms a frame, over the 16.7 of a flip. The candidate:
+
+- **Blurs once.** A blur is a weighted sum, so what the pane's glass samples at any point of
+  the turn is a mix of two blurred pictures that do not change while it turns: what lies
+  beneath with the page there, and with the page gone (the ground and the bars alone), both
+  darkened as the scrim darkens. They are made ahead, with nothing moving, when the focus
+  comes onto Settings' entry in the bar and again when Settings has come to rest (for the
+  way back), one a turn of the loop. A frame of the turn lays the one over the other at a
+  quarter of the frame's size, each at its share, and the glass samples that: a window onto
+  the one blurred picture, at its own place. Nothing beneath is drawn or blurred a second
+  time during the turn.
+- **Draws the scrim and the pane's shadow round the glass's flat inside only**, and lets
+  what is beneath that inside through darker by what the two would have taken (the glass
+  comes in at an even opacity there, so one blend does it). The scrim's strips go through
+  the plain picture's program: black is black through it as through the shapes'.
+- **Draws the glass in parts**: its rim (58 px: its corners' curve and the lens's soft zone)
+  by the glass's program as before, and its flat inside, where the lens bends nothing, by a
+  small program that samples once and applies the material.
+
+What stays: the motion and its length, the tint, the rims, the frost, the shadows, and every
+pixel outside the pane's glass (the page, the bars and the scrim there are drawn as shipped,
+live, so a key during the turn turns it back from where it is, and the bar's own motion
+goes on). Settings at rest and Home at rest are the shipped frames: the frame after the
+turn's last is drawn the shipped way, once. Inside the pane's glass a frame of the turn
+differs from the shipped one by 3 of 255 at most on the build machine (rounding in another
+order, and the blurred page fading as one picture where the shipped way fades each of its
+shapes); the turn's last frame differs from the frame at rest by 2 of 255.
+
+A turn that was not made ready (a key within a few refreshes of arriving on the entry, the
+blur off, a backdrop cross-fading beneath) is drawn the shipped way, whole.
+`ui/home/src/once.rs`, `render.rs` ("a pane's turn"), `front.rs`.
+
 ## Open, for the user
 
 - **A show's information** (2026-12-18): a film's screen shows its people and file under its buttons; a show's screen is its seasons and episodes list and has no place for its

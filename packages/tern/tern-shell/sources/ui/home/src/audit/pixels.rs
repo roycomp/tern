@@ -25,8 +25,10 @@
 //! the shipped way and the candidate's (`crate::candidate`), and prints a line for each
 //! frame that differs after the word DIFF (the variant, the scenario, the part, the frame's
 //! number, the pixels that differ, the largest difference of a channel of 255, the box round
-//! them), then the frames that differ and the largest difference by variant, scenario and
-//! part. It fails on nothing: it says what a candidate changes, frame by frame, so that a
+//! them, where the largest is, the pixels over each of [`OVER`], and `turn` where the
+//! candidate drew it as a pane's turn, `crate::once`), then the
+//! frames that differ, the largest difference and the frames drawn as a turn by variant,
+//! scenario and part. It fails on nothing: it says what a candidate changes, frame by frame, so that a
 //! new record can be shown to differ from the old one in those frames alone.
 
 use std::fmt::Write as _;
@@ -148,6 +150,7 @@ fn draw_both(candidate: Candidate) -> Result<Vec<String>, String> {
         for (scenario, parts) in run(setup, which)? {
             for (part, costs) in parts {
                 let (mut n_diff, mut part_most) = (0usize, 0u8);
+                let turned = costs.iter().filter(|f| f.turned).count();
                 for (n, f) in costs.iter().enumerate() {
                     let Some(d) = f.diff else {
                         return Err(format!("{variant}: a frame of '{part}' was not drawn"));
@@ -161,14 +164,16 @@ fn draw_both(candidate: Candidate) -> Result<Vec<String>, String> {
                     let area = d.area.map_or(String::new(), |a| {
                         format!("{},{} to {},{}", a[0], a[1], a[2], a[3])
                     });
+                    let how = if f.turned { "\tturn" } else { "" };
+                    let at = d.at.map_or(String::new(), |a| format!("{},{}", a[0], a[1]));
                     lines.push(format!(
-                        "DIFF\t{variant}\t{scenario}\t{part}\t{n}\t{}\t{}\t{area}",
-                        d.pixels, d.most
+                        "DIFF\t{variant}\t{scenario}\t{part}\t{n}\t{}\t{}\t{area}\tmost at {at}\tover {OVER:?}: {:?}{how}",
+                        d.pixels, d.most, d.over
                     ));
                 }
-                if n_diff > 0 {
+                if n_diff > 0 || turned > 0 {
                     parts_out.push(format!(
-                        "PART\t{variant}\t{scenario}\t{part}\t{n_diff} of {}\t{part_most}",
+                        "PART\t{variant}\t{scenario}\t{part}\t{n_diff} of {}\t{part_most}\t{turned} as a turn",
                         costs.len()
                     ));
                 }
@@ -194,14 +199,30 @@ pub struct Diff {
     pub pixels: u64,
     pub most: u8,
     pub area: Option<[u32; 4]>,
+    /// Where the largest difference is (the first such pixel): x, y.
+    pub at: Option<[u32; 2]>,
+    /// The pixels with a channel different by more than each of [`OVER`].
+    pub over: [u64; 3],
 }
 
+/// The differences a [`Diff`] counts pixels over, of 255.
+pub const OVER: [u8; 3] = [2, 4, 8];
+
 impl Diff {
+    /// The same, of a frame's part whose first pixel is at `x`, `y`.
+    fn moved(mut self, x: u32, y: u32) -> Diff {
+        self.at = self.at.map(|a| [a[0] + x, a[1] + y]);
+        self.area = self.area.map(|a| [a[0] + x, a[1] + y, a[2] + x, a[3] + y]);
+        self
+    }
+
     /// Both taken together.
     pub fn with(self, o: Diff) -> Diff {
         Diff {
             pixels: self.pixels + o.pixels,
             most: self.most.max(o.most),
+            at: if o.most > self.most { o.at } else { self.at },
+            over: [0, 1, 2].map(|i| self.over[i] + o.over[i]),
             area: match (self.area, o.area) {
                 (Some(a), Some(b)) => Some([
                     a[0].min(b[0]),
@@ -223,7 +244,7 @@ pub fn differ(a: &[u8], b: &[u8], width: u32) -> Diff {
         return Diff {
             pixels: (a.len().max(b.len()) / 4) as u64,
             most: 255,
-            area: None,
+            ..Diff::default()
         };
     }
     let mut d = Diff::default();
@@ -237,10 +258,20 @@ pub fn differ(a: &[u8], b: &[u8], width: u32) -> Diff {
                 continue;
             }
             d.pixels += 1;
-            for (c, e) in p.iter().zip(q) {
-                d.most = d.most.max(c.abs_diff(*e));
-            }
+            let most = p
+                .iter()
+                .zip(q)
+                .map(|(c, e)| c.abs_diff(*e))
+                .max()
+                .unwrap_or(0);
             let (x, y) = (x as u32, y as u32);
+            if most > d.most {
+                d.most = most;
+                d.at = Some([x, y]);
+            }
+            for (n, over) in OVER.iter().enumerate() {
+                d.over[n] += u64::from(most > *over);
+            }
             d.area = Some(match d.area {
                 None => [x, y, x + 1, y + 1],
                 Some(r) => [r[0].min(x), r[1].min(y), r[2].max(x + 1), r[3].max(y + 1)],
@@ -248,6 +279,210 @@ pub fn differ(a: &[u8], b: &[u8], width: u32) -> Diff {
         }
     }
     d
+}
+
+/// A frame of a pane's turn kept for a picture: which way the pane went, how far it was,
+/// and the frame drawn the shipped way and the candidate's.
+pub struct Kept {
+    pub opening: bool,
+    pub s: f32,
+    /// The pane's glass in the frame: x0, y0, x1, y1.
+    pub pane: [f32; 4],
+    /// Whether the candidate drew it as a turn's frame.
+    pub turned: bool,
+    pub shipped: Vec<u8>,
+    pub candidate: Vec<u8>,
+}
+
+/// Which frames of a turn [`pictures`] keeps: the nearest to each point, coming in (true)
+/// or going; and the turn's frame before this one.
+struct Keep {
+    last: Option<Kept>,
+    wanted: Vec<(bool, f32)>,
+    got: Vec<Kept>,
+}
+
+thread_local! {
+    static KEEP: std::cell::RefCell<Option<Keep>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A compared frame of a pane's turn, `s` of the way in: kept where [`pictures`] asked for
+/// it. Nothing outside that test.
+pub fn seen(s: f32, pane: [f32; 4], turned: bool, shipped: &[u8], candidate: &[u8]) {
+    KEEP.with_borrow_mut(|k| {
+        let Some(k) = k.as_mut() else {
+            return;
+        };
+        let before = k
+            .last
+            .as_ref()
+            .map_or(if s < 0.5 { 0.0 } else { 1.0 }, |l| l.s);
+        let opening = s > before;
+        let now = Kept {
+            opening,
+            s,
+            pane,
+            turned,
+            shipped: shipped.to_vec(),
+            candidate: candidate.to_vec(),
+        };
+        let crossed = |&(way, at): &(bool, f32)| {
+            way == opening
+                && if way {
+                    before < at && at <= s
+                } else {
+                    before > at && at >= s
+                }
+        };
+        match k.wanted.iter().position(crossed) {
+            Some(i) => {
+                let (_, at) = k.wanted.remove(i);
+                // the frame before, where it is the nearer and of the same turn
+                let nearer = k
+                    .last
+                    .take()
+                    .filter(|l| l.opening == opening && (l.s - at).abs() < (s - at).abs());
+                match nearer {
+                    Some(l) => {
+                        k.got.push(l);
+                        k.last = Some(now);
+                    }
+                    None => {
+                        k.got.push(Kept {
+                            shipped: now.shipped.clone(),
+                            candidate: now.candidate.clone(),
+                            ..now
+                        });
+                        k.last = Some(now);
+                    }
+                }
+            }
+            None => k.last = Some(now),
+        }
+    });
+}
+
+/// The bytes as hexadecimal digits.
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// The pictures of Settings' turn, today's beside the candidate `once`'s (`crate::once`):
+/// Settings coming in at a quarter, half and three quarters of its way and going at half,
+/// each frame drawn the shipped way, the candidate's, and their difference made larger by
+/// the factor in its name. Printed as PNG files in hexadecimal after the word PNG and the
+/// file's name, for the shell to keep (no file is written from here); and for each frame
+/// how the two differ, over the frame, inside the pane's glass, over the bars and beside
+/// them.
+///
+/// ```text
+/// tools/tern/cargo.sh test --release -q -p tern-home-ui audit::pixels::pictures -- \
+///     --ignored --nocapture --test-threads=1 > /abs/path/out.txt
+/// ```
+#[test]
+#[ignore = "the pictures of Settings' turn: run by name; it needs the machine's GL"]
+fn pictures() {
+    let size = (1920u32, 1080u32);
+    KEEP.set(Some(Keep {
+        last: None,
+        wanted: vec![(true, 0.25), (true, 0.5), (true, 0.75), (false, 0.5)],
+        got: Vec::new(),
+    }));
+    let setup = Setup {
+        candidate: Candidate::parse("once").expect("the candidate"),
+        ..Setup::new(Draws::Compared, size)
+    };
+    run(setup, &["Settings"]).expect("the frames drawn (this needs the machine's GL)");
+    let got = KEEP.take().map(|k| k.got).unwrap_or_default();
+    assert_eq!(got.len(), 4, "a frame at each point of the turn");
+    for k in &got {
+        assert!(k.turned, "drawn from what was blurred once");
+        let way = if k.opening { "opening" } else { "closing" };
+        let name = format!("{way}-{:02.0}", k.s * 100.0);
+        let whole = differ(&k.shipped, &k.candidate, size.0);
+        // the difference, as large as it can be shown without its largest clipping
+        let factor = (255 / u32::from(whole.most.max(1))).clamp(1, 64);
+        let factor = 1u32 << factor.ilog2();
+        let diff: Vec<u8> = k
+            .shipped
+            .iter()
+            .zip(&k.candidate)
+            .enumerate()
+            .map(|(i, (a, b))| {
+                if i % 4 == 3 {
+                    255
+                } else {
+                    u8::try_from((u32::from(a.abs_diff(*b)) * factor).min(255)).unwrap_or(255)
+                }
+            })
+            .collect();
+        for (what, px) in [
+            ("today".to_string(), &k.shipped),
+            ("once".to_string(), &k.candidate),
+            (format!("difference-x{factor}"), &diff),
+        ] {
+            let png = crate::png::encode(size.0, size.1, px).expect("a PNG");
+            println!("PNG\t{name}-{what}.png\t{}", hex(&png));
+        }
+        // where: the pane's glass as it is at this point of the turn, its flat inside, the
+        // bars over the page, and the rest
+        let pane = k.pane.map(|v| v.round() as u32);
+        let inside = [pane[0] + 58, pane[1] + 58, pane[2] - 58, pane[3] - 58];
+        let within = |r: [u32; 4], not: Option<[u32; 4]>| {
+            let inside =
+                |r: [u32; 4], x: u32, y: u32| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+            let mut d = Diff::default();
+            let row = size.0 as usize * 4;
+            for (py, (ra, rb)) in k
+                .shipped
+                .chunks(row)
+                .zip(k.candidate.chunks(row))
+                .enumerate()
+            {
+                for (px, (p, q)) in ra
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(rb.as_chunks::<4>().0)
+                    .enumerate()
+                {
+                    let (px, py) = (px as u32, py as u32);
+                    if p == q || !inside(r, px, py) || not.is_some_and(|n| inside(n, px, py)) {
+                        continue;
+                    }
+                    d = d.with(differ(p, q, 1).moved(px, py));
+                }
+            }
+            d
+        };
+        println!(
+            "PICTURE\t{name}\ts {:.3}\tfactor {factor}\tthe pane's glass {pane:?}",
+            k.s
+        );
+        let screen = [0, 0, size.0, size.1];
+        for (label, r, not) in [
+            ("the whole frame", screen, None),
+            ("the glass's flat inside", inside, None),
+            ("the glass's rim", pane, Some(inside)),
+            ("outside the pane's glass", screen, Some(pane)),
+        ] {
+            let d = within(r, not);
+            println!(
+                "PICTURE\t{name}\t{label}\t{} pixels differ\tby {} at most (at {:?})\tover {OVER:?}: {:?}",
+                d.pixels, d.most, d.at, d.over
+            );
+            // on this machine's driver: nothing outside the pane's glass, and inside it
+            // no more than rounding and the page's blurred picture fading as one
+            if not == Some(pane) {
+                assert_eq!(d.pixels, 0, "{name}: {label}");
+            }
+            assert!(d.most <= 4, "{name}: {label}: by {}", d.most);
+        }
+    }
 }
 
 /// A line's place (all but its hash).
@@ -354,6 +589,7 @@ fn two_drawings_differ_by_pixels_the_largest_channel_and_where() {
     let d = differ(&a, &b, 8);
     assert_eq!((d.pixels, d.most), (2, 40));
     assert_eq!(d.area, Some([2, 1, 6, 4]));
+    assert_eq!((d.at, d.over), (Some([5, 3]), [2, 1, 1]));
     // taken together with another frame's
     a[0] = 0;
     let e = differ(&a, &b, 8).with(Diff::default());

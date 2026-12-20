@@ -73,6 +73,7 @@ const BLEND: GLenum = 0x0BE2;
 const SCISSOR_TEST: GLenum = 0x0C11;
 const ONE: GLenum = 1;
 const ONE_MINUS_SRC_ALPHA: GLenum = 0x0303;
+const CONSTANT_ALPHA: GLenum = 0x8003;
 const QUERY_RESULT: GLenum = 0x8866;
 const QUERY_RESULT_AVAILABLE: GLenum = 0x8867;
 const TIME_ELAPSED_EXT: GLenum = 0x88BF;
@@ -88,6 +89,8 @@ functions! {
         glEnable = c"glEnable": fn(GLenum);
         glDisable = c"glDisable": fn(GLenum);
         glBlendFunc = c"glBlendFunc": fn(GLenum, GLenum);
+        glBlendFuncSeparate = c"glBlendFuncSeparate": fn(GLenum, GLenum, GLenum, GLenum);
+        glBlendColor = c"glBlendColor": fn(GLfloat, GLfloat, GLfloat, GLfloat);
         glViewport = c"glViewport": fn(GLint, GLint, GLsizei, GLsizei);
         glScissor = c"glScissor": fn(GLint, GLint, GLsizei, GLsizei);
         glClearColor = c"glClearColor": fn(GLfloat, GLfloat, GLfloat, GLfloat);
@@ -365,6 +368,26 @@ impl Gl {
             } else {
                 (self.f.glDisable)(BLEND);
             }
+        }
+    }
+
+    /// Blending where what is drawn is added to `under` (0 to 1) times the colour that was
+    /// there, whatever its own coverage: for a draw whose coverage is the same all over, so
+    /// that what shows through it can be scaled once more in the same step. The target's
+    /// alpha is blended as [`Gl::blend`] does. Ends at the next [`Gl::blend`].
+    #[allow(dead_code)] // Home's (ui/home)
+    pub fn blend_under(&self, under: f32) {
+        let under = if under.is_finite() {
+            under.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // SAFETY: current context; plain values and enums of GLES 3.0 (GL clamps the blend
+        // colour too).
+        unsafe {
+            (self.f.glEnable)(BLEND);
+            (self.f.glBlendColor)(0.0, 0.0, 0.0, under);
+            (self.f.glBlendFuncSeparate)(ONE, CONSTANT_ALPHA, ONE, ONE_MINUS_SRC_ALPHA);
         }
     }
 

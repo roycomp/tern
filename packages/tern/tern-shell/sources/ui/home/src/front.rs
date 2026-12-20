@@ -213,6 +213,13 @@ pub struct Front {
     /// Whether the painter was told of this rest (`Painter::at_rest`): once after the last
     /// frame of a move, not again until another frame is drawn.
     settled: bool,
+    /// The candidate `once` (`crate::once`; all three stay false in what ships). Whether
+    /// the frame laid out last had Settings turning; whether the frame after the turn's
+    /// last is owed, drawn the shipped way; and whether the painter may have more of a
+    /// turn to make ready (`Painter::turn_ahead`), asked while nothing moves.
+    turn_moved: bool,
+    turn_rest: bool,
+    turn_more: bool,
     /// Whether the last turn came as far as drawing or making ready (the plane on, a GPU
     /// plane there): only then does the next one make anything ready, and only then is
     /// the loop kept turning for it ([`Front::readies`]).
@@ -312,6 +319,9 @@ impl Front {
             ahead_at: None,
             nothing_ahead: false,
             warming: Warming::BeforeTheFirstFrame,
+            turn_moved: false,
+            turn_rest: false,
+            turn_more: false,
             settled: true,
             reached: false,
         }
@@ -986,13 +996,13 @@ impl Front {
         self.reached
             && !self.hidden
             && !self.wants_frame()
-            && (!self.settled || self.warming == Warming::AtRest)
+            && (!self.settled || self.warming == Warming::AtRest || self.turn_more)
     }
 
     fn wants_frame(&self) -> bool {
         // pictures to upload or fading in, while Home shows (never over a file playing)
         let pictures = self.home.playing.is_none() && (self.fading || self.pictures.has_uploads());
-        self.dirty || self.view.animating() || pictures
+        self.dirty || self.view.animating() || pictures || self.turn_rest
     }
 
     /// How long the loop may wait before it must look again.
@@ -1237,6 +1247,9 @@ impl Front {
         self.reached = true;
         if self.wants_frame() {
             self.draw(now, gpu);
+        } else if self.turn_more {
+            // before the rest's own work: a turn may begin at the next key
+            self.turn_ahead();
         } else if !self.settled {
             // the move is over: what the painter can make ready for the next one, once
             self.settle();
@@ -1270,6 +1283,32 @@ impl Front {
         self.nothing_ahead = true;
         self.near.clear();
         self.pictures.ahead(&[]);
+    }
+
+    /// The candidate `once`: draws with it or without from here on (the audit's and the
+    /// tests').
+    #[cfg(test)]
+    pub(crate) fn set_candidate(&mut self, c: crate::candidate::Candidate) {
+        self.view.once = c.once;
+        self.dirty = true;
+    }
+
+    /// With nothing to draw and no frame on its way: one more thing made ready for a
+    /// pane's turn over the frame that shows (`Painter::turn_ahead`), until there is none.
+    fn turn_ahead(&mut self) {
+        if self.in_flight.is_some() || self.ahead.is_some() {
+            return;
+        }
+        self.turn_more = match self.last_scene.as_ref().filter(|s| s.turn.is_some()) {
+            None => false,
+            Some(scene) => match self.painter.turn_ahead(scene) {
+                Ok(more) => more,
+                Err(e) => {
+                    self.once("turn ahead", &format!("FAILED preparing a turn: {e}"));
+                    false
+                }
+            },
+        };
     }
 
     /// The first turn with nothing to draw after a frame: the painter told that the scene
@@ -1441,6 +1480,25 @@ impl Front {
             self.view.leave(shown);
         }
         let mut scene = self.view.blend(own);
+        // the candidate `once`: a turn is said only while Settings moves and in the frame it
+        // comes to rest in; the frame after that is drawn the shipped way, so what stays
+        // on screen is what ships. None while a screen fades under this one (its layers
+        // are among the frame's).
+        if self.view.turning() {
+            scene.turn = None;
+        }
+        self.turn_rest = false;
+        if let Some(t) = scene.turn.as_mut().filter(|t| t.now.is_some()) {
+            let moving = !self.view.settings.settled();
+            if moving || self.turn_moved {
+                self.turn_rest = !moving;
+            } else {
+                t.now = None;
+            }
+            self.turn_moved = moving;
+        } else {
+            self.turn_moved = false;
+        }
         if self.view.turning() {
             // the pictures of the screen fading out kept on the GPU while they show
             self.pictures.hold(&mut scene);
@@ -1504,6 +1562,7 @@ impl Front {
             f.frames.drawn(now, rendered.cpu_ms);
             f.last_stats = rendered.stats;
             f.last_uploads = uploads;
+            f.turn_more = scene.turn.is_some();
             f.last_scene = Some(scene);
             f.last_overlaid = overlaid;
             f.redraw = false;

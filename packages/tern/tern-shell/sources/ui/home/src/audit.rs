@@ -158,6 +158,9 @@ struct Cost {
     /// How the candidate's drawing of the frame differs from the shipped one's (the
     /// comparison only).
     diff: Option<pixels::Diff>,
+    /// Whether the candidate drew the frame as a pane's turn, from what it blurred once
+    /// (`crate::once`; the comparison only).
+    turned: bool,
 }
 
 impl Cost {
@@ -1177,8 +1180,19 @@ impl Painter for Counter {
             }
             (Some(Draws::Compared), Some(gl), Some(twin)) => {
                 let shipped = gl.offscreen(scene, size)?;
+                let before = twin.turned();
                 let candidate = twin.offscreen(scene, size)?;
                 cost.diff = Some(pixels::differ(&shipped, &candidate, size.0));
+                cost.turned = twin.turned() != before;
+                if let Some(now) = scene.turn.as_ref().and_then(|t| t.now) {
+                    let glass = scene.layers.get(now.pane).and_then(|l| {
+                        l.shapes
+                            .iter()
+                            .find(|s| s.kind == crate::scene::Kind::Glass)
+                    });
+                    let pane = glass.map_or([0.0; 4], |g| [g.x, g.y, g.x + g.w, g.y + g.h]);
+                    pixels::seen(now.s, pane, cost.turned, &shipped, &candidate);
+                }
             }
             (Some(Draws::Timed), Some(gl), _) => {
                 let t0 = Instant::now();
@@ -1253,6 +1267,24 @@ impl Painter for Counter {
             twin.wait_for_the_copy()?;
         }
         Ok(())
+    }
+
+    fn turn_ahead(&mut self, scene: &Scene) -> Result<bool, String> {
+        let mut log = self.0.borrow_mut();
+        if log.stopped.is_some() {
+            return Ok(false);
+        }
+        // waited for, as the copy made at rest is: in no frame's time
+        let mut more = false;
+        if let Some(gl) = log.gl.as_mut() {
+            more |= gl.turn_ahead(scene)?;
+            gl.wait_for_the_turn()?;
+        }
+        if let Some(twin) = log.twin.as_mut() {
+            more |= twin.turn_ahead(scene)?;
+            twin.wait_for_the_turn()?;
+        }
+        Ok(more)
     }
 
     fn warm_more(&mut self) -> bool {
@@ -1491,7 +1523,10 @@ impl Rig {
                 // the shipped way, and the candidate's beside it on the same context
                 let mut twin = r.twin(&fonts)?;
                 twin.make_frame_spares(size);
+                twin.set_candidate(setup.candidate);
                 log.borrow_mut().twin = Some(twin);
+            } else {
+                r.set_candidate(setup.candidate);
             }
             // as the buffers' import does
             r.make_frame_spares(size);
@@ -1517,6 +1552,7 @@ impl Rig {
         };
         // the hero's pick is random at each start: the same one in every run here
         r.front.home.set_seed(7);
+        r.front.set_candidate(setup.candidate);
         // AUDIT_AHEAD=off: no picture is prepared before a frame wants it (what the program
         // did before it prepared them; in the program they always are)
         if std::env::var("AUDIT_AHEAD").as_deref() == Ok("off") {

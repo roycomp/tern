@@ -2862,6 +2862,19 @@ pub fn scene_with(
     } else {
         0.0
     };
+    // for the candidate `once`: the page as it shows with the pane away, and the bars over
+    // it, where Settings may turn over them next (it is open, or the focus is on its entry
+    // in the bar; Home's own screen, no wizard)
+    let may_turn = s > 0.0 || home.focus == crate::home::Focus::Bar(crate::home::Item::Settings);
+    let mut turn =
+        (view.once && may_turn && wz <= 0.0 && scoped <= 0.0 && top.alpha > 0.99).then(|| {
+            Box::new(crate::scene::Turn {
+                page: layers.iter().filter(|l| l.alpha > 0.01).cloned().collect(),
+                over: vec![top.clone()],
+                area: settings_pane::area(),
+                now: None,
+            })
+        });
     for l in &mut layers {
         l.alpha *= (1.0 - s) * (1.0 - wz);
     }
@@ -2871,6 +2884,13 @@ pub fn scene_with(
         layers.push(top);
     }
     if s > 0.01 {
+        if let Some(t) = turn.as_mut() {
+            t.now = Some(crate::scene::Turning {
+                scrim: layers.len(),
+                pane: layers.len() + 1,
+                s,
+            });
+        }
         let mut scrim = Layer::new();
         scrim
             .shapes
@@ -2880,7 +2900,7 @@ pub fn scene_with(
             fonts,
             home,
             view,
-            settings_pane::PANE_Y + 20.0 * (1.0 - s),
+            settings_pane::PANE_Y + settings_pane::RISE * (1.0 - s),
             s,
         ));
     }
@@ -2898,6 +2918,7 @@ pub fn scene_with(
         transfer,
         frost: home.frost(),
         blur: home.blur,
+        turn,
     }
 }
 

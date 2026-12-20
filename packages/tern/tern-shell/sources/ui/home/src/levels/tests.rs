@@ -22,6 +22,7 @@ fn scene(layers: Vec<Layer>) -> Scene {
         transfer: Transfer::Sdr,
         frost: 0.5,
         blur: true,
+        turn: None,
     }
 }
 

@@ -258,6 +258,36 @@ pub struct Scene {
     /// Whether the glass blurs what is beneath it (`ui.glass_blur`, `crate::frost::BLUR_KEY`):
     /// off, it samples the sharp scene and no blur is made at all.
     pub blur: bool,
+    /// A pane's turn over this frame's page, for the renderer's candidate `once`
+    /// (`crate::candidate`): none in what ships.
+    pub turn: Option<Box<Turn>>,
+}
+
+/// A pane coming in over a page that fades out beneath it, or going (Settings over Home):
+/// what the candidate `once` needs to know of the frame to blur what lies beneath the pane
+/// once for the whole turn, and not again in each of its frames. The frame itself is whole
+/// without it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    /// The page's layers as they show with the pane away, each at its own opacity.
+    pub page: Vec<Layer>,
+    /// What stays over the page beneath the pane (Home's bars), as it is now.
+    pub over: Vec<Layer>,
+    /// Where the pane's glass is at any point of the turn: x, y, width, height.
+    pub area: [f32; 4],
+    /// While it turns: where it is.
+    pub now: Option<Turning>,
+}
+
+/// Where a [`Turn`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turning {
+    /// The scrim's layer among the frame's (one black fill over the whole frame), and the
+    /// pane's (its first glass is the pane).
+    pub scrim: usize,
+    pub pane: usize,
+    /// How far: 0 the pane away, 1 there. The page shows at `1 - s` of its opacity.
+    pub s: f32,
 }
 
 impl Scene {
@@ -270,6 +300,7 @@ impl Scene {
             transfer,
             frost,
             blur: true,
+            turn: None,
         }
     }
 
@@ -330,6 +361,37 @@ pub fn add_shape_vertices(shapes: &[Shape], out: &mut Vec<f32>) {
                 v0 + ly * (v1 - v0),
             ]);
         }
+    }
+}
+
+/// The part of `s` over the rectangle `x0, y0` to `x1, y1` (pixels of the frame, inside the
+/// shape), as two triangles after what `out` holds: every vertex carries what the whole
+/// shape's would there, so a program draws the same pixels over it as over the shape whole.
+pub fn add_shape_part(s: &Shape, [x0, y0, x1, y1]: [f32; 4], out: &mut Vec<f32>) {
+    let [u0, v0, u1, v1] = s.pic.map_or([0.0, 0.0, 1.0, 1.0], |p| p.uv);
+    let (w, h) = (s.w.max(f32::MIN_POSITIVE), s.h.max(f32::MIN_POSITIVE));
+    for (cx, cy) in CORNERS {
+        let (x, y) = (x0 + cx * (x1 - x0), y0 + cy * (y1 - y0));
+        let (lx, ly) = ((x - s.x) / w, (y - s.y) / h);
+        out.extend_from_slice(&[
+            x,
+            y,
+            lx,
+            ly,
+            s.w,
+            s.h,
+            s.radius,
+            s.kind.code(),
+            s.a,
+            s.b,
+            s.color[0],
+            s.color[1],
+            s.color[2],
+            s.color[3],
+            s.opacity,
+            u0 + lx * (u1 - u0),
+            v0 + ly * (v1 - v0),
+        ]);
     }
 }
 
@@ -425,5 +487,26 @@ mod tests {
         assert_eq!(&v[..4], &[5.0, 6.0, 0.5, 0.5]);
         let last = &v[v.len() - GLYPH_FLOATS..];
         assert_eq!(&last[..4], &[15.0, 26.0, 0.55, 0.7]);
+    }
+
+    #[test]
+    fn a_part_of_a_shape_carries_what_the_whole_would_there() {
+        let mut s = Shape::new(Kind::Glass, 100.0, 200.0, 400.0, 100.0, 20.0);
+        s.a = 0.5;
+        let mut whole = Vec::new();
+        add_shape_vertices(std::slice::from_ref(&s), &mut whole);
+        let mut part = Vec::new();
+        add_shape_part(&s, [100.0, 200.0, 500.0, 300.0], &mut part);
+        assert_eq!(part, whole, "all of it: the shape's own vertices");
+        // its right half: positions and places in the quad from the middle on, all else alike
+        part.clear();
+        add_shape_part(&s, [300.0, 200.0, 500.0, 300.0], &mut part);
+        for (p, w) in part.chunks(SHAPE_FLOATS).zip(whole.chunks(SHAPE_FLOATS)) {
+            assert_eq!(p[0], if w[2] == 0.0 { 300.0 } else { 500.0 });
+            assert_eq!(p[2], if w[2] == 0.0 { 0.5 } else { 1.0 });
+            assert_eq!((p[1], p[3]), (w[1], w[3]));
+            assert_eq!(p[4..15], w[4..15]);
+            assert_eq!(p[15], p[2], "a shape without a picture: 0 to 1 across it");
+        }
     }
 }

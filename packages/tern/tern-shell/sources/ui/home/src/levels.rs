@@ -147,7 +147,7 @@ impl Rect {
     }
 
     /// Grown out to whole blocks of [`ALIGN`] pixels and cut to the frame.
-    fn aligned(&self) -> Rect {
+    pub fn aligned(&self) -> Rect {
         if self.is_empty() {
             return Rect::EMPTY;
         }

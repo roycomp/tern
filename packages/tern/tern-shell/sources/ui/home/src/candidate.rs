@@ -27,22 +27,31 @@
 //!   so none can share), and shapes cut round what covers them (0.2 screens a frame hidden
 //!   of 1.6).
 //!
-//! What is here: nothing now.
+//! What is here (2026-12-20, not measured on the box yet):
+//! - `once`: while Settings turns in over Home, or out, what lies beneath its pane is
+//!   blurred once for the whole turn and not again in each frame (`crate::render`,
+//!   "A pane's turn"): the pane's glass is a window onto that one blurred picture. The
+//!   scrim is folded into what it darkens, and the pane's glass is drawn in two parts, its
+//!   rim by the glass's program and its flat inside by a small one. The frames of the turn
+//!   differ a little from the shipped ones; the frame at rest is drawn the shipped way.
 
 /// Which candidates a renderer draws with. The default, none, is the shipped way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Candidate {}
+pub struct Candidate {
+    pub once: bool,
+}
 
 #[cfg(test)]
 impl Candidate {
     /// The candidates and what each is called in `AUDIT_CANDIDATE`.
-    pub const NAMES: [&'static str; 0] = [];
+    pub const NAMES: [&'static str; 1] = ["once"];
 
     /// From names joined by `+`; `shipped` or nothing: none.
     pub fn parse(names: &str) -> Result<Candidate, String> {
-        let c = Candidate::default();
+        let mut c = Candidate::default();
         for name in names.split('+').map(str::trim).filter(|n| !n.is_empty()) {
             match name {
+                "once" => c.once = true,
                 "shipped" => {}
                 other => {
                     return Err(format!(
@@ -57,8 +66,7 @@ impl Candidate {
 
     /// Its names joined by `+`; `shipped` for none.
     pub fn name(&self) -> String {
-        let flags: [(bool, &str); 0] = [];
-        let names: Vec<&str> = flags
+        let names: Vec<&str> = [(self.once, "once")]
             .into_iter()
             .filter_map(|(on, name)| on.then_some(name))
             .collect();

@@ -204,6 +204,72 @@ pub fn group_fs(group: Group, transfer: i32) -> Option<String> {
     Some(with_transfer(&fs, transfer))
 }
 
+/// The flat inside of a box-like piece of glass, for the candidate `once`
+/// (`crate::candidate`): what the glass's branch of the shapes' shader comes to at least
+/// [`glass_inside_inset`] pixels in from every side, where the bevel's slope, the bend, the
+/// softness and what the rim gathers are all 0 and the outline covers fully. One sample of
+/// what is beneath, a touch magnified, and the material; no outline, no lens. A small
+/// program of its own, so the GPU runs it as it runs a plain picture's.
+///
+/// The normal there is (0, 0, 1) put through `normalize` as the whole shader does it, at
+/// run time (`u_weight` is 1: a constant would be folded by the compiler, and what a GPU
+/// makes of `normalize` is its own), so the light and the shade come out the same.
+pub fn glass_inside_fs(transfer: i32) -> String {
+    let main = "void main() {
+    float a = v_params.z;
+    vec2 size = v_size;
+    vec2 p = v_local * size - size * 0.5;
+    vec3 nrm = normalize(vec3(0.0, 0.0, u_weight));
+    vec3 light_dir = normalize(vec3(-0.45, -0.89, 1.2));
+    float shade = dot(nrm, light_dir) - light_dir.z;
+    float sheen = (1.0 - nrm.z) * (1.0 - nrm.z);
+    float lit = LENS_LIGHT * (1.0 + a) * max(shade, 0.0) + LENS_SHEEN * sheen;
+    float dark = 1.0 + LENS_SHADE * min(shade, 0.0);
+    float fr = clamp(u_frost, 0.0, 1.0);
+    float scale = u_fb.x / u_view.x;
+    vec2 lim = max(size * 0.5 - vec2(LENS_INSET), vec2(0.0));
+    vec2 q = p * (1.0 - LENS_MAGNIFY);
+    vec2 o = gl_FragCoord.xy - p * scale;
+    vec3 col = textureLod(u_blur, (o + clamp(q, -lim, lim) * scale) / u_fb, 0.0).rgb;
+    col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col,
+        1.0 + LENS_SATURATE * fr), vec3(0.0));
+    col = mix(col, v_color.rgb, v_color.a * mix(0.15, 1.0, fr));
+    col = col * (1.0 + (0.05 + 0.10 * a) * mix(0.3, 1.0, fr))
+        + (0.022 + 0.03 * a) * mix(0.2, 1.0, fr);
+    col += (1.0 - v_local.y) * 0.035 * mix(0.25, 1.0, fr);
+    col = col * dark + vec3(lit);
+    float f = u_alpha * v_opacity;
+    if (u_fade.y > u_fade.x) {
+        f *= smoothstep(u_fade.x, u_fade.y, v_y);
+    }
+    o_color = out_color(vec4(col, 1.0) * f);
+}
+";
+    let fs = [
+        SHAPE_FS_HEAD,
+        "uniform float u_weight;\n",
+        &crate::lens::glsl(),
+        main,
+    ]
+    .concat();
+    with_transfer(&fs, transfer)
+}
+
+/// How far in from every side of a box-like piece of glass `w` by `h` with corners of
+/// `radius` its flat inside begins ([`glass_inside_fs`]): past the corners' curve and past
+/// the lens's soft zone (`crate::lens`), and a pixel more. None for a capsule, which has no
+/// flat inside to speak of, or a shape too small to have one.
+pub fn glass_inside_inset(w: f32, h: f32, radius: f32) -> Option<f32> {
+    let least = 0.5 * w.min(h);
+    let r = radius.min(least);
+    if r > 0.95 * least {
+        return None;
+    }
+    let bevel = crate::lens::bevel(w, h);
+    let inset = (r.max(crate::lens::SOFT_ZONE * bevel.max(1e-3)) + 2.0).ceil();
+    (inset * 2.0 + 16.0 <= w.min(h)).then_some(inset)
+}
+
 /// The shapes' body, after the lens's constants.
 const SHAPE_FS_BODY: &str =
     "// a rounded box with superellipse (L4) corners centred at the origin: its signed distance
@@ -720,5 +786,34 @@ mod tests {
         for (loc, _) in crate::scene::GLYPH_ATTRIBUTES {
             assert!(TEXT_VS.contains(&format!("layout(location = {loc})")));
         }
+    }
+
+    #[test]
+    fn the_glass_s_flat_inside_begins_past_its_corners_and_its_soft_zone() {
+        // Settings' pane: its bevel is the widest (34), the soft zone 1.6 of it, corners 56
+        assert_eq!(glass_inside_inset(1728.0, 880.0, 56.0), Some(58.0));
+        // square corners: the soft zone alone
+        assert_eq!(glass_inside_inset(1728.0, 880.0, 0.0), Some(57.0));
+        // a capsule, and a box too small to have a flat inside
+        assert_eq!(glass_inside_inset(440.0, 56.0, 28.0), None);
+        assert_eq!(glass_inside_inset(120.0, 100.0, 12.0), Some(28.0));
+        assert_eq!(glass_inside_inset(40.0, 40.0, 8.0), None);
+        // the program: the glass's sample and material without its outline or its lens
+        let fs = glass_inside_fs(0);
+        for part in [
+            "normalize(vec3(0.0, 0.0, u_weight))",
+            "LENS_MAGNIFY",
+            "LENS_SATURATE * fr",
+            "textureLod(u_blur",
+        ] {
+            assert!(fs.contains(part), "{part}");
+        }
+        for part in ["g2box", "fwidth", "lens_slope", "LENS_RIM_GAIN"] {
+            assert!(
+                !fs.contains(&format!("{part}(")) && !fs.contains(&format!("{part} *")),
+                "{part}"
+            );
+        }
+        assert_ne!(glass_inside_fs(1), fs, "a program a curve");
     }
 }

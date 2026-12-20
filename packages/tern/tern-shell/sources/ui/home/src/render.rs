@@ -72,14 +72,16 @@ use crate::prepare::Prepared;
 use tern_api::plane::Transfer;
 use tern_api::plane::gpu::{BufferId, BufferSet};
 
+use crate::candidate::Candidate;
 use crate::frost::blur_plan;
 use crate::glass;
 use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
+use crate::once::{self, Marks};
 use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
     Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shape,
-    VIEW_H, VIEW_W, add_glyph_vertices, add_shape_vertices, shape_vertices,
+    VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices, shape_vertices,
 };
 use crate::shaders::{self, Group};
 use crate::still::{self, Still, Use};
@@ -177,6 +179,21 @@ impl Prog {
             self.program.set_float(self.frost, frost);
         }
     }
+}
+
+/// What the candidate `once` keeps for a pane's turn (`crate::once`).
+struct Once {
+    /// What lies beneath the pane, blurred as its glass samples it, with the page there and
+    /// with it gone, each with what it holds (`once::sigs`; none: nothing yet).
+    with: (Target, Option<u64>),
+    without: (Target, Option<u64>),
+    /// The glass's flat inside, a program a curve of the output
+    /// (`shaders::glass_inside_fs`), made when a turn is first prepared through it.
+    inside: [Option<Prog>; 3],
+    /// A frame of the turn's own vertices: the pane's glass in parts (its rim's four
+    /// strips, then its inside), then the scrim's four strips round that inside.
+    mesh: Mesh,
+    scratch: Vec<f32>,
 }
 
 /// The programs that draw through one curve of the output (0 sRGB, 1 PQ, 2 HLG; the curve a
@@ -428,6 +445,13 @@ pub struct Renderer {
     late: Vec<(String, u64)>,
     /// What there is to say since the last [`Painter::take_lines`].
     said: Vec<String>,
+    /// The ways of drawing that are not shipped (`crate::candidate`): none, outside the
+    /// tests.
+    candidate: Candidate,
+    /// The candidate `once`'s (`crate::once`); none until a turn is first prepared.
+    once: Option<Once>,
+    /// The frames a turn's two blurred pictures were laid for (the tests').
+    turned: u32,
     /// The tests': a program (curve, place among its programs) made out to be refused.
     #[cfg(test)]
     refuse: Option<(usize, usize)>,
@@ -616,6 +640,9 @@ impl Renderer {
             failed: [None, None, None],
             late: Vec::new(),
             said: Vec::new(),
+            candidate: Candidate::default(),
+            once: None,
+            turned: 0,
             #[cfg(test)]
             refuse: None,
             warm_targets: Vec::new(),
@@ -1449,17 +1476,43 @@ impl Renderer {
     /// says, into its level's target; with the blur off, at half the frame's size as they
     /// are.
     fn capture(&self, k: usize, plan: &Plan, scene: &Scene, ground: &Ground, region: &Rect) {
-        let (Some(half), Some(level), Some(c)) =
-            (self.half.as_ref(), self.levels.get(k), plan.captures.get(k))
-        else {
+        let (Some(level), Some(c)) = (self.levels.get(k), plan.captures.get(k)) else {
+            return;
+        };
+        self.capture_into(
+            &level.target,
+            level.sharp.as_ref(),
+            c.draws,
+            plan,
+            scene,
+            ground,
+            region,
+        );
+    }
+
+    /// The ground and the frame's first `draws` draw calls drawn again over `region` and
+    /// blurred into `target` ([`Self::capture`]; `kept_sharp`: where they go with the blur
+    /// off).
+    #[allow(clippy::too_many_arguments)]
+    fn capture_into(
+        &self,
+        target: &Target,
+        kept_sharp: Option<&Target>,
+        draws: usize,
+        plan: &Plan,
+        scene: &Scene,
+        ground: &Ground,
+        region: &Rect,
+    ) {
+        let Some(half) = self.half.as_ref() else {
             return;
         };
         let sharp = scene.frost <= SHARP_FROST;
-        let base = match (scene.blur, level.sharp.as_ref()) {
+        let base = match (scene.blur, kept_sharp) {
             (false, Some(t)) => t,
             (false, None) => return,
             (true, _) if sharp => half,
-            (true, _) => &level.target,
+            (true, _) => target,
         };
         add(&self.counts.captures, 1);
         let size = (base.tex.width, base.tex.height);
@@ -1475,7 +1528,7 @@ impl Renderer {
         self.gl.scissor(Some(region.pixels(size)));
         self.lay_sharp(scene, ground, 0, false);
         self.gl.blend(true);
-        for (d, draw) in plan.draws.iter().enumerate().take(c.draws) {
+        for (d, draw) in plan.draws.iter().enumerate().take(draws) {
             self.draw_one(d, draw, scene, size, 0, false);
         }
         self.gl.blend(false);
@@ -1484,11 +1537,322 @@ impl Renderer {
             return;
         }
         if sharp {
-            self.pass(&self.down, &half.tex, &level.target, 1.0, 1.0, Some(region));
+            self.pass(&self.down, &half.tex, target, 1.0, 1.0, Some(region));
         }
-        self.blur_in(&level.target, scene.frost, Some(region));
+        self.blur_in(target, scene.frost, Some(region));
         self.gl.scissor(None);
+        target.tex.make_mipmaps();
+    }
+
+    /// The frame's captures made where what they hold changed (`levels::fresh`): their
+    /// signatures. `marks`: the capture a turn's pane samples is laid from the two blurred
+    /// pictures instead ([`Self::lay_turn`]).
+    fn captures(
+        &mut self,
+        scene: &Scene,
+        plan: &Plan,
+        ground: &Ground,
+        marks: Option<&Marks>,
+    ) -> Vec<u64> {
+        let mut sigs: Vec<u64> = Vec::with_capacity(plan.captures.len());
+        for k in 0..plan.captures.len() {
+            if let Some(m) = marks.filter(|m| m.level == k + 1) {
+                self.lay_turn(k, m);
+                // what it holds is no capture of a frame: made again by the next frame
+                // that needs one
+                self.levels[k].kept = None;
+                let mut h = std::hash::DefaultHasher::new();
+                std::hash::Hash::hash(&(m.s.to_bits(), m.dim.to_bits(), self.turn_held()), &mut h);
+                sigs.push(std::hash::Hasher::finish(&h));
+                continue;
+            }
+            match levels::fresh(self.levels[k].kept, scene, plan, k, &sigs) {
+                Fresh::Keep(sig) => sigs.push(sig),
+                Fresh::Capture(c) => {
+                    self.capture(k, plan, scene, ground, &c.region);
+                    self.levels[k].kept = Some(c);
+                    sigs.push(c.sig);
+                }
+            }
+        }
+        sigs
+    }
+
+    /// What the turn's two blurred pictures hold.
+    fn turn_held(&self) -> (Option<u64>, Option<u64>) {
+        self.once
+            .as_ref()
+            .map_or((None, None), |o| (o.with.1, o.without.1))
+    }
+
+    /// The marks of a frame of a pane's turn that the candidate `once` draws from its two
+    /// blurred pictures (`crate::once`); none: the frame is drawn as it is.
+    fn turning(&self, scene: &Scene, plan: &Plan, transfer: usize) -> Option<Marks> {
+        if !self.candidate.once {
+            return None;
+        }
+        let turn = scene.turn.as_deref()?;
+        let now = turn.now?;
+        let o = self.once.as_ref()?;
+        let (with, without) = once::sigs(scene, turn);
+        if o.with.1 != Some(with) || o.without.1 != Some(without) {
+            return None;
+        }
+        o.inside.get(transfer)?.as_ref()?;
+        self.generated.as_ref()?;
+        once::marks(scene, plan, now).filter(|m| m.level <= self.levels.len())
+    }
+
+    /// What the pane's glass samples in a frame of its turn, into capture `k`'s target: the
+    /// picture without the page and the one with it, each at its share (the page shows at
+    /// `1 - s`), both darkened as the scrim darkens. A pass at a quarter of the frame's
+    /// size.
+    fn lay_turn(&self, k: usize, m: &Marks) {
+        let (Some(o), Some(level)) = (self.once.as_ref(), self.levels.get(k)) else {
+            return;
+        };
+        level.target.fbo.bind();
+        self.gl.scissor(None);
+        self.gl.blend(false);
+        o.without.0.tex.bind();
+        self.plain_uniforms(0, 1.0, (0.0, 0.0));
+        self.full.draw();
+        // the one with the page added at its share, to the other's share of what is there
+        self.gl.blend_under(m.dim * m.s);
+        o.with.0.tex.bind();
+        self.plain_uniforms(0, m.dim * (1.0 - m.s), (0.0, 0.0));
+        self.full.draw();
+        self.gl.blend(false);
         level.target.tex.make_mipmaps();
+        add(&self.counts.draws, 2);
+        add(&self.counts.passes, 1);
+    }
+
+    /// A frame of a pane's turn drawn into `target` (`crate::once`): as the frame is, but
+    /// the scrim and the pane's shadow round the glass's flat inside only, and the pane's
+    /// glass in parts, its flat inside letting what is beneath through as those two would
+    /// have left it.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_turn(
+        &mut self,
+        target: &Framebuffer,
+        scene: &Scene,
+        plan: &Plan,
+        ground: &Ground,
+        fb: (u32, u32),
+        transfer: i32,
+        m: &Marks,
+    ) {
+        let layer = &scene.layers[plan.draws[m.glass].layer];
+        let glass = &layer.shapes[m.shape];
+        let scrim = &scene.layers[m.scrim_layer];
+        // the flat inside on whole pixels of the target: what is drawn over it and round
+        // it meets on a pixel's edge
+        let (inside, px) = once::snapped(once::parts(glass, m.inset).1, fb);
+        if let (Some(o), Some(fill)) = (self.once.as_mut(), scrim.shapes.first()) {
+            o.scratch.clear();
+            for r in once::round(glass, inside) {
+                add_shape_part(glass, r, &mut o.scratch);
+            }
+            add_shape_part(glass, inside, &mut o.scratch);
+            for r in once::round(fill, inside) {
+                add_shape_part(fill, r, &mut o.scratch);
+            }
+            o.mesh.upload(&o.scratch);
+        }
+        let Some(o) = self.once.as_ref() else {
+            return;
+        };
+        self.begin_frame(target, scene, ground, transfer);
+        self.gl.blend(true);
+        for (d, draw) in plan.draws.iter().enumerate() {
+            if d == m.scrim {
+                // black through the plain program: the generated background is black
+                if let Some(g) = &self.generated {
+                    g.tex.bind();
+                    self.plain_uniforms(transfer, scrim.alpha, (0.0, 0.0));
+                    o.mesh.draw_range(30, 24);
+                    add(&self.counts.draws, 1);
+                    add(&self.counts.shapes, 1);
+                }
+                continue;
+            }
+            if d != m.glass {
+                self.draw_one(d, draw, scene, fb, transfer, true);
+                continue;
+            }
+            let What::Shapes { start, end } = draw.what else {
+                continue;
+            };
+            let part = |start, end| Draw {
+                what: What::Shapes { start, end },
+                ..*draw
+            };
+            let fade = layer.fade.unwrap_or((0.0, 0.0));
+            if m.folded && start < m.shape {
+                // the shadows before the glass, round its flat inside: as they are, cut
+                // by a scissor
+                for (n, r) in once::outside(px, fb).into_iter().enumerate() {
+                    self.gl.scissor(Some(r));
+                    self.draw_one(d, &part(start, m.shape), scene, fb, transfer, n == 0);
+                }
+                self.gl.scissor(None);
+            } else if start < m.shape {
+                self.draw_one(d, &part(start, m.shape), scene, fb, transfer, true);
+            }
+            if let Some(l) = self.levels.get(m.level - 1) {
+                l.target.tex.bind();
+            }
+            if let Some(s) = &self.trilinear {
+                s.bind(true);
+            }
+            self.shape_uniforms(
+                fb,
+                transfer,
+                layer.alpha,
+                fade,
+                scene.frost,
+                Some(Group::Glass),
+            );
+            o.mesh.draw_range(0, 24);
+            let inside = usize::try_from(transfer)
+                .ok()
+                .and_then(|t| o.inside.get(t))
+                .and_then(Option::as_ref);
+            if let Some(p) = inside {
+                self.gl.blend_under(m.under);
+                p.program.bind();
+                p.set_fb(fb);
+                p.set_layer(layer.alpha, fade);
+                p.set_frost(scene.frost);
+                o.mesh.draw_range(24, 6);
+                self.gl.blend(true);
+            }
+            if let Some(s) = &self.trilinear {
+                s.bind(false);
+            }
+            add(&self.counts.draws, 2);
+            add(&self.counts.shapes, 1);
+            add(&self.counts.glass, 1);
+            if m.shape + 1 < end {
+                self.draw_one(d, &part(m.shape + 1, end), scene, fb, transfer, true);
+            }
+        }
+        self.gl.blend(false);
+        self.turned += 1;
+    }
+
+    /// The candidate `once`, ahead of a pane's turn (`crate::once`), with nothing moving:
+    /// one thing made ready a call, the picture of what lies beneath the pane without the
+    /// page, the one with it, then the program for the glass's flat inside. `scene`: the
+    /// frame that shows, its turn in it. Whether more remains.
+    fn prepare_turn(&mut self, scene: &Scene) -> Result<bool, String> {
+        if !self.candidate.once || !scene.blur || scene.backdrop != Backdrop::Background {
+            return Ok(false);
+        }
+        let scene = &*self.seen(scene);
+        let Some(turn) = scene.turn.as_deref() else {
+            return Ok(false);
+        };
+        if self.last_fb.is_none() || self.half.is_none() {
+            return Ok(false);
+        }
+        if self.once.is_none() {
+            let target = |gl: &Rc<Gl>, format| {
+                Target::with_levels(gl, part(4), format, LEVELS).map(|t| t.cleared(gl))
+            };
+            self.once = Some(Once {
+                with: (target(&self.gl, self.format)?, None),
+                without: (target(&self.gl, self.format)?, None),
+                inside: [None, None, None],
+                mesh: Mesh::new(&self.gl, &SHAPE_ATTRIBUTES),
+                scratch: Vec::new(),
+            });
+        }
+        let (with, without) = once::sigs(scene, turn);
+        let held = self.turn_held();
+        // without the page first: the one with it is the frame that shows while the pane
+        // is away, and leaves the captures as that frame has them
+        let page = if held.1 != Some(without) {
+            Some(false)
+        } else if held.0 != Some(with) {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(page) = page {
+            let under = once::beneath(scene, turn, page);
+            let mut plan = levels::plan(&under);
+            plan.truncate(self.levels.len());
+            self.upload(&under, &plan);
+            let ground =
+                ground::ground(&under, |t| self.pictures.get(&t).is_some_and(|p| p.opaque));
+            self.ensure_zero(&under, &ground)?;
+            self.captures(&under, &plan, &ground, None);
+            let region = once::region(scene, turn);
+            if let Some(o) = self.once.as_ref() {
+                let t = if page { &o.with.0 } else { &o.without.0 };
+                self.capture_into(t, None, plan.draws.len(), &plan, &under, &ground, &region);
+            }
+            if let Some(o) = self.once.as_mut() {
+                if page {
+                    o.with.1 = Some(with);
+                } else {
+                    o.without.1 = Some(without);
+                }
+            }
+            self.gl.flush();
+            let _ = self.take_stats();
+            return Ok(true);
+        }
+        let t = match scene.transfer {
+            Transfer::Sdr => 0,
+            Transfer::Pq => 1,
+            Transfer::Hlg => 2,
+        };
+        if self.once.as_ref().is_some_and(|o| o.inside[t].is_none()) {
+            let fs = shaders::glass_inside_fs(i32::try_from(t).unwrap_or(0));
+            let p = Prog::build(
+                &self.gl,
+                "glass inside",
+                shaders::SHAPE_VS,
+                &fs,
+                &["u_blur", "u_pic"],
+            )?;
+            p.program.bind();
+            p.program.set_float(p.weight, 1.0);
+            self.prepare_first_draws()?;
+            self.first_draw(&p, FirstDraw::Shape);
+            if let Some(o) = self.once.as_mut() {
+                o.inside[t] = Some(p);
+            }
+            let _ = self.take_stats();
+            return Ok(true);
+        }
+        // the captures of the frame that shows, where making the two pictures took their
+        // place: made again now, not in the next move's first frame
+        let mut plan = levels::plan(scene);
+        plan.truncate(self.levels.len());
+        let mut sigs: Vec<u64> = Vec::with_capacity(plan.captures.len());
+        let mut stale = false;
+        for (k, level) in self.levels.iter().enumerate().take(plan.captures.len()) {
+            match levels::fresh(level.kept, scene, &plan, k, &sigs) {
+                Fresh::Keep(sig) => sigs.push(sig),
+                Fresh::Capture(_) => {
+                    stale = true;
+                    break;
+                }
+            }
+        }
+        if stale {
+            self.upload(scene, &plan);
+            let ground = ground::ground(scene, |t| self.pictures.get(&t).is_some_and(|p| p.opaque));
+            self.ensure_zero(scene, &ground)?;
+            self.captures(scene, &plan, &ground, None);
+            self.gl.flush();
+            let _ = self.take_stats();
+        }
+        Ok(false)
     }
 
     /// A timer query begun, where there is one to be had.
@@ -1543,27 +1907,29 @@ impl Renderer {
                 }
             }
         }
-        let mut sigs: Vec<u64> = Vec::with_capacity(plan.captures.len());
-        for k in 0..plan.captures.len() {
-            match levels::fresh(self.levels[k].kept, scene, &plan, k, &sigs) {
-                Fresh::Keep(sig) => sigs.push(sig),
-                Fresh::Capture(c) => {
-                    self.capture(k, &plan, scene, &ground, &c.region);
-                    self.levels[k].kept = Some(c);
-                    sigs.push(c.sig);
-                }
-            }
-        }
-        if let Some(q) = q {
-            q.end();
-            timed.push(q);
-        }
-        let q = if by_pass { self.begin_query() } else { None };
         let transfer = match scene.transfer {
             Transfer::Sdr => 0,
             Transfer::Pq => 1,
             Transfer::Hlg => 2,
         };
+        let marks = self.turning(scene, &plan, usize::try_from(transfer).unwrap_or(0));
+        let sigs = self.captures(scene, &plan, &ground, marks.as_ref());
+        if let Some(q) = q {
+            q.end();
+            timed.push(q);
+        }
+        let q = if by_pass { self.begin_query() } else { None };
+        if let Some(m) = marks {
+            // a frame of a pane's turn: no still part (all of it changes from frame to frame)
+            self.last_running.clear();
+            self.last_fb = Some(fb);
+            self.draw_turn(target, scene, &plan, &ground, fb, transfer, &m);
+            if let Some(q) = q {
+                q.end();
+                timed.push(q);
+            }
+            return Ok(timed);
+        }
         // the still part: laid from its copy where one holds it, copied where it is worth it
         let now = still::running(scene, &plan, &sigs, fb);
         let steps = still::steps(&plan);
@@ -1748,6 +2114,10 @@ impl Renderer {
             + one(self.half.as_ref())
             + one(self.still.as_ref().map(|s| &s.0))
             + self
+                .once
+                .as_ref()
+                .map_or(0, |o| o.with.0.bytes + o.without.0.bytes)
+            + self
                 .levels
                 .iter()
                 .map(|l| l.target.bytes + one(l.sharp.as_ref()))
@@ -1796,6 +2166,18 @@ impl Renderer {
         read.rgba(size.0, size.1)
     }
 
+    /// Draws with these candidates from here on (the audit's and the tests').
+    #[cfg(test)]
+    pub(crate) fn set_candidate(&mut self, c: Candidate) {
+        self.candidate = c;
+    }
+
+    /// How many frames were drawn from a turn's two blurred pictures (the tests').
+    #[cfg(test)]
+    pub(crate) fn turned(&self) -> u32 {
+        self.turned
+    }
+
     /// Waits until the GPU has drawn the still part's copy (a pixel of it read back): the
     /// audit's, so that a copy made at rest is in no measured frame's time. The program
     /// never waits for it.
@@ -1807,6 +2189,22 @@ impl Renderer {
         copy.fbo.bind();
         let read = Readback::load(self.display.egl(), &self.gl)?;
         read.rgba(1, 1).map(|_| ())
+    }
+
+    /// Waits until the GPU has made what a pane's turn is drawn from (`crate::once`; a pixel
+    /// of each picture read back): the audit's, so that what is made at rest is in no
+    /// measured frame's time. The program never waits for it.
+    #[cfg(test)]
+    pub(crate) fn wait_for_the_turn(&self) -> Result<(), String> {
+        let Some(o) = &self.once else {
+            return Ok(());
+        };
+        for t in [&o.with.0, &o.without.0] {
+            t.fbo.bind();
+            let read = Readback::load(self.display.egl(), &self.gl)?;
+            read.rgba(1, 1)?;
+        }
+        Ok(())
     }
 
     /// The scene as it is drawn: a backdrop its background holds twice in a row held once
@@ -1912,6 +2310,10 @@ impl Painter for Renderer {
 
     fn take_lines(&mut self) -> Vec<String> {
         std::mem::take(&mut self.said)
+    }
+
+    fn turn_ahead(&mut self, scene: &Scene) -> Result<bool, String> {
+        self.prepare_turn(scene)
     }
 
     fn import_set(&mut self, set: BufferSet) -> Result<(), String> {
