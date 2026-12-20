@@ -208,6 +208,9 @@ pub struct Front {
     /// The painter has programs no frame has needed yet, to make while nothing moves
     /// (`Painter::warm_more`): from the first frame drawn until it says there are none.
     warming: Warming,
+    /// Whether the painter was told of this rest (`Painter::at_rest`): once after the last
+    /// frame of a move, not again until another frame is drawn.
+    settled: bool,
 }
 
 /// Where the painter's programs made ahead are (`Front::warming`).
@@ -303,6 +306,7 @@ impl Front {
             ahead_at: None,
             nothing_ahead: false,
             warming: Warming::BeforeTheFirstFrame,
+            settled: true,
         }
     }
 
@@ -963,6 +967,7 @@ impl Front {
         self.in_flight.is_some()
             || self.ahead.is_some()
             || self.warming == Warming::AtRest
+            || !self.settled
             || (self.painter.can_draw() && self.set.is_some() && self.wants_frame())
     }
 
@@ -1209,6 +1214,9 @@ impl Front {
         }
         if self.wants_frame() {
             self.draw(now, gpu);
+        } else if !self.settled {
+            // the move is over: what the painter can make ready for the next one, once
+            self.settle();
         } else if self.warming == Warming::AtRest {
             // one program a turn, before anything else that waits for a rest
             if !self.painter.warm_more() {
@@ -1239,6 +1247,21 @@ impl Front {
         self.nothing_ahead = true;
         self.near.clear();
         self.pictures.ahead(&[]);
+    }
+
+    /// The first turn with nothing to draw after a frame: the painter told that the scene
+    /// it drew last stays (`Painter::at_rest`), once the frame is off the GPU's hands.
+    fn settle(&mut self) {
+        if self.in_flight.is_some() || self.ahead.is_some() {
+            return;
+        }
+        self.settled = true;
+        let Some(scene) = &self.last_scene else {
+            return;
+        };
+        if let Err(e) = self.painter.at_rest(scene) {
+            self.once("at rest", &format!("FAILED preparing the next move: {e}"));
+        }
     }
 
     /// With nothing to draw and no frame on its way: one picture ahead of the focus to the
@@ -1431,6 +1454,7 @@ impl Front {
         if self.warming == Warming::BeforeTheFirstFrame {
             self.warming = Warming::AtRest;
         }
+        self.settled = false;
         if let Some(e) = rendered.gl_error {
             self.once("gl error", &format!("GL error {e:#06x} drawing a frame"));
         }

@@ -719,10 +719,17 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   glass: about three screens of fill with the ground) was drawn again in every frame while
   only the focus glided over it; on the Pi that put a frame past the period, so the loop
   aimed every other flip and Settings moved at 30 fps where the rows moved at 60. The
-  renderer now keeps the frame's still part, the run of first draws unchanged since the frame
-  before (`ui/home/src/still.rs`), as a copy at the frame's size once it is worth a screen of
-  fill, and a frame lays the copy and draws only what follows (the lens, the rows): about one
-  screen of fill, pixel for pixel the same frame. It costs one frame-sized texture (8 MB at
+  renderer now keeps the frame's still part, the run of what is drawn first unchanged since
+  the frame before (`ui/home/src/still.rs`), as a copy at the frame's size once it is worth
+  it, and a frame lays the copy and draws only what follows (the lens, the rows): about one
+  screen of fill, pixel for pixel the same frame. Since 2026-12-20 the part is counted shape
+  by shape, so it ends inside a draw call (the pane's shadow and glass stay in the copy while
+  the chosen section's capsule, drawn in the same call, changes colour: going into the rows
+  and opening a row's choice drew the pane's glass again in every frame until then); it is
+  weighed by what its shapes cost on the Pi (glass six times a plain picture, a rounded fill
+  twice, a shadow a third) and copied where it saves two plain screens; and the copy is made
+  while nothing moves, through the last big shape (an eighth of the screen), so a move's
+  first frame lays it too and no frame of a move draws the pane and a copy of it. It costs one frame-sized texture (8 MB at
   1080p, 33 MB at 2160p); the overlay's "kept still" counts the draws laid from it.
 
 - **Setup wizard** (System, its own category Setup, first in the section; ADR-0017): a

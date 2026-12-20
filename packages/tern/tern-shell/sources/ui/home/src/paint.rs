@@ -85,6 +85,14 @@ pub trait Painter {
     /// The GPU times of frames finished since the last call; never waits.
     fn gpu_times(&mut self) -> Vec<GpuTime>;
 
+    /// Nothing moves, and `scene` is what the last frame drew: what the painter can make
+    /// ready for the next move now (the still part's copy, `crate::still`). Called once a
+    /// rest.
+    fn at_rest(&mut self, scene: &Scene) -> Result<(), String> {
+        let _ = scene;
+        Ok(())
+    }
+
     /// With nothing to draw: one more program made ready that no frame has needed yet (the
     /// other curves' of the output, `crate::render`), so that the first frame through it
     /// compiles nothing. True while more remain; a key pressed meanwhile waits for the one

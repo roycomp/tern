@@ -36,6 +36,9 @@ struct Log {
     /// call for one came.
     to_warm: usize,
     warmed_after: Vec<usize>,
+    /// Each `at_rest`: the frames drawn by then, and whether its scene was the last drawn.
+    rests: Vec<(usize, bool)>,
+    last: Option<Scene>,
 }
 
 struct Recorder(Rc<RefCell<Log>>);
@@ -55,6 +58,13 @@ impl Painter for Recorder {
         self.0.borrow_mut().drops += 1;
     }
 
+    fn at_rest(&mut self, scene: &Scene) -> Result<(), String> {
+        let mut log = self.0.borrow_mut();
+        let rest = (log.frames.len(), log.last.as_ref() == Some(scene));
+        log.rests.push(rest);
+        Ok(())
+    }
+
     fn warm_more(&mut self) -> bool {
         let mut log = self.0.borrow_mut();
         let frames = log.frames.len();
@@ -66,6 +76,7 @@ impl Painter for Recorder {
     fn render(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String> {
         let clear = scene.backdrop == crate::scene::Backdrop::Clear;
         let mut log = self.0.borrow_mut();
+        log.last = Some(scene.clone());
         log.frames.push((buffer, scene.transfer, clear));
         log.frosts.push(scene.frost);
         log.scene = Some(scene.clone());
@@ -2152,6 +2163,43 @@ fn pictures_with_their_thread_are_looked_for_shortly_and_drawn_once_back() {
 mod ahead;
 mod pacing;
 mod wizard;
+
+#[test]
+fn the_painter_is_told_once_when_a_move_is_over_with_the_scene_it_drew_last() {
+    let mut r = Rig::new();
+    r.rest();
+    let frames = r.frames();
+    assert!(frames > 0);
+    // once, after the last frame, with that frame's scene
+    assert_eq!(r.log.borrow().rests, [(frames, true)]);
+    // not again while nothing is drawn
+    for _ in 0..20 {
+        r.turn();
+        r.display.advance(Duration::from_millis(16));
+    }
+    assert_eq!(r.log.borrow().rests.len(), 1);
+    assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
+    // a move: never between its frames, once when it is over
+    r.key(Key::Right);
+    let mut turns = 0;
+    while r.front.busy() {
+        let (told, drawn) = (r.log.borrow().rests.len(), r.frames());
+        r.turn();
+        if r.log.borrow().rests.len() > told {
+            assert_eq!(r.frames(), drawn, "told in a turn that drew");
+        }
+        r.display.advance(Duration::from_millis(4));
+        turns += 1;
+        assert!(turns < 2000, "the move never ended");
+    }
+    let after = r.frames();
+    assert!(
+        after > frames + 5,
+        "the move drew {} frames",
+        after - frames
+    );
+    assert_eq!(r.log.borrow().rests, [(frames, true), (after, true)]);
+}
 
 #[test]
 fn the_painter_s_other_programs_are_made_after_the_first_frame_while_nothing_moves() {

@@ -128,6 +128,11 @@ struct Cost {
     mixed: u32,
     still: &'static str,
     kept: u32,
+    /// The still part copied while nothing moved, before this frame (`Painter::at_rest`):
+    /// how many copies, and the screens of fill drawn for them. No frame's work: not in
+    /// `fill`.
+    rest_copies: u32,
+    rest_fill: f64,
     shapes: u32,
     glyphs: u32,
     sheets: u32,
@@ -980,10 +985,10 @@ impl Model {
         self.beneath = held;
         let fb = (VIEW_W as u32, VIEW_H as u32);
         let now = still::running(scene, &plan, &sigs, fb);
+        let steps = still::steps(&plan);
+        let sizes = still::sizes(scene, &plan);
         let mut from = 0;
-        match still::choose(self.still, &self.last_running, &now, |n| {
-            still::area(scene, &plan, n)
-        }) {
+        match still::choose(self.still, &self.last_running, &now, |n| sizes.cost(n)) {
             Use::Draw => c.still = "draw",
             Use::Lay(n) => {
                 from = n;
@@ -995,11 +1000,11 @@ impl Model {
                 if scene.backdrop == Backdrop::Background {
                     self.lay_sharp(&mut c, "still", scene, &ground, &view(), 1.0, true);
                 }
-                for d in plan.draws.iter().take(n) {
+                for (_, d) in &still::span(&plan, &steps, 0, n) {
                     self.draw_one(&mut c, "still", scene, d, &view(), 1.0, true);
                 }
                 self.still = Some(Still {
-                    draws: n,
+                    steps: n,
                     sig: now[n - 1],
                 });
                 from = n;
@@ -1024,7 +1029,7 @@ impl Model {
                 items.push((r, "plain", None));
             }
         }
-        for d in plan.draws.iter().skip(from) {
+        for (_, d) in &still::span(&plan, &steps, from, steps.len()) {
             self.draw_one(&mut c, "frame", scene, d, &view(), 1.0, true);
             let layer = &scene.layers[d.layer];
             match d.what {
@@ -1060,6 +1065,43 @@ impl Model {
         if !opaque {
             self.pending.shadows += 1;
         }
+    }
+
+    /// `Renderer::settle`, as data: the copy made while nothing moves, booked to the frame
+    /// that comes next (`Cost::rest_copies`), none of its fill a frame's.
+    fn settle(&mut self, scene: &Scene) {
+        let mut plan = levels::plan(scene);
+        plan.truncate(MAX_CAPTURES);
+        let mut sigs: Vec<u64> = Vec::new();
+        for (k, level) in self.levels.iter().enumerate().take(plan.captures.len()) {
+            match levels::fresh(*level, scene, &plan, k, &sigs) {
+                Fresh::Keep(sig) => sigs.push(sig),
+                Fresh::Capture(_) => return,
+            }
+        }
+        let fb = (VIEW_W as u32, VIEW_H as u32);
+        let now = still::running(scene, &plan, &sigs, fb);
+        if now != self.last_running {
+            return;
+        }
+        let sizes = still::sizes(scene, &plan);
+        let Some(n) = still::settle(self.still, &now, sizes.big, |n| sizes.cost(n)) else {
+            return;
+        };
+        let ground = ground::ground(scene, |t| self.pics.get(&t).is_some_and(|p| p.2));
+        let mut c = Cost::default();
+        if scene.backdrop == Backdrop::Background {
+            self.lay_sharp(&mut c, "still", scene, &ground, &view(), 1.0, true);
+        }
+        for (_, d) in &still::span(&plan, &still::steps(&plan), 0, n) {
+            self.draw_one(&mut c, "still", scene, d, &view(), 1.0, true);
+        }
+        self.still = Some(Still {
+            steps: n,
+            sig: now[n - 1],
+        });
+        self.pending.rest_copies += 1;
+        self.pending.rest_fill += c.total();
     }
 
     fn freed(&mut self, tex: u32) {
@@ -1183,6 +1225,33 @@ impl Painter for Counter {
             twin.upload(tex, image, prepared)?;
         }
         Ok(())
+    }
+
+    fn at_rest(&mut self, scene: &Scene) -> Result<(), String> {
+        let mut log = self.0.borrow_mut();
+        log.model.settle(scene);
+        if log.stopped.is_some() {
+            return Ok(());
+        }
+        if let Some(gl) = log.gl.as_mut() {
+            gl.at_rest(scene)?;
+        }
+        if let Some(twin) = log.twin.as_mut() {
+            twin.at_rest(scene)?;
+        }
+        Ok(())
+    }
+
+    fn warm_more(&mut self) -> bool {
+        let mut log = self.0.borrow_mut();
+        let mut more = false;
+        if let Some(gl) = log.gl.as_mut() {
+            more |= gl.warm_more();
+        }
+        if let Some(twin) = log.twin.as_mut() {
+            more |= twin.warm_more();
+        }
+        more
     }
 
     fn free(&mut self, tex: u32) {

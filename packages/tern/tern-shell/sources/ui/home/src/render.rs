@@ -436,8 +436,9 @@ pub struct Renderer {
     /// Every glyph of the frame in one buffer, likewise.
     glyphs: Mesh,
     /// Each draw call's runs (`levels::Plan::draws`, by index): from which of `segs` to
-    /// which.
-    draw_at: Vec<(usize, usize)>,
+    /// which, and the first of its shapes in its layer (a part of a call is drawn by its
+    /// shapes' places in the call: `draw_one`).
+    draw_at: Vec<(usize, usize, usize)>,
     /// The frame's runs: where each one's vertices are in its buffer.
     segs: Vec<Seg>,
     /// Where each picture over the background has its vertices in `shapes`, as the scene
@@ -472,6 +473,8 @@ pub struct Renderer {
     levels: Vec<Level>,
     /// The frame's still part (`crate::still`): its copy at the frame's size, what it holds.
     still: Option<(Target, Still)>,
+    /// The size of the last frame drawn (`settle` copies at it).
+    last_fb: Option<(u32, u32)>,
     /// The last frame's running signatures (`still::running`).
     last_running: Vec<u64>,
     /// What the last screenshot's frame asked of the GPU.
@@ -632,6 +635,7 @@ impl Renderer {
             half: None,
             levels: Vec::new(),
             still: None,
+            last_fb: None,
             last_running: Vec::new(),
             offscreen_stats: FrameStats::default(),
             slots: Vec::new(),
@@ -1247,7 +1251,11 @@ impl Renderer {
                     });
                 }
             }
-            self.draw_at.push((from, self.segs.len()));
+            let first_shape = match draw.what {
+                What::Shapes { start, .. } => start,
+                What::Glyphs => 0,
+            };
+            self.draw_at.push((from, self.segs.len(), first_shape));
         }
         if !self.scratch.is_empty() {
             self.scratch.resize(paged(self.scratch.len()), 0.0);
@@ -1260,8 +1268,9 @@ impl Renderer {
         }
     }
 
-    /// Draw call `d` into the bound target (`fb` its size in pixels); `frame`: into the
-    /// frame itself (counted), not a capture.
+    /// Draw call `d` into the bound target (`fb` its size in pixels), or the part of it
+    /// `draw` says (`still::span`: a run of its shapes); `frame`: into the frame itself
+    /// (counted), not a capture.
     #[allow(clippy::too_many_arguments)]
     fn draw_one(
         &self,
@@ -1274,12 +1283,23 @@ impl Renderer {
     ) {
         let layer = &scene.layers[draw.layer];
         let fade = layer.fade.unwrap_or((0.0, 0.0));
-        let Some(segs) = self
+        let Some((segs, first_shape)) = self
             .draw_at
             .get(d)
-            .and_then(|&(from, to)| self.segs.get(from..to))
+            .and_then(|&(from, to, shape)| Some((self.segs.get(from..to)?, shape)))
         else {
             return;
+        };
+        // the vertices of the shapes `draw` holds, among the call's: six a shape
+        let within = |seg: &Seg| -> Option<(usize, usize)> {
+            let What::Shapes { start, end } = draw.what else {
+                return Some((seg.first, seg.count));
+            };
+            let base = segs.first().map_or(0, |s| s.first);
+            let lo = base + 6 * start.saturating_sub(first_shape);
+            let hi = base + 6 * end.saturating_sub(first_shape);
+            let (a, b) = (seg.first.max(lo), (seg.first + seg.count).min(hi));
+            (a < b).then(|| (a, b - a))
         };
         match draw.what {
             What::Shapes { start, end } if draw.tex != 0 => {
@@ -1303,6 +1323,9 @@ impl Renderer {
                 }
                 let square = layer.shapes[start..end].iter().all(|s| s.radius <= 0.0);
                 for seg in segs {
+                    let Some((first, count)) = within(seg) else {
+                        continue;
+                    };
                     if square {
                         self.plain_uniforms(transfer, layer.alpha, fade);
                     } else {
@@ -1315,7 +1338,7 @@ impl Renderer {
                             seg.group,
                         );
                     }
-                    self.shapes.draw_range(seg.first, seg.count);
+                    self.shapes.draw_range(first, count);
                 }
                 if frame {
                     add(&self.counts.shapes, (end - start) as u32);
@@ -1339,8 +1362,11 @@ impl Renderer {
                     s.bind(true);
                 }
                 for seg in segs {
+                    let Some((first, count)) = within(seg) else {
+                        continue;
+                    };
                     self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost, seg.group);
-                    self.shapes.draw_range(seg.first, seg.count);
+                    self.shapes.draw_range(first, count);
                 }
                 if let Some(s) = &self.trilinear {
                     s.bind(false);
@@ -1488,20 +1514,22 @@ impl Renderer {
         };
         // the still part: laid from its copy where one holds it, copied where it is worth it
         let now = still::running(scene, &plan, &sigs, fb);
+        let steps = still::steps(&plan);
+        let sizes = still::sizes(scene, &plan);
         let kept = self.still.as_ref().map(|s| s.1);
         let mut from = 0;
-        match still::choose(kept, &self.last_running, &now, |n| {
-            still::area(scene, &plan, n)
-        }) {
+        match still::choose(kept, &self.last_running, &now, |n| sizes.cost(n)) {
             Use::Draw => {}
             Use::Lay(n) => from = n,
             Use::Make(n) => {
-                if self.make_still(scene, &plan, &ground, fb, transfer, n, now[n - 1]) {
+                let part = still::span(&plan, &steps, 0, n);
+                if self.make_still(scene, &part, &ground, fb, transfer, n, now[n - 1]) {
                     from = n;
                 }
             }
         }
         self.last_running = now;
+        self.last_fb = Some(fb);
         match (from, self.still.as_ref()) {
             (1.., Some((copy, _))) => {
                 target.bind_invalidated();
@@ -1517,8 +1545,8 @@ impl Renderer {
             }
         }
         self.gl.blend(true);
-        for (d, draw) in plan.draws.iter().enumerate().skip(from) {
-            self.draw_one(d, draw, scene, fb, transfer, true);
+        for (d, draw) in &still::span(&plan, &steps, from, steps.len()) {
+            self.draw_one(*d, draw, scene, fb, transfer, true);
         }
         self.gl.blend(false);
         if let Some(q) = q {
@@ -1526,6 +1554,50 @@ impl Renderer {
             timed.push(q);
         }
         Ok(timed)
+    }
+
+    /// With nothing moving, `scene` being what the last frame drew: its still part copied
+    /// now where that is worth it (`still::settle`), so that the next move's first frame
+    /// lays the copy and no frame of a move draws the whole scene and the copy as well.
+    /// Nothing where the scene is not the last frame's (a capture would have to be made,
+    /// or a step differs). The GPU's work for it is one pass, between frames.
+    fn settle(&mut self, scene: &Scene) -> Result<(), String> {
+        let Some(fb) = self.last_fb else {
+            return Ok(());
+        };
+        let mut plan = levels::plan(scene);
+        plan.truncate(self.levels.len());
+        let mut sigs: Vec<u64> = Vec::with_capacity(plan.captures.len());
+        for (k, level) in self.levels.iter().enumerate().take(plan.captures.len()) {
+            match levels::fresh(level.kept, scene, &plan, k, &sigs) {
+                Fresh::Keep(sig) => sigs.push(sig),
+                Fresh::Capture(_) => return Ok(()),
+            }
+        }
+        let now = still::running(scene, &plan, &sigs, fb);
+        if now != self.last_running {
+            return Ok(());
+        }
+        let kept = self.still.as_ref().map(|s| s.1);
+        let sizes = still::sizes(scene, &plan);
+        let Some(n) = still::settle(kept, &now, sizes.big, |n| sizes.cost(n)) else {
+            return Ok(());
+        };
+        let transfer = match scene.transfer {
+            Transfer::Sdr => 0,
+            Transfer::Pq => 1,
+            Transfer::Hlg => 2,
+        };
+        self.ensure_curve(usize::try_from(transfer).unwrap_or(0))?;
+        self.upload(scene, &plan);
+        let ground = ground::ground(scene, |t| self.pictures.get(&t).is_some_and(|p| p.opaque));
+        let part = still::span(&plan, &still::steps(&plan), 0, n);
+        self.make_still(scene, &part, &ground, fb, transfer, n, now[n - 1]);
+        // sent now: the next frame's work is not queued behind it later
+        self.gl.flush();
+        // its draws are no frame's
+        let _ = self.take_stats();
+        Ok(())
     }
 
     /// `target` bound and begun: the ground laid (or transparent while a file plays).
@@ -1542,14 +1614,14 @@ impl Renderer {
         }
     }
 
-    /// The frame's first `n` draws copied (`crate::still`): the ground and they drawn into a
-    /// target of the frame's size, as into the frame. False where the target couldn't be
-    /// made (the frame is then drawn whole).
+    /// The frame's first `n` steps copied (`crate::still`; `part` the draw calls they are):
+    /// the ground and they drawn into a target of the frame's size, as into the frame. False
+    /// where the target couldn't be made (the frame is then drawn whole).
     #[allow(clippy::too_many_arguments)]
     fn make_still(
         &mut self,
         scene: &Scene,
-        plan: &Plan,
+        part: &[(usize, Draw)],
         ground: &Ground,
         fb: (u32, u32),
         transfer: i32,
@@ -1574,7 +1646,7 @@ impl Renderer {
             };
             match made {
                 Ok(t) => {
-                    self.still = Some((t, Still { draws: 0, sig: 0 }));
+                    self.still = Some((t, Still { steps: 0, sig: 0 }));
                 }
                 Err(_) => return false,
             }
@@ -1584,11 +1656,11 @@ impl Renderer {
         };
         self.begin_frame(&copy.fbo, scene, ground, transfer);
         self.gl.blend(true);
-        for (d, draw) in plan.draws.iter().enumerate().take(n) {
-            self.draw_one(d, draw, scene, fb, transfer, true);
+        for (d, draw) in part {
+            self.draw_one(*d, draw, scene, fb, transfer, true);
         }
         self.gl.blend(false);
-        self.still = Some((copy, Still { draws: n, sig }));
+        self.still = Some((copy, Still { steps: n, sig }));
         true
     }
 
@@ -1753,6 +1825,10 @@ impl Renderer {
 impl Painter for Renderer {
     fn can_draw(&self) -> bool {
         true
+    }
+
+    fn at_rest(&mut self, scene: &Scene) -> Result<(), String> {
+        self.settle(scene)
     }
 
     fn warm_more(&mut self) -> bool {
