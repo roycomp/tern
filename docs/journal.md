@@ -3403,3 +3403,12 @@ for a new session now says `CLAUDE.md` is already loaded.
   would cost about 4 ms both ways and settle the way back.
 - The Explore test noted flaky on 2026-12-18 was fixed on 2026-12-19: 0 of 46 runs failed today.
 - Checked by the main session: lock 0 of 15408 differ against record 5, 1947 tests pass.
+
+## 2026-12-20 — Batched review of 3116ffc..3448282
+
+- tern-reviewer: 0 must, 1 should, 11 nits (log 2026-12-20-review-batch-ui-perf-3.md). Last reviewed
+  commit: 3448282. Sound: `merged` lays the right backdrop in every case, the candidates leave what
+  ships unchanged, the second review's four points are settled.
+- With ui-dev: the loop waking every 1 ms with the display closed mid-move or a submit refused, a
+  program made at start and never used, the candidates' memory and the bars in their pictures.
+  Fixed here: docs/workflows/build.md's candidate names.

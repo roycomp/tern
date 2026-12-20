@@ -332,3 +332,5 @@ registration vs typed by the user; a listening port on the box.
 - Settled 2026-12-20: `explore_lists_come_with_the_library_s_film` is no longer flaky. Fixed on
   2026-12-19 (a fetch round under the old country, journal "explore_wanted"); 0 of 40 runs alone and
   0 of 6 runs with the library's tests failed, during a build, and every full suite run of the day passed.
+- (The two items above are settled; the wizard's turns are what is open here: one pane that stays,
+  with only its content changing, is for the user to decide.)
