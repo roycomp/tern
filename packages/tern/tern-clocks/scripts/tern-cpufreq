@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+#
+# Tern's ondemand tunables, set after LibreELEC's /usr/bin/cpufreq (cpufreq.service):
+#   sampling_rate 10000 us   it was 100000. The kernel's minimum at HZ=300 is two ticks,
+#                            6666 us. The first sample after an idle stretch sees the idle
+#                            time, the second, one sampling_rate later, the load: the clock
+#                            is up about 10 to 20 ms after work starts, not 100 to 200.
+#   up_threshold 25 percent  it was 50. A window of 10 ms with 2.5 ms of work on one CPU
+#                            (a UI frame is about 2 ms, more with a picture upload) raises
+#                            the clock to its maximum.
+# Kept from LibreELEC: sampling_down_factor 50, so the clock stays at its maximum for
+# 50 x 10 ms = 0.5 s after the last busy window (it was 5 s), and io_is_busy 1. A
+# window under up_threshold lowers the clock in proportion to the load, at once.
+#
+# Never fails: another governor, a missing directory or a refused write is a line in the
+# journal and exit status 0, so nothing in the boot depends on it.
+# TERN_CPUFREQ_SYS: the root of the sysfs tree, for tests/test-tern-cpufreq.sh.
+
+sys="${TERN_CPUFREQ_SYS:-/sys}"
+gov=$(cat "${sys}/devices/system/cpu/cpu0/cpufreq/scaling_governor" 2>/dev/null)
+dir="${sys}/devices/system/cpu/cpufreq/ondemand"
+
+if [ "${gov}" != "ondemand" ] || [ ! -d "${dir}" ]; then
+  echo "tern-cpufreq: governor is '${gov}', not ondemand: nothing set"
+  exit 0
+fi
+
+set_one() {
+  if echo "$2" 2>/dev/null >"${dir}/$1"; then
+    echo "tern-cpufreq: $1 $2"
+  else
+    echo "tern-cpufreq: could not set $1 to $2"
+  fi
+}
+
+set_one up_threshold 25
+set_one sampling_rate 10000
+exit 0

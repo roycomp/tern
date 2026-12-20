@@ -79,6 +79,10 @@
 # The time zone set by itself, from where the box is (packages/tern/tern-timezone)
   ADDITIONAL_PACKAGES+=" tern-timezone"
 
+# The GPU kept powered through a navigating pause and the CPU clock quick to rise
+# (packages/tern/tern-clocks)
+  ADDITIONAL_PACKAGES+=" tern-clocks"
+
 # What the settings add-on brought and the boot still needs (backup restore, factory reset),
 # and the default hostname (packages/tern/tern-system)
   ADDITIONAL_PACKAGES+=" tern-system"

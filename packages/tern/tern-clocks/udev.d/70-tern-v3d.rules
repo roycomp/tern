@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+# The GPU stays powered for 5 s after its last job (the v3d driver's own delay is 50 ms, so
+# every key press after a short pause paid the resume: two firmware calls for the clock, in
+# the submit ioctl on the UI thread). Set when the driver binds: "bind" covers a driver that
+# binds after the device was added, "add" a device whose driver is already there (coldplug).
+# The device is matched by its driver, not its address. A failed write is only a udev log
+# line; nothing waits for it.
+ACTION=="add|bind", SUBSYSTEM=="platform", DRIVER=="v3d", ATTR{power/autosuspend_delay_ms}="5000"

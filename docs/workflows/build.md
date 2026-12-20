@@ -185,7 +185,10 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
   in [the considerations](../considerations.md#time-zone-lookups-2026-12-16); its checks,
   `python3 -I -B packages/tern/tern-timezone/tests/test_tern_timezone.py`), `tern-ssh` (the root
   helper for SSH's choice, [below](#ssh-network-time); its checks,
-  `python3 -I -B packages/tern/tern-ssh/tests/test_tern_ssh.py`) and
+  `python3 -I -B packages/tern/tern-ssh/tests/test_tern_ssh.py`),
+  `tern-clocks` (GPU autosuspend 5 s and a quick CPU clock ramp, see
+  [the overview](../libreelec/overview.md#clocks); its checks,
+  `sh packages/tern/tern-clocks/tests/test-tern-cpufreq.sh`) and
   `tern-system` (what the settings add-on brought and the boot still needs: the
   backup-restore and factory-reset targets; the default hostname; and a 32 MB journal in
   RAM, see

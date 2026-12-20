@@ -1,0 +1,14 @@
+[Unit]
+Description=Tern's CPU clock ramp (ondemand tunables)
+# LibreELEC's cpufreq.service writes its tunables first; these replace two of them
+After=cpufreq.service
+
+[Service]
+Type=oneshot
+# a failure, or a missing /usr/bin/tern-cpufreq, is only a line in the journal
+ExecStart=-/usr/bin/tern-cpufreq
+RemainAfterExit=yes
+TimeoutStartSec=10
+
+[Install]
+WantedBy=multi-user.target

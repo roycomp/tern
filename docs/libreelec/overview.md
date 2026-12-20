@@ -170,6 +170,51 @@ in the checkout, untouched.
   `00_settings.conf`, so a box's own settings there still win.
   On the Pi: `journalctl --disk-usage`, `systemd-analyze cat-config systemd/journald.conf`.
 
+### Clocks
+
+`tern-clocks` (`packages/tern/tern-clocks/`) changes two defaults for a smooth GPU UI, which
+draws only while something moves, so each key press after a pause starts from an idle box.
+Neither can hold up the boot, SSH, the network or `tern-shell`.
+
+- **GPU: v3d's autosuspend delay 50 ms -> 5000 ms.** The driver sets 50 ms
+  (`v3d_drv.c`, `pm_runtime_set_autosuspend_delay`); the GPU then powers off between key
+  presses, and the next submit resumes it inside the ioctl on the UI thread (two firmware
+  calls; the clock goes 500 -> 960 MHz, the firmware clock is `maximize`). The udev rule
+  `70-tern-v3d.rules` writes `power/autosuspend_delay_ms` on `add` and `bind` of a platform
+  device whose `DRIVER` is `v3d`, so the order of boot does not matter and no address is
+  named. 5 s covers the pauses of normal navigating (reading a row, a slow press) and still
+  lets the GPU and its 960 MHz clock go within 5 s of the box being left alone. A failed
+  write is a udev log line only.
+- **CPU: ondemand `sampling_rate` 100000 -> 10000 us, `up_threshold` 50 -> 25.**
+  `tern-cpufreq.service` (oneshot, `After=cpufreq.service`, `ExecStart=-`, never fails)
+  runs `/usr/bin/tern-cpufreq`, which writes the two values after LibreELEC's `cpufreq`
+  script wrote its own; with another governor it does nothing. Kept from LibreELEC:
+  `sampling_down_factor` 50, `io_is_busy` 1. What the kernel (6.18, `HZ=300`) does with them
+  (`drivers/cpufreq/cpufreq_ondemand.c`, `cpufreq_governor.c`):
+  - a sample is taken from the scheduler's hook (a tick, or a task waking) once
+    `sampling_rate` has passed since the last; the smallest accepted value is two ticks,
+    6666 us. Load is the busiest CPU's busy share of the window since the last sample;
+  - above `up_threshold` the clock goes straight to the maximum (2.4 GHz); otherwise it is set
+    in proportion to the load (1.5 GHz at 0 %), at once;
+  - after a rise from below the maximum the next sample is `sampling_rate x
+    sampling_down_factor` away: the clock stays up 50 x 10 ms = **0.5 s** after a burst
+    (5 s before), then is lowered to what that window's load asks for;
+  - the first sample after an idle stretch sees mostly idle time (or re-uses the last
+    window's load), so the rise comes with the second, one `sampling_rate` later: about
+    **10 to 20 ms** after work starts (100 to 200 ms before, six to twelve frames);
+  - a UI frame costs about 2 ms of CPU (more with a picture upload): 20 % of a 10 ms
+    window, so with `up_threshold` 50 a frame never raised the clock (and the old 100 ms
+    window averaged it away); at 25 % the heavier frames do, and the clock stays in
+    proportion between. Background work of 2.5 ms in 10 ms raises it too, for 0.5 s (nice
+    load counts, `ignore_nice_load` is 0).
+  Cost: samples are taken only while a CPU runs something, at most 100 a second instead of 10;
+  each is a few microseconds. No power measurement exists; the clock is at 2.4 GHz only
+  during and 0.5 s after real work. `performance` (2.4 GHz always) was not chosen: it pins
+  the voltage and clock for an idle box too; it is a question for the user.
+  On the Pi (read-only): `cat /sys/devices/system/cpu/cpufreq/ondemand/{sampling_rate,up_threshold,sampling_down_factor}`;
+  `systemctl status tern-cpufreq`; `cat /sys/devices/platform/axi/1002000000.gpu/power/autosuspend_delay_ms`
+  (5000; `ls -d /sys/devices/platform/*/*.gpu` finds the device).
+
 ## RPi5 specifics
 
 ```
