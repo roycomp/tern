@@ -111,7 +111,7 @@ struct Cost {
     sheets: u32,
     /// Why each capture made in this frame was made again (the log's B table).
     causes: Vec<String>,
-    /// Screens of the generated (black) sheet laid into the frame or its still copy.
+    /// Screens of the generated (black) sheet drawn under other sheets (a capture's).
     generated: f64,
     clear: bool,
     /// Heap allocations of the tick that drew it (count, bytes).
@@ -574,6 +574,7 @@ impl Model {
 
     /// `lay_sharp`: the ground's sheets into the bound target, over `region`, at `scale`
     /// (the target's area over the frame's).
+    #[allow(clippy::too_many_arguments)]
     fn lay_sharp(
         &mut self,
         c: &mut Cost,
@@ -582,8 +583,13 @@ impl Model {
         ground: &Ground,
         region: &Rect,
         scale: f64,
+        whole: bool,
     ) {
-        for (sheet, _) in &ground.sheets {
+        for (n, (sheet, o)) in ground.sheets.iter().enumerate() {
+            if whole && n == 0 && *sheet == Sheet::Generated && *o >= 1.0 {
+                // a clear: no fill, no draw (`Renderer::lay_sharp`)
+                continue;
+            }
             let r = match *sheet {
                 Sheet::Generated => view(),
                 Sheet::Picture(i) => scene.background.get(i).map_or(Rect::EMPTY, rect),
@@ -591,7 +597,7 @@ impl Model {
             self.use_prog(c, "plain");
             c.add(pass, "plain", cut(r, region) / SCREEN * scale);
             if *sheet == Sheet::Generated && ground.sheets.len() > 1 {
-                // black under a sheet that covers it: a clear would do (the log, fix A3)
+                // black under a sheet that covers it, drawn (under a scissor)
                 c.generated += cut(r, region) / SCREEN * scale;
             }
         }
@@ -615,7 +621,7 @@ impl Model {
                     c.allocs += 1;
                 }
                 c.jobs += 1;
-                self.lay_sharp(c, "ground", scene, ground, &view(), 0.25);
+                self.lay_sharp(c, "ground", scene, ground, &view(), 0.25, true);
                 self.sharp0 = Some(sig);
             }
             return;
@@ -716,7 +722,7 @@ impl Model {
         let part = cut(*region, &view()) / SCREEN;
         c.capture_screens += part;
         c.jobs += 1;
-        self.lay_sharp(c, "captures", scene, ground, region, scale);
+        self.lay_sharp(c, "captures", scene, ground, region, scale, false);
         for d in plan.draws.iter().take(cap.draws) {
             self.draw_one(c, "captures", scene, d, region, scale, false);
         }
@@ -903,7 +909,7 @@ impl Model {
                 }
                 c.jobs += 1;
                 if scene.backdrop == Backdrop::Background {
-                    self.lay_sharp(&mut c, "still", scene, &ground, &view(), 1.0);
+                    self.lay_sharp(&mut c, "still", scene, &ground, &view(), 1.0, true);
                 }
                 for d in plan.draws.iter().take(n) {
                     self.draw_one(&mut c, "still", scene, d, &view(), 1.0, true);
@@ -925,7 +931,7 @@ impl Model {
             c.kept = from as u32;
             items.push((view(), "plain", None));
         } else if scene.backdrop == Backdrop::Background {
-            self.lay_sharp(&mut c, "frame", scene, &ground, &view(), 1.0);
+            self.lay_sharp(&mut c, "frame", scene, &ground, &view(), 1.0, true);
             for (sheet, _) in &ground.sheets {
                 let r = match *sheet {
                     Sheet::Generated => view(),

@@ -213,4 +213,29 @@ mod tests {
         assert_ne!(ga.signature(&a), gb.signature(&b));
         assert_eq!(ga.signature(&a), ground(&a, |_| true).signature(&a));
     }
+
+    #[test]
+    fn the_generated_background_is_opaque_black_through_every_curve() {
+        // what lets the renderer clear instead of drawing it (`Renderer::lay_sharp`): its
+        // texture drawn through each curve is 0, 0, 0, 255 in every pixel of an 8-bit frame
+        let fonts = crate::text::Fonts::load().expect("the baked fonts");
+        let mut r = match crate::render::Renderer::new(&fonts) {
+            Ok((r, _)) => r,
+            Err(e) => {
+                eprintln!("no GL on this machine, the background's pixels unchecked: {e}");
+                return;
+            }
+        };
+        for t in [Transfer::Sdr, Transfer::Pq, Transfer::Hlg] {
+            let px = r.generated_drawn(t, (320, 180)).expect("drawn");
+            assert_eq!(px.len(), 320 * 180 * 4);
+            let off = px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| **p != [0, 0, 0, 255])
+                .count();
+            assert_eq!(off, 0, "{t:?}: {off} pixels are not opaque black");
+        }
+    }
 }

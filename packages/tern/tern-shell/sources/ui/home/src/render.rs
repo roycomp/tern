@@ -565,21 +565,34 @@ impl Renderer {
         p.program.set_vec2(p.fade, fade.0, fade.1);
     }
 
+    /// The generated background's texture drawn over the bound target at opacity `o`,
+    /// through `transfer`.
+    fn draw_generated(&self, transfer: i32, o: f32) {
+        if let Some(g) = &self.generated {
+            g.tex.bind();
+            self.plain_uniforms(transfer, o, (0.0, 0.0));
+            self.full.draw();
+            add(&self.counts.draws, 1);
+        }
+    }
+
     /// The ground's sheets laid into the bound target, sharp: the generated background, the
     /// pictures as they are (each at its opacity), through `transfer`. The first replaces
-    /// what the target held.
-    fn lay_sharp(&self, scene: &Scene, ground: &Ground, transfer: i32) {
+    /// what the target held. `whole`: all of the target is laid and nothing was drawn into
+    /// it yet (no scissor is set), so the generated background, which is opaque black
+    /// through every curve (the test below holds it to that), is a clear and not a
+    /// full-screen textured draw: a tiler clears its tiles for nothing, and need not load
+    /// them. Under a scissor (a capture) it stays a draw: a clear of part of a target is a
+    /// quad with the scissor off (`pass`).
+    fn lay_sharp(&self, scene: &Scene, ground: &Ground, transfer: i32, whole: bool) {
         for (n, (sheet, o)) in ground.sheets.iter().enumerate() {
             self.gl.blend(n > 0);
             match *sheet {
-                Sheet::Generated => {
-                    if let Some(g) = &self.generated {
-                        g.tex.bind();
-                        self.plain_uniforms(transfer, *o, (0.0, 0.0));
-                        self.full.draw();
-                        add(&self.counts.draws, 1);
-                    }
+                Sheet::Generated if whole && n == 0 && *o >= 1.0 => {
+                    self.gl.scissor(None);
+                    self.gl.clear(BLACK);
                 }
+                Sheet::Generated => self.draw_generated(transfer, *o),
                 Sheet::Picture(i) => {
                     let pic = scene
                         .background
@@ -691,7 +704,7 @@ impl Renderer {
                     None => Target::new(&self.gl, part(2), TexFormat::Rgba8)?,
                 };
                 t.fbo.bind_invalidated();
-                self.lay_sharp(scene, ground, 0);
+                self.lay_sharp(scene, ground, 0, true);
                 add(&self.counts.sheets, 1);
                 self.sharp0 = Some((t, sig));
             }
@@ -935,7 +948,7 @@ impl Renderer {
             base.fbo.bind_invalidated();
         }
         self.gl.scissor(Some(region.pixels(size)));
-        self.lay_sharp(scene, ground, 0);
+        self.lay_sharp(scene, ground, 0, false);
         self.gl.blend(true);
         for (d, draw) in plan.draws.iter().enumerate().take(c.draws) {
             self.draw_one(d, draw, scene, size, 0, false);
@@ -1063,7 +1076,7 @@ impl Renderer {
         match scene.backdrop {
             Backdrop::Background => {
                 target.bind_invalidated();
-                self.lay_sharp(scene, ground, transfer);
+                self.lay_sharp(scene, ground, transfer, true);
             }
             Backdrop::Clear => {
                 target.bind();
@@ -1158,6 +1171,28 @@ impl Renderer {
     #[cfg(test)]
     pub fn last_kept(&self) -> u32 {
         self.offscreen_stats.kept
+    }
+
+    /// The generated background's texture drawn through `transfer` into a target of `size`
+    /// and read back (RGBA8): what `lay_sharp` replaces by a clear.
+    #[cfg(test)]
+    pub(crate) fn generated_drawn(
+        &mut self,
+        transfer: Transfer,
+        size: (u32, u32),
+    ) -> Result<Vec<u8>, String> {
+        self.ensure_generated(size)?;
+        let target = Target::new(&self.gl, size, TexFormat::Rgba8)?;
+        target.fbo.bind_invalidated();
+        self.gl.blend(false);
+        let transfer = match transfer {
+            Transfer::Sdr => 0,
+            Transfer::Pq => 1,
+            Transfer::Hlg => 2,
+        };
+        self.draw_generated(transfer, 1.0);
+        let read = Readback::load(self.display.egl(), &self.gl)?;
+        read.rgba(size.0, size.1)
     }
 
     /// The pixel lock's switch (the field's description).
