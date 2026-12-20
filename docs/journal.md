@@ -3353,3 +3353,22 @@ for a new session now says `CLAUDE.md` is already loaded.
   that cannot be made is not tried again, a `home-ui:` line when a frame makes programs itself.
 - Checked by the main session: lock 0 of 15387 differ, 1935 tests pass, the renderer's new test passes
   by name. Not on the Pi yet; the list for it is in 2026-12-20-ui-perf-round3.md.
+
+## 2026-12-20 — Round 3 measured on the Pi: 29 % less GPU than the original
+
+- Image a3cfcca-home-audit installed on the Tern box (gate 17 passed, one reboot), b95f308's tool in it
+  with 1fc523a's correction. 1080p, five runs each in turn, start-up frames apart: GPU 8.21 to 5.81 ms
+  a frame (-29 %; the kernel's gpu_stats -30 %), captures 1.02 to 0.74 (-28 %), the front's CPU 0.381
+  to 0.250 (-34 %), the renderer's 0.742 to 0.611 (-18 %).
+- Into Settings' rows 19.7 to 5.7 ms, a row's choice 19.0 to 5.1; worst frames 28 to 6. A show opens
+  23.9 to 16.8, closes 23.5 to 16.5; Settings opens 28.8 to 22.3, closes 28.4 to 21.9.
+- 102 of 2970 frames are still over 16.7 ms, all in three places: Settings' turns 41, a show's 39,
+  the wizard's page turn 22 (worst 21.9 ms).
+- `merged`: a show opens in 12.8 and closes in 12.2 ms, worst 13.8, none over 16.7; 86 of 2970 frames
+  differ on V3D by at most 4 of 255, all but 3 pixels of it in turns. For the user to decide.
+- `interior`: 0 frames differ (SDR and PQ) but no gain (+1 % in all, Settings' turns -3 %): not to ship.
+- To know: a copy made at rest takes up to 16.4 ms (10 to 13 was expected), so a key pressed in that
+  moment may wait a flip, once. The process's CPU with its starts is +40 % in the tool, which starts
+  the renderer for each scenario with no shader cache; tern-shell's first start made and drew its
+  programs in 0.26 s (0.03 s to make the six before, from its cache).
+- Logs: 2026-12-20-pi-ui-results-round3.md, -pi-ui-round3.txt, -pi-ui-measure-round3.sh.

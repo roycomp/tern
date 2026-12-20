@@ -318,3 +318,11 @@ registration vs typed by the user; a listening port on the box.
   isn't up every 10 s for 3 minutes after start without showing it offline (shell-dev).
   Open with the user: read every film's length (not only films with 2+ versions); the
   3-minute/10-second numbers; MXF left out of FFmpeg's formats.
+
+## The UI's turns over a flip (2026-12-20, open)
+
+- A show's turns: ship `merged` (a backdrop laid twice in a row laid once)? Under 14 ms on the Pi
+  instead of 17 to 18; 86 of 2970 frames differ by at most 4 of 255.
+- Settings' turns (22 ms) and the wizard's page turn (worst 22 ms) do not fit a flip with the look kept
+  pixel for pixel: every other flip for that third of a second, or the glass behind a fading pane
+  captured once for the turn instead of every frame.
