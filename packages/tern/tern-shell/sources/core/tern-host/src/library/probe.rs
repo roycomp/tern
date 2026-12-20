@@ -7,7 +7,7 @@
 //! - **Two threads:** `library-probe` takes the jobs ([`PROBE_JOBS`] wait at most: `Busy`
 //!   past them), answers from the cache, and waits for `library-ffprobe`, which probes one
 //!   file at a time at the lowest priority (nice 19: `crate::nice`), so a probe while a file
-//!   plays takes only what playback leaves.
+//!   plays takes only what playback leaves. Both sleep until there is work or the end.
 //! - **A timeout:** an answer not there within the request's wait
 //!   (`tern_api::library::PROBE_WITHIN`) is `TimedOut`; the probe goes on (FFmpeg's read
 //!   can't be cut short: a share may hold it in the kernel), its answer kept for the next
@@ -18,16 +18,16 @@
 //!   first. A failure to read isn't kept.
 //!
 //! - **The library's own asks:** the TMDB thread reads the lengths of the films' versions
-//!   through the same threads (`super::runtimes`): its job names a channel of its own for
-//!   the answer ([`ProbeJob::reply`]) instead of a UI's query, and waits in the same queue,
+//!   through the same threads (`super::runtimes`): its job has a way of its own for the
+//!   answer ([`ProbeJob::reply`]) instead of a UI's query, and waits in the same queue,
 //!   one probe at a time with a UI's.
 //!
 //! The journal says a probe's failures and timeouts, never a path or a title.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -47,14 +47,11 @@ use crate::api as conv;
 pub(crate) const PROBE_JOBS: usize = 4;
 /// Answers kept at most.
 pub(crate) const CACHED: usize = 64;
-/// How often the jobs' thread looks whether it is to stop.
-const LOOK: Duration = Duration::from_millis(50);
 
 /// The probe: `tern_media::probe::probe` in the program, a stand-in in a test.
 pub(crate) type ProbeFn = Arc<dyn Fn(&Path) -> Result<FileFacts, ProbeFailure> + Send + Sync>;
 
 /// A file to tell about, as the store has it.
-#[derive(Clone, Debug)]
 pub(crate) struct ProbeJob {
     pub(crate) id: QueryId,
     pub(crate) item: ItemId,
@@ -64,7 +61,52 @@ pub(crate) struct ProbeJob {
     pub(crate) mtime_ns: i64,
     /// Where the answer goes when the library asks for itself (`super::runtimes`); none: to
     /// the UI that asked, as `LibraryEvent::FileInfo` of `id` and `item`.
-    pub(crate) reply: Option<SyncSender<Answer>>,
+    pub(crate) reply: Option<Reply>,
+}
+
+/// The library's own way to an answer: its channel, and a bell rung once the answer is there
+/// or once none will come (the job dropped unanswered, at the end).
+pub(crate) struct Reply {
+    to: Option<SyncSender<Answer>>,
+    ring: Box<dyn Fn() + Send>,
+}
+
+impl Reply {
+    pub(crate) fn new(to: SyncSender<Answer>, ring: impl Fn() + Send + 'static) -> Reply {
+        Reply {
+            to: Some(to),
+            ring: Box::new(ring),
+        }
+    }
+
+    fn answer(self, a: Answer) {
+        if let Some(to) = &self.to {
+            // one answer for one ask: its room is there (gone: no longer waited for)
+            let _ = to.try_send(a);
+        }
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        // the channel closed before the bell, so whoever it wakes sees that
+        drop(self.to.take());
+        (self.ring)();
+    }
+}
+
+/// What the jobs' thread waits for with nothing to do.
+enum Ask {
+    Job(ProbeJob),
+    /// Look at `stop`.
+    Stop,
+}
+
+/// What it waits for while a file is probed.
+enum Done {
+    Answer(Key, Answer),
+    /// Look at `stop`.
+    Stop,
 }
 
 /// A file as cached: its row, size and time.
@@ -73,12 +115,12 @@ pub(crate) type Answer = Result<Box<FileInfo>, LibraryError>;
 
 /// The worker's way to the probe.
 #[derive(Clone)]
-pub(crate) struct ProbeAsk(SyncSender<ProbeJob>);
+pub(crate) struct ProbeAsk(SyncSender<Ask>);
 
 impl ProbeAsk {
     /// A job for the probe; `Busy` when [`PROBE_JOBS`] wait.
     pub(crate) fn ask(&self, job: ProbeJob) -> Result<(), LibraryError> {
-        self.0.try_send(job).map_err(|e| match e {
+        self.0.try_send(Ask::Job(job)).map_err(|e| match e {
             TrySendError::Full(_) => LibraryError::Busy,
             TrySendError::Disconnected(_) => LibraryError::Probe(ProbeError::NoProbe),
         })
@@ -89,7 +131,10 @@ impl ProbeAsk {
 /// a while (the probe left if a share holds it).
 pub(crate) struct Prober {
     stop: Arc<AtomicBool>,
-    jobs: Option<SyncSender<ProbeJob>>,
+    jobs: Option<SyncSender<Ask>>,
+    /// The probe's answers' channel, to say the end on (weak: it closes with the probe's
+    /// thread).
+    done: Weak<Sender<Done>>,
     outer: Option<JoinHandle<()>>,
     inner: Option<JoinHandle<()>>,
 }
@@ -100,14 +145,16 @@ impl Prober {
         notify: Notify,
         within: Duration,
     ) -> std::io::Result<Prober> {
-        let (jobs_tx, jobs_rx) = mpsc::sync_channel::<ProbeJob>(PROBE_JOBS);
+        let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Ask>(PROBE_JOBS);
         // one probe at a time: while one is unanswered, a job is answered TimedOut at once
         let (ask_tx, ask_rx) = mpsc::sync_channel::<(Key, PathBuf)>(1);
-        let (done_tx, done_rx) = mpsc::channel::<(Key, Answer)>();
+        let (done_tx, done_rx) = mpsc::channel::<Done>();
+        let done_tx = Arc::new(done_tx);
+        let done = Arc::downgrade(&done_tx);
         let inner = threads::spawn("library-ffprobe", move || {
             for (key, path) in ask_rx {
                 let answer = answer_of(&path, key.1, probe(&path));
-                if done_tx.send((key, answer)).is_err() {
+                if done_tx.send(Done::Answer(key, answer)).is_err() {
                     break;
                 }
             }
@@ -116,6 +163,7 @@ impl Prober {
         let mut p = Prober {
             stop: stop.clone(),
             jobs: Some(jobs_tx),
+            done,
             outer: None,
             inner: Some(inner),
         };
@@ -141,7 +189,14 @@ impl Prober {
     /// its file is read (left if a share holds it).
     pub(crate) fn stop(&mut self, patience: Duration) {
         self.stop.store(true, Ordering::SeqCst);
-        drop(self.jobs.take());
+        // the jobs' thread woken wherever it waits, to look at `stop`: for a job (the queue
+        // full: one wakes it) or for the probe
+        if let Some(jobs) = self.jobs.take() {
+            let _ = jobs.try_send(Ask::Stop);
+        }
+        if let Some(done) = self.done.upgrade() {
+            let _ = done.send(Done::Stop);
+        }
         if let Some(t) = self.outer.take() {
             super::join_within(t, patience, "probe");
         }
@@ -164,26 +219,23 @@ struct Outer {
     held: Option<Key>,
     stop: Arc<AtomicBool>,
     ask: SyncSender<(Key, PathBuf)>,
-    done: Receiver<(Key, Answer)>,
+    done: Receiver<Done>,
     notify: Notify,
     within: Duration,
 }
 
 impl Outer {
-    fn run(mut self, jobs: Receiver<ProbeJob>) {
-        while !self.stop.load(Ordering::SeqCst) {
-            let job = match jobs.recv_timeout(LOOK) {
-                Ok(job) => job,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
+    fn run(mut self, jobs: Receiver<Ask>) {
+        while let Ok(Ask::Job(job)) = jobs.recv() {
+            if self.stop.load(Ordering::SeqCst) {
+                break;
+            }
             let key = (job.file, job.size, job.mtime_ns);
             let Some(info) = self.answer(key, &job.path) else {
                 break;
             };
             if let Some(reply) = job.reply {
-                // one answer for one ask: its room is there (gone: no longer waited for)
-                let _ = reply.try_send(info);
+                reply.answer(info);
                 continue;
             }
             (self.notify)(LibraryNote::Event(
@@ -200,8 +252,11 @@ impl Outer {
     /// The answer for `key` (none when told to stop meanwhile).
     fn answer(&mut self, key: Key, path: &Path) -> Option<Answer> {
         // late answers (a probe that timed out) first: kept
-        while let Ok((k, a)) = self.done.try_recv() {
-            self.got(k, a);
+        while let Ok(done) = self.done.try_recv() {
+            match done {
+                Done::Answer(k, a) => self.got(k, a),
+                Done::Stop => return None,
+            }
         }
         if let Some(a) = self.cached(key) {
             return Some(a);
@@ -219,22 +274,19 @@ impl Outer {
         }
         let end = Instant::now() + self.within;
         loop {
-            if self.stop.load(Ordering::SeqCst) {
-                return None;
-            }
             let left = end.saturating_duration_since(Instant::now());
-            match self.done.recv_timeout(left.min(LOOK)) {
-                Ok((k, a)) => {
+            match self.done.recv_timeout(left) {
+                Ok(Done::Answer(k, a)) => {
                     self.got(k, a.clone());
                     if k == key {
                         return Some(a);
                     }
                 }
-                Err(RecvTimeoutError::Timeout) if left.is_zero() => {
+                Ok(Done::Stop) => return None,
+                Err(RecvTimeoutError::Timeout) => {
                     log!("library: a probe took over {} s", self.within.as_secs());
                     return timed_out;
                 }
-                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return gone,
             }
         }

@@ -14,8 +14,8 @@
 //!
 //! **The listener** (`library-hook`, its own thread) runs only while an entry is installed
 //! or an install is under way, on [`HOOK_PORT`] (every address of the box). One connection
-//! at a time, [`PER_REQUEST`] for each (a slower sender is dropped unanswered); only from a
-//! private address (refused `403` as it connects, nothing read: [`HookConfig::private`]);
+//! at a time (with none, the thread sleeps), [`PER_REQUEST`] for each (a slower sender is
+//! dropped unanswered); only from a private address (refused `403` as it connects, nothing read: [`HookConfig::private`]);
 //! only with the box's own address and port as `Host` ([`crate::host_header`]); only a
 //! `POST` to an entry's marker path (`/tern/<box id>/radarr` or `/sonarr`) with that
 //! instance's Basic credentials, from the address its confirmed `Test` came from, with a
@@ -31,6 +31,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,6 +45,7 @@ use tern_library::arr::events::from_webhook;
 use tern_library::arr::hook::{HookBox, USERNAME};
 
 use super::arr::ArrShared;
+use crate::wake::{self, Waker};
 
 /// The port the box listens on for its entries' calls: "TERN" on a phone's keypad, not one
 /// that common home-server programs take.
@@ -58,8 +60,11 @@ pub(crate) const MAX_BODY: usize = 1 << 20;
 const MAX_HEAD: usize = 8 * 1024;
 /// A call's time at most, from its connection to its last byte.
 pub(crate) const PER_REQUEST: Duration = Duration::from_secs(5);
-/// How often the listener looks for a connection or its end.
+/// How long the listener waits after a connection it couldn't take (no descriptor to be had:
+/// it is still there to take), and how often an install looks for the word on its `Test`.
 const POLL: Duration = Duration::from_millis(25);
+/// The refusals counted are said at most this often.
+const REFUSALS_EVERY: Duration = Duration::from_secs(60);
 /// How long an install waits for the listener's word on a `Test` the instance said it sent.
 const TEST_GRACE: Duration = Duration::from_millis(500);
 
@@ -298,6 +303,8 @@ pub(crate) fn random_hex(n: usize) -> io::Result<String> {
 /// The listener's thread; stopped and joined when dropped.
 pub(crate) struct Listener {
     stop: Arc<AtomicBool>,
+    /// Wakes the thread to look at `stop`.
+    bell: Waker,
     thread: Option<JoinHandle<()>>,
     port: u16,
 }
@@ -325,11 +332,29 @@ impl Listener {
         let port = listener.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
+        let (end, bell) = wake::pipe()?;
         let per_request = cfg.per_request;
         let private = cfg.private;
         let thread = crate::threads::spawn("library-hook", move || {
             let mut refused = Refusals::default();
-            while !st.load(Ordering::SeqCst) {
+            loop {
+                // asleep until a connection, the end, or refusals due to be said
+                let woken =
+                    tern_input::wait_readable(&[listener.as_fd(), end.as_fd()], refused.due());
+                if st.load(Ordering::SeqCst) {
+                    break;
+                }
+                let call = match woken {
+                    Ok(ready) => ready.first() == Some(&true),
+                    Err(_) => {
+                        std::thread::sleep(POLL);
+                        false
+                    }
+                };
+                if !call {
+                    refused.say();
+                    continue;
+                }
                 match listener.accept() {
                     Ok((mut s, peer)) if !private(peer.ip().to_canonical()) => {
                         // refused as it connects: nothing read
@@ -342,7 +367,8 @@ impl Listener {
                         let why = serve(s, peer, &hooks, &arr, per_request);
                         refused.count(why);
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
+                    // gone again before it was taken
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Err(_) => std::thread::sleep(POLL),
                 }
                 refused.say();
@@ -350,6 +376,7 @@ impl Listener {
         })?;
         Ok(Listener {
             stop,
+            bell,
             thread: Some(thread),
             port,
         })
@@ -363,6 +390,7 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.bell.wake();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -390,7 +418,7 @@ pub(crate) enum Served {
     OtherHost,
 }
 
-/// The refusals counted, said at most once a minute.
+/// The refusals counted, said at most once a minute ([`REFUSALS_EVERY`]).
 #[derive(Default)]
 struct Refusals {
     counts: HashMap<Served, u32>,
@@ -404,12 +432,18 @@ impl Refusals {
         }
     }
 
+    /// How long until what is counted may be said; none: nothing is counted.
+    fn due(&self) -> Option<Duration> {
+        if self.counts.is_empty() {
+            return None;
+        }
+        Some(self.said.map_or(Duration::ZERO, |t| {
+            REFUSALS_EVERY.saturating_sub(t.elapsed())
+        }))
+    }
+
     fn say(&mut self) {
-        if self.counts.is_empty()
-            || self
-                .said
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
-        {
+        if self.due() != Some(Duration::ZERO) {
             return;
         }
         let mut parts: Vec<String> = self
@@ -690,6 +724,78 @@ mod tests {
         assert!(!same_bytes(b"ab", b"abc"));
         assert!(!same_bytes(b"abcd", b"abc"));
         assert!(!same_bytes(b"", b"a"));
+    }
+
+    /// Nothing counted is never due; the first refusal at once; the next once the minute
+    /// since has passed, and then they are said and nothing is left.
+    #[test]
+    fn refusals_are_due_a_minute_after_the_last_were_said() {
+        let mut r = Refusals::default();
+        assert_eq!(r.due(), None);
+        r.count(Served::Accepted);
+        assert_eq!(r.due(), None, "not a refusal");
+        r.count(Served::NotFound);
+        assert_eq!(r.due(), Some(Duration::ZERO));
+        r.say();
+        assert_eq!(r.due(), None);
+        r.count(Served::NotFound);
+        r.say();
+        let left = r.due().expect("counted");
+        assert!(left > Duration::from_secs(50) && left <= REFUSALS_EVERY);
+        r.said = Instant::now().checked_sub(REFUSALS_EVERY);
+        assert_eq!(r.due(), Some(Duration::ZERO));
+        r.say();
+        assert_eq!(r.due(), None);
+    }
+
+    /// A `GET` of no entry's path on `port`: refused `404`.
+    fn refused_call(port: u16) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connected");
+        s.write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+            .expect("asked");
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("answered");
+        assert!(out.starts_with("HTTP/1.1 404 "), "{out}");
+    }
+
+    /// With nobody calling, the listener sleeps until a call comes (it looked every 25 ms
+    /// before: 80 times in 2 s), refusals waiting to be said or not; a call is answered at
+    /// once, and the end too.
+    #[test]
+    fn the_listener_sleeps_until_a_call_or_the_end() {
+        use crate::threads::probe;
+        let cfg = HookConfig {
+            listen: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
+            state: PathBuf::new(),
+            hostname: Arc::new(String::new),
+            private: |_| true,
+            per_request: Duration::from_secs(2),
+        };
+        let l = Listener::start(&cfg, Arc::default(), Arc::default()).expect("listening");
+        let id = probe::id_of("library-hook");
+        for refused in 0..2 {
+            // the first refusal is said at once, the second waits its minute
+            for _ in 0..2 * refused {
+                refused_call(l.port());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let before = probe::sleeps(id);
+            std::thread::sleep(Duration::from_secs(2));
+            let idle = probe::sleeps(id) - before;
+            eprintln!(
+                "library-hook: {idle} wake-ups in 2 s, {} refused",
+                2 * refused
+            );
+            assert!(idle <= 1, "{idle} wake-ups while idle");
+        }
+        let t0 = Instant::now();
+        refused_call(l.port());
+        eprintln!("library-hook: a call answered in {:?}", t0.elapsed());
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        let t0 = Instant::now();
+        drop(l);
+        eprintln!("library-hook: stopped in {:?}", t0.elapsed());
+        assert!(t0.elapsed() < Duration::from_millis(500));
     }
 
     #[test]

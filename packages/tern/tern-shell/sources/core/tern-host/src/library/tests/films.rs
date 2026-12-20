@@ -323,20 +323,35 @@ fn kept_lengths(lib: &mut tern_library::store::Library) -> Vec<Option<i64>> {
 /// it may go on, each file once.
 #[test]
 fn the_versions_lengths_are_read_once_each_stepping_back_when_told() {
+    use super::fetcher::{FetchShared, StepBack};
     use super::runtimes::{Runtimes, Step};
     if no_sqlite() {
         return;
     }
     let scratch = Scratch::new(line!());
     let mut lib = scanned_and_matched(&scratch);
-    let (probe, asked) = stand_in(lengths);
+    let shared = Arc::new(FetchShared::default());
+    let back = StepBack::new(shared.clone(), 0, None);
+    // a file starts as the second version is read, its probe still under way
+    let asked: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let (a, sh) = (asked.clone(), shared.clone());
+    let held = Duration::from_millis(600);
+    let probe: super::probe::ProbeFn = Arc::new(move |p: &Path| {
+        a.lock().expect("asked").push(p.to_path_buf());
+        if p == Path::new(PLAIN) {
+            sh.playing(true);
+            std::thread::sleep(held);
+        }
+        lengths(p)
+    });
     let notify: Notify = Arc::new(|_| {});
     let prober = super::probe::Prober::start(probe, notify, Duration::from_secs(2)).expect("up");
     let mut rt = Runtimes::new(prober.asker(), Duration::from_secs(2));
     let calls = || asked.lock().expect("asked").len();
 
     // a file plays (or a round waits): nothing read
-    let step = rt.step(&mut lib, &|| true);
+    shared.playing(true);
+    let step = rt.step(&mut lib, &back);
     assert_eq!(
         step,
         Step {
@@ -346,12 +361,20 @@ fn the_versions_lengths_are_read_once_each_stepping_back_when_told() {
         }
     );
     assert_eq!(calls(), 0);
-    // one read (the file the store had first), then a file starts
-    let step = rt.step(&mut lib, &|| calls() >= 1);
+    // one read (the file the store had first), then a file starts: the probe under way isn't
+    // waited for
+    shared.playing(false);
+    let t0 = Instant::now();
+    let step = rt.step(&mut lib, &back);
+    let took = t0.elapsed();
+    eprintln!("versions' lengths: stepped back in {took:?}, a probe of {held:?} under way");
     assert_eq!((step.kept, step.stepped_back), (1, true));
+    assert!(took < held, "{took:?}");
     assert_eq!(kept_lengths(&mut lib), [None, Some(7_500_000)]);
-    // the rest once it stops
-    let step = rt.step(&mut lib, &|| false);
+    // the rest once it stops: the probe's answer, kept meanwhile
+    std::thread::sleep(held);
+    shared.playing(false);
+    let step = rt.step(&mut lib, &back);
     assert_eq!((step.kept, step.stepped_back), (1, false));
     assert_eq!(kept_lengths(&mut lib), [Some(6_000_000), Some(7_500_000)]);
     // each once, Lantern Bay's only
@@ -359,7 +382,7 @@ fn the_versions_lengths_are_read_once_each_stepping_back_when_told() {
         *asked.lock().expect("asked"),
         [PathBuf::from(EXTENDED), PathBuf::from(PLAIN)]
     );
-    assert_eq!(rt.step(&mut lib, &|| false), Step::default());
+    assert_eq!(rt.step(&mut lib, &back), Step::default());
     assert_eq!(calls(), 2);
 }
 
@@ -368,6 +391,7 @@ fn the_versions_lengths_are_read_once_each_stepping_back_when_told() {
 /// a build without the probe asks nothing more.
 #[test]
 fn the_versions_lengths_survive_what_the_probe_can_t_read() {
+    use super::fetcher::{FetchShared, StepBack};
     use super::runtimes::{Runtimes, Step};
     use tern_media::probe::ProbeFailure;
     if no_sqlite() {
@@ -376,6 +400,7 @@ fn the_versions_lengths_survive_what_the_probe_can_t_read() {
     let scratch = Scratch::new(line!());
     let mut lib = scanned_and_matched(&scratch);
     let notify: Notify = Arc::new(|_| {});
+    let back = StepBack::new(Arc::new(FetchShared::default()), 0, None);
 
     let (probe, asked) = stand_in(|p| {
         if p == Path::new(PLAIN) {
@@ -388,7 +413,7 @@ fn the_versions_lengths_survive_what_the_probe_can_t_read() {
         super::probe::Prober::start(probe, notify.clone(), Duration::from_secs(2)).expect("up");
     let mut rt = Runtimes::new(prober.asker(), Duration::from_secs(2));
     assert_eq!(
-        rt.step(&mut lib, &|| false),
+        rt.step(&mut lib, &back),
         Step {
             kept: 1,
             failed: 1,
@@ -397,7 +422,7 @@ fn the_versions_lengths_survive_what_the_probe_can_t_read() {
     );
     assert_eq!(kept_lengths(&mut lib), [None, None]);
     // neither asked again in this run: the plain one is read, the other failed
-    assert_eq!(rt.step(&mut lib, &|| false), Step::default());
+    assert_eq!(rt.step(&mut lib, &back), Step::default());
     assert_eq!(asked.lock().expect("asked").len(), 2);
     drop(prober);
 
@@ -412,7 +437,7 @@ fn the_versions_lengths_survive_what_the_probe_can_t_read() {
         super::probe::Prober::start(probe, notify.clone(), Duration::from_millis(200)).expect("up");
     let mut rt = Runtimes::new(prober.asker(), Duration::from_millis(200));
     assert_eq!(
-        rt.step(&mut lib, &|| false),
+        rt.step(&mut lib, &back),
         Step {
             kept: 0,
             failed: 1,
@@ -426,8 +451,8 @@ fn the_versions_lengths_survive_what_the_probe_can_t_read() {
     let (probe, asked) = stand_in(|_| Err(ProbeFailure::NoProbe));
     let prober = super::probe::Prober::start(probe, notify, Duration::from_secs(2)).expect("up");
     let mut rt = Runtimes::new(prober.asker(), Duration::from_secs(2));
-    assert_eq!(rt.step(&mut lib, &|| false), Step::default());
-    assert_eq!(rt.step(&mut lib, &|| false), Step::default());
+    assert_eq!(rt.step(&mut lib, &back), Step::default());
+    assert_eq!(rt.step(&mut lib, &back), Step::default());
     assert_eq!(asked.lock().expect("asked").len(), 1);
 }
 

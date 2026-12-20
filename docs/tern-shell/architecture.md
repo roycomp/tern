@@ -1020,6 +1020,13 @@ the display (its lock is held through the player's modesets). A still list wakes
 | `player-events` | forwards each `PlayerEvent` as news plus a wake-up; ends with the player | the player's `mpsc` channel |
 | `lister` (one per listing) | `tern_core::browse::list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all; reading stops past 10 000 folders and videos) | the file system |
 | player threads | as below | |
+| `library-probe`, `library-ffprobe` | a file's information, for a UI or for the versions' lengths: the queue and the cache; FFmpeg's probe, one file at a time | a job, or the end (told on the same channels); while a file is probed, its answer, the request's wait or the end |
+| `library-hook` | Radarr's and Sonarr's calls, one at a time; runs only while an entry is installed or being installed | poll: the socket, its end (a wake pipe), and only with refusals counted, the minute until they are said |
+| the rest of the library's, the saver and the helpers' | steps 1 to 3 below; the settings' file; the setup page, SSH, the time zone | their queues and what is due next; `setup-page` looks at its socket every 50 ms while the page is open, `ssh-helper` and `time-zone` at their tool every 10 and 50 ms while it runs |
+
+`library-probe`, `library-hook` and the wait for a version's length don't wake with nothing
+to do: their tests read the kernel's own count of the thread's sleeps
+(`threads::probe::sleeps`).
 
 **Priorities** (`tern-host`'s `nice::tier`, one table by thread name, applied by
 `threads::spawn` before a thread's work begins): work beside the `ui` thread and playback
@@ -1841,7 +1848,8 @@ a share.
   every version of a film with two or more not read yet (`tern-host`'s `library::runtimes`:
   the file's probe, one file at a time at nice 19, in the queue a UI's `FileInfo` waits in;
   schema step 17: `runtimes`, each length kept with the file's size and time), stepping back
-  while a file plays or a round would start, and going on once the file stops.
+  while a file plays or a round would start (woken by either while it waits for an answer, the
+  probe left to end), and going on once the file stops.
 - The settings: `library.tmdb_key` and `library.mdblist_key` (a `Secret`: a UI sees only
   whether it is set and its last 4 characters, from 12 characters on; never logged, never in
   `describe`), their starting values from `/usr/share/tern-shell/keys.conf` (os-dev writes it

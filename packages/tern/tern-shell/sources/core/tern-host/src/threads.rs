@@ -47,7 +47,8 @@ fn kept(name: &str, e: &io::Error) {
 }
 
 /// What the tests see of the threads started on their own thread: a start made to fail,
-/// how many of those started are still running, and each one's priority as the kernel has it.
+/// how many of those started are still running, and each one's priority and how often it
+/// slept, as the kernel has them.
 #[cfg(test)]
 pub(crate) mod probe {
     use std::cell::RefCell;
@@ -95,6 +96,12 @@ pub(crate) mod probe {
             .collect()
     }
 
+    /// The last thread `name` started on this thread.
+    pub(crate) fn id_of(name: &str) -> i32 {
+        let found = ids().into_iter().rfind(|(n, _)| *n == name);
+        found.expect("started on this thread").1
+    }
+
     /// The nice value of the thread `id` (proc(5): `stat`'s 19th field; the 2nd, its name,
     /// ends at the last parenthesis); none once it has ended.
     pub(crate) fn nice_of(id: i32) -> Option<i32> {
@@ -102,6 +109,17 @@ pub(crate) mod probe {
         let (_, fields) = stat.rsplit_once(") ").expect("its name");
         let nice = fields.split(' ').nth(16).and_then(|n| n.parse().ok());
         Some(nice.expect("its nice value"))
+    }
+
+    /// How often the thread `id` has gone to sleep by itself, so far.
+    pub(crate) fn sleeps(id: i32) -> u64 {
+        let status =
+            std::fs::read_to_string(format!("/proc/self/task/{id}/status")).expect("its status");
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))
+            .and_then(|n| n.trim().parse().ok())
+            .expect("its count")
     }
 
     /// The threads started on this thread from now on: the one named `fail` fails to start

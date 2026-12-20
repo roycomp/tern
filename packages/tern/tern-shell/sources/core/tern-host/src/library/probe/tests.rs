@@ -392,3 +392,68 @@ fn a_full_queue_is_busy() {
     drop(ask);
     prober.stop(Duration::from_secs(5));
 }
+
+/// With no job, the jobs' thread sleeps (it looked every 50 ms before: 40 times in 2 s); a
+/// job is answered at once, and the end too, though a way to ask is still held.
+#[test]
+fn the_jobs_thread_sleeps_until_a_job_or_the_end() {
+    use crate::threads::probe;
+    let stand = Stand::default();
+    let mut r = Rig::new(&stand, Duration::from_secs(5));
+    let id = probe::id_of("library-probe");
+    assert!(r.info(1, PATH, 10).0.is_ok());
+    std::thread::sleep(Duration::from_millis(100));
+    let before = probe::sleeps(id);
+    std::thread::sleep(Duration::from_secs(2));
+    let idle = probe::sleeps(id) - before;
+    eprintln!("library-probe: {idle} wake-ups in 2 s with no job");
+    let (a, took) = r.info(1, PATH, 10);
+    eprintln!("library-probe: answered from the cache in {took:?}");
+    assert!(a.is_ok() && took < Duration::from_millis(500), "{took:?}");
+    let t0 = Instant::now();
+    r.prober.stop(Duration::from_secs(5));
+    eprintln!("library-probe: stopped in {:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_millis(500));
+    assert!(idle <= 1, "{idle} wake-ups while idle");
+}
+
+/// While a file is probed the jobs' thread sleeps too; told to stop then, it ends at once,
+/// the probe left to its read: a job it waited on is dropped unanswered, its bell rung.
+#[test]
+fn a_stop_during_a_probe_ends_the_jobs_thread_at_once() {
+    use crate::threads::probe;
+    let stand = Stand::default();
+    *stand.slow.lock().expect("slow") = Duration::from_millis(1500);
+    let mut r = Rig::new(&stand, Duration::from_secs(5));
+    let id = probe::id_of("library-probe");
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (rung, bell) = mpsc::channel();
+    r.ask
+        .ask(ProbeJob {
+            id: QueryId(0),
+            item: ItemId(1),
+            file: FileId(1),
+            path: PathBuf::from(PATH),
+            size: 1,
+            mtime_ns: 1,
+            reply: Some(Reply::new(tx, move || {
+                let _ = rung.send(());
+            })),
+        })
+        .expect("asked");
+    while stand.asked() == 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let before = probe::sleeps(id);
+    std::thread::sleep(Duration::from_millis(500));
+    let waiting = probe::sleeps(id) - before;
+    eprintln!("library-probe: {waiting} wake-ups in 0.5 s of a probe");
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    let t0 = Instant::now();
+    r.prober.stop(Duration::from_millis(400));
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(bell.try_recv(), Ok(()), "its bell rung");
+    assert!(t0.elapsed() < Duration::from_millis(900), "the probe left");
+    assert!(waiting <= 1, "{waiting} wake-ups while a file is probed");
+}

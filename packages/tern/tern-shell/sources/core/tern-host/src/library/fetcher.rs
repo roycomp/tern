@@ -60,6 +60,7 @@
 //! a UI at most every `progress_every` while a round runs and at each round's end.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1117,11 +1118,8 @@ impl FetchThread {
     /// would start (`wakes` with `offline` and `last`); their films said changed when some
     /// were kept. True when it stepped back with some left.
     fn read_lengths(&mut self, lib: &mut Library, offline: usize, last: Option<u64>) -> bool {
-        let shared = self.shared.clone();
-        let step = self.runtimes.step(lib, &|| {
-            let w = shared.lock();
-            w.playing || wakes(&w, offline, last)
-        });
+        let back = StepBack::new(self.shared.clone(), offline, last);
+        let step = self.runtimes.step(lib, &back);
         if step.kept > 0 {
             films_changed(&self.notify);
         }
@@ -1350,6 +1348,74 @@ fn wakes(w: &FetchWish, offline: usize, last: Option<u64>) -> bool {
         || (w.kick && (offline == 0 || last != Some(w.generation)))
 }
 
+/// What the versions' reader (`super::runtimes`) steps back for: a file plays, or the next
+/// round would start ([`wakes`], with the failures and the settings of the last).
+pub(super) struct StepBack {
+    shared: Arc<FetchShared>,
+    offline: usize,
+    last: Option<u64>,
+}
+
+/// How a wait for an answer ended ([`StepBack::wait`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Waited<T> {
+    Answer(T),
+    StepBack,
+    /// No answer in time, or none will come.
+    Over,
+}
+
+impl StepBack {
+    pub(super) fn new(shared: Arc<FetchShared>, offline: usize, last: Option<u64>) -> StepBack {
+        StepBack {
+            shared,
+            offline,
+            last,
+        }
+    }
+
+    fn due(&self, w: &FetchWish) -> bool {
+        w.playing || wakes(w, self.offline, self.last)
+    }
+
+    /// Whether to step back now.
+    pub(super) fn now(&self) -> bool {
+        self.due(&self.shared.lock())
+    }
+
+    /// What the answer's sender calls once it has sent (or closed its channel): wakes
+    /// [`StepBack::wait`]. Through the lock, so never between its look and its sleep.
+    pub(super) fn bell(&self) -> impl Fn() + Send + 'static {
+        let shared = self.shared.clone();
+        move || shared.set(|_| {})
+    }
+
+    /// Sleeps until `answer` has one, it is time to step back, or `end`.
+    pub(super) fn wait<T>(&self, answer: &Receiver<T>, end: Instant) -> Waited<T> {
+        let mut w = self.shared.lock();
+        loop {
+            match answer.try_recv() {
+                Ok(a) => return Waited::Answer(a),
+                Err(TryRecvError::Disconnected) => return Waited::Over,
+                Err(TryRecvError::Empty) => {}
+            }
+            if self.due(&w) {
+                return Waited::StepBack;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Waited::Over;
+            }
+            w = self
+                .shared
+                .changed
+                .wait_timeout(w, left)
+                .map(|(g, _)| g)
+                .unwrap_or_else(|p| p.into_inner().0);
+        }
+    }
+}
+
 /// A round's news, as it comes: the items of a group matched (or not), the picture there.
 fn tell(notify: &Notify, lib: &mut Library, news: News) {
     let (group, kind) = match news {
@@ -1451,6 +1517,80 @@ pub(super) fn tell_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wait for a version's length sleeps (it looked every 100 ms before): nothing wakes
+    /// it but the answer, its sender gone, a file that starts, or the time up.
+    #[test]
+    fn a_wait_for_an_answer_sleeps_until_it_or_a_step_back() {
+        use crate::threads::probe;
+        use std::sync::mpsc::{Sender, channel};
+        /// What happens while it waits, given the answer's sender and the bell.
+        type Then<'a> = dyn Fn(&FetchShared, Sender<u32>, &dyn Fn()) + 'a;
+        let within = Duration::from_secs(10);
+        // a wait on a thread of its own, its first half second counted; then `then`, and how
+        // long after it the wait ended
+        let waited = |then: &Then| {
+            let shared = Arc::new(FetchShared::default());
+            let back = StepBack::new(shared.clone(), 0, None);
+            let bell = back.bell();
+            let (tx, rx) = channel::<u32>();
+            let (ended, end) = channel();
+            let t = crate::threads::spawn("library-tmdb", move || {
+                let how = back.wait(&rx, Instant::now() + within);
+                let _ = ended.send((how, Instant::now()));
+            })
+            .expect("started");
+            let id = probe::id_of("library-tmdb");
+            std::thread::sleep(Duration::from_millis(50));
+            let before = probe::sleeps(id);
+            std::thread::sleep(Duration::from_millis(500));
+            let idle = probe::sleeps(id) - before;
+            assert!(idle <= 1, "{idle} wake-ups in 0.5 s");
+            let t0 = Instant::now();
+            then(&shared, tx, &bell);
+            let (how, at) = end.recv().expect("it ended");
+            t.join().expect("the thread");
+            let took = at.saturating_duration_since(t0);
+            assert!(took < Duration::from_millis(500), "{how:?} after {took:?}");
+            how
+        };
+        assert_eq!(
+            waited(&|_, tx, bell| {
+                tx.send(7).expect("sent");
+                bell();
+            }),
+            Waited::Answer(7)
+        );
+        assert_eq!(
+            waited(&|_, tx, bell| {
+                drop(tx);
+                bell();
+            }),
+            Waited::Over
+        );
+        // (the sender kept until the wait has ended)
+        let kept = Mutex::new(Vec::new());
+        assert_eq!(
+            waited(&|shared, tx, _| {
+                kept.lock().expect("kept").push(tx);
+                shared.playing(true);
+            }),
+            Waited::StepBack
+        );
+        assert_eq!(
+            waited(&|shared, tx, _| {
+                kept.lock().expect("kept").push(tx);
+                shared.stop();
+            }),
+            Waited::StepBack
+        );
+        // the time up
+        let back = StepBack::new(Arc::default(), 0, None);
+        let (_tx, rx) = channel::<u32>();
+        let end = Instant::now() + Duration::from_millis(30);
+        assert_eq!(back.wait(&rx, end), Waited::Over);
+        assert!(Instant::now() >= end);
+    }
 
     /// After a failure only new settings or a share mounted wake the thread early; a kick
     /// (a picture asked, a scan of the SD card) waits for the retry.

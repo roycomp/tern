@@ -11,8 +11,9 @@
 //!
 //! - **Never while a file plays:** it steps back when one plays or anything would start a
 //!   round (a scan's kick, new settings, artwork or an Explore list asked, the end), before
-//!   each file and while it waits for one; the TMDB thread goes on with it once the file
-//!   stops and nothing else waits ([`Step::stepped_back`]). A probe under way when a file
+//!   each file and while it waits for one (asleep until either: [`StepBack::wait`]); the TMDB
+//!   thread goes on with it once the file stops and nothing else waits
+//!   ([`Step::stepped_back`]). A probe under way when a file
 //!   starts isn't waited for: it ends on the probe's own thread at the lowest priority
 //!   (FFmpeg's read can't be cut short) and its answer, kept there, comes at once next time.
 //! - **Failures:** a file that isn't media is kept as read with no length (not asked again);
@@ -25,13 +26,14 @@
 //! The journal says counts, never a path or a title.
 
 use std::collections::HashSet;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use tern_api::library::{LibraryError, ProbeError, QueryId};
 use tern_library::store::{FileId, Library};
 
-use super::probe::{ProbeAsk, ProbeJob};
+use super::fetcher::{StepBack, Waited};
+use super::probe::{ProbeAsk, ProbeJob, Reply};
 use crate::api as conv;
 
 /// The files asked of the store at a time.
@@ -39,8 +41,6 @@ const PAGE: usize = 32;
 /// How long past the probe's own wait an answer is waited for (the probe answers `TimedOut`
 /// within it; this only covers its thread being slow to say so).
 const SLACK: Duration = Duration::from_secs(5);
-/// How often `step_back` is asked while an answer is waited for.
-const LOOK: Duration = Duration::from_millis(100);
 
 /// What a step did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub(super) struct Step {
     pub(super) kept: usize,
     /// Files that couldn't be read this time.
     pub(super) failed: usize,
-    /// It stepped back before the end (`step_back`): the rest is to be read once nothing
+    /// It stepped back before the end ([`StepBack`]): the rest is to be read once nothing
     /// stands in the way. (Stopped by a failure, the rest waits for the next round.)
     pub(super) stepped_back: bool,
 }
@@ -75,10 +75,9 @@ impl Runtimes {
     }
 
     /// Reads the lengths not known yet, one file at a time, until none is left or
-    /// `step_back` says to (asked before each file, and while an answer is waited for: the
-    /// probe goes on, and its answer, kept by the probe's threads, is there at once next
-    /// time).
-    pub(super) fn step(&mut self, lib: &mut Library, step_back: &dyn Fn() -> bool) -> Step {
+    /// `back` says to (asked before each file, and while an answer is waited for: the probe
+    /// goes on, and its answer, kept by the probe's threads, is there at once next time).
+    pub(super) fn step(&mut self, lib: &mut Library, back: &StepBack) -> Step {
         let mut done = Step::default();
         loop {
             let Some(ask) = self.ask.clone() else {
@@ -99,7 +98,7 @@ impl Runtimes {
                 return done;
             }
             for v in todo {
-                if step_back() {
+                if back.now() {
                     done.stepped_back = true;
                     return done;
                 }
@@ -111,7 +110,7 @@ impl Runtimes {
                     path: v.path,
                     size: v.size,
                     mtime_ns: v.mtime_ns,
-                    reply: Some(tx),
+                    reply: Some(Reply::new(tx, back.bell())),
                 };
                 match ask.ask(job) {
                     Ok(()) => {}
@@ -122,20 +121,14 @@ impl Runtimes {
                         return done;
                     }
                 }
-                let end = Instant::now() + self.wait;
-                let answer = loop {
-                    let left = end.saturating_duration_since(Instant::now());
-                    match rx.recv_timeout(left.min(LOOK)) {
-                        Ok(a) => break a,
-                        Err(RecvTimeoutError::Timeout) if !left.is_zero() => {
-                            if step_back() {
-                                done.stepped_back = true;
-                                return done;
-                            }
-                        }
-                        // the probe's threads gone (the end), or far slower than they say
-                        Err(_) => return done,
+                let answer = match back.wait(&rx, Instant::now() + self.wait) {
+                    Waited::Answer(a) => a,
+                    Waited::StepBack => {
+                        done.stepped_back = true;
+                        return done;
                     }
+                    // the probe's threads gone (the end), or far slower than they say
+                    Waited::Over => return done,
                 };
                 let runtime_ms = match answer {
                     Ok(info) => Some(
