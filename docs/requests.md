@@ -880,3 +880,12 @@ After trying image `bac9910-home`:
 - "make a command called `/team` which just prints a table of the subagents in the current
   project, one line about their responsibility, their set model and effort."
   (Done.)
+
+## 2026-12-20 — The UI as smooth as it can be
+
+- "begin work on squeezing out as much performance from the ui as possible. it must be as
+  smooth as possible. no stuttering. smooth 60fps (unless content is playing and the tv is at
+  set to a different hz). be thorough in your investigations and search for the most optimal
+  ways to do what we currently do. its very important that the look of the ui as is is now not
+  change. try to evaluate what is most costly in the ui rendering, and start your deep
+  investigations into how to increase those parts performance."
