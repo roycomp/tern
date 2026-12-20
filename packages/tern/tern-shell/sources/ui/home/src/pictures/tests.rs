@@ -114,18 +114,48 @@ fn a_drawn_picture_is_asked_at_its_size_times_the_scale_uploaded_two_a_frame_and
         assert!(p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW));
     }
     assert!(p.has_uploads());
-    // two a frame
+    // two a frame, and that frame takes them
     assert_eq!(upload(&mut p, NOW).len(), UPLOADS_PER_FRAME);
+    assert_eq!(p.fresh(), 2);
+    p.restamp(NOW);
+    assert_eq!(p.fresh(), 0);
     assert_eq!(upload(&mut p, NOW).len(), 1);
     assert!(!p.has_uploads());
-    // the last upload's frame was aimed a flip later: its one picture comes in then, the
-    // two of the upload before it as they were
-    let later = NOW + Duration::from_millis(17);
-    p.restamp(later);
-    let fades = [11, 21, 31].map(|id| p.fade(key(id, (242, 363)), later + FADE_IN / 2));
-    assert_eq!(fades.iter().filter(|f| **f < 0.6).count(), 1, "{fades:?}");
-    assert_eq!(fades.iter().filter(|f| **f > 0.6).count(), 2, "{fades:?}");
     p.restamp(NOW);
+    // another store with the same three decoded
+    let decoded = || {
+        let mut p = Pictures::new();
+        let mut s = scene_of(&[11, 21, 31], (242.0, 363.0));
+        p.resolve(&mut s);
+        p.pump(NOW);
+        for (id, picture, w, h) in asked(&mut p) {
+            let image = lib.picture(picture, w, h);
+            p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW);
+        }
+        p
+    };
+    let later = NOW + Duration::from_millis(17);
+    let fades =
+        |p: &Pictures| [11, 21, 31].map(|id| p.fade(key(id, (242, 363)), later + FADE_IN / 2));
+    // the last upload's frame was aimed a flip later: its one picture comes in then, the
+    // two of the frame before it as they were
+    let mut one = decoded();
+    upload(&mut one, NOW);
+    one.restamp(NOW);
+    upload(&mut one, NOW);
+    one.restamp(later);
+    let f = fades(&one);
+    assert_eq!(f.iter().filter(|f| **f < 0.6).count(), 1, "{f:?}");
+    assert_eq!(f.iter().filter(|f| **f > 0.6).count(), 2, "{f:?}");
+    // every picture uploaded since the last frame comes in with the next one, however
+    // many rounds of uploads that was
+    let mut all = decoded();
+    upload(&mut all, NOW);
+    upload(&mut all, NOW);
+    assert_eq!(all.fresh(), 3);
+    all.restamp(later);
+    let f = fades(&all);
+    assert_eq!(f.iter().filter(|f| **f < 0.6).count(), 3, "{f:?}");
     let stats = p.take_stats();
     assert_eq!((stats.uploads, stats.most_in_a_frame), (3, 2));
     // the fake's poster fits 484x726 at 342x513 (never enlarged)

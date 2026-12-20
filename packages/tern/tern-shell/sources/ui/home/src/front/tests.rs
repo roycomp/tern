@@ -69,6 +69,7 @@ impl Painter for Recorder {
     fn gpu_times(&mut self) -> Vec<crate::paint::GpuTime> {
         vec![crate::paint::GpuTime {
             total: 2.0,
+            cpu: 0.0,
             passes: None,
         }]
     }

@@ -53,6 +53,9 @@ pub struct FrameStats {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GpuTime {
     pub total: f64,
+    /// The renderer's CPU time inside `total`, where the GPU's timer holds it (on the box
+    /// it does: `crate::pace`).
+    pub cpu: f64,
     pub passes: Option<Passes>,
 }
 

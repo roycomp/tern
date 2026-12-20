@@ -239,10 +239,11 @@ struct Picture {
     shadow: Option<Texture>,
 }
 
-/// A frame's timer queries: the whole frame, or each pass.
+/// A frame's timer queries: the whole frame, or each pass; and the renderer's CPU time
+/// inside them, ms.
 enum Timing {
-    Total(Query),
-    Passes([Query; 3]),
+    Total(Query, f64),
+    Passes([Query; 3], f64),
 }
 
 /// The counts of a frame as it is drawn (cells: the drawing methods take `&self`).
@@ -1613,6 +1614,7 @@ impl Renderer {
             if let [g, c, f] = ms[..] {
                 o.0 = GpuTime {
                     total: g + c + f,
+                    cpu: o.2,
                     passes: Some(Passes {
                         ground: g,
                         captures: c,
@@ -1688,15 +1690,16 @@ impl Painter for Renderer {
         let slot = self.slots.swap_remove(index);
         let drawn = self.draw(&slot.fbo, scene, by_pass);
         self.slots.push(slot);
+        let inside = t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(q) = whole {
             q.end();
-            self.pending.push_back(Timing::Total(q));
+            self.pending.push_back(Timing::Total(q, inside));
         }
         let mut qs = drawn?;
         if qs.len() == 3 {
             let mut it = qs.drain(..);
             if let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) {
-                self.pending.push_back(Timing::Passes([a, b, c]));
+                self.pending.push_back(Timing::Passes([a, b, c], inside));
             }
         }
         self.free_queries.append(&mut qs);
@@ -1714,11 +1717,12 @@ impl Painter for Renderer {
         let mut out = Vec::new();
         loop {
             let ready = match self.pending.front() {
-                Some(Timing::Total(q)) => q.result_ns().map(|ns| GpuTime {
+                Some(Timing::Total(q, cpu)) => q.result_ns().map(|ns| GpuTime {
                     total: ns as f64 / 1e6,
+                    cpu: *cpu,
                     passes: None,
                 }),
-                Some(Timing::Passes([a, b, c])) => {
+                Some(Timing::Passes([a, b, c], cpu)) => {
                     match (a.result_ns(), b.result_ns(), c.result_ns()) {
                         (Some(a), Some(b), Some(c)) => {
                             let p = Passes {
@@ -1728,6 +1732,7 @@ impl Painter for Renderer {
                             };
                             Some(GpuTime {
                                 total: p.ground + p.captures + p.frame,
+                                cpu: *cpu,
                                 passes: Some(p),
                             })
                         }
@@ -1740,8 +1745,8 @@ impl Painter for Renderer {
                 break;
             };
             match self.pending.pop_front() {
-                Some(Timing::Total(q)) => self.free_queries.push(q),
-                Some(Timing::Passes(qs)) => self.free_queries.extend(qs),
+                Some(Timing::Total(q, _)) => self.free_queries.push(q),
+                Some(Timing::Passes(qs, _)) => self.free_queries.extend(qs),
                 None => {}
             }
             out.push(t);

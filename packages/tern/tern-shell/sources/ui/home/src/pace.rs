@@ -10,18 +10,28 @@
 //! long the frame took.
 //!
 //! What a frame takes is reckoned from the last frames ([`RECKON_FRAMES`] of them): the
-//! GPU's time for the frame, which on the box runs from the moment the renderer begins a
-//! frame (or the GPU is free for it) to the GPU finishing it, so it holds the renderer's
-//! own CPU time already; and before that the front's CPU time to lay the scene out. One
-//! slow frame among them is not taken for the rule ([`Pace::likely`], the second largest):
-//! it costs its own flip and no other.
+//! GPU's figure for the frame, and before that the front's CPU time to lay the scene out.
+//! One slow frame among them is not taken for the rule ([`Pace::likely`], the second
+//! largest): it costs its own flip and no other.
+//!
+//! **The GPU's figure and the GPU's own part.** On the box (V3D, Mesa 26.3.1
+//! `v3d_query_pipe.c:138-156` and `:198-215`) a timer query stamps, at its beginning, the
+//! moment everything handed over before it is done, and at its end the moment the frame's
+//! last job is: the figure runs from the renderer's first call (or the GPU being free for
+//! the frame, whichever is later) to the GPU finishing the frame. The renderer's CPU time
+//! is inside it, and so is whatever the GPU did meanwhile (a job goes to it at each change
+//! of target, not at the frame's end). The GPU's own part is therefore somewhere between
+//! the figure less the renderer's CPU time (the GPU began when the renderer was done) and
+//! the whole figure (it began at once); another driver's timer may leave the CPU out
+//! altogether. The renderer's CPU time is kept beside each figure ([`Pace::gpu`]), and
+//! [`Pace::alone`] is the lower of the two bounds.
 //!
 //! Two ways to keep a frame a flip:
 //!
 //! - **One in flight** (the usual): a frame is drawn when the one before it is on screen,
 //!   for the next flip, or for a later one when it would not be finished in time.
 //! - **One ahead**: when a frame takes more than a period from layout to finish, but the
-//!   GPU's part alone fits a period ([`GUARD`] to spare), the next frame is drawn while the
+//!   GPU's own part fits a period ([`GUARD`] to spare), the next frame is drawn while the
 //!   one before still waits for its flip, for the flip after that one's, and handed to the
 //!   core once the one before is on screen (the core keeps one waiting frame, a second
 //!   would replace it: `tern_api::plane::gpu`). Each frame then has two periods from its
@@ -31,6 +41,16 @@
 //!   flip lost, once the slowest of the last frames fits again with [`HYSTERESIS`] to spare;
 //!   and when the GPU's part alone no longer fits a period nothing is drawn ahead (a
 //!   backlog would only grow): the frames then go out every other flip, evenly.
+//!
+//! **Where the two bounds disagree** (the whole figure does not fit a period, the figure
+//! less the renderer's CPU time does) one ahead is tried, since it is what helps when the
+//! lower bound is the truth: frame N+1's CPU part runs while the GPU works on N. Where it is
+//! not, the GPU falls behind a little at each frame and, every so many, a frame ahead cannot
+//! be drawn in time or comes late: uneven, which is worse than every other flip. So a frame
+//! ahead that fails there is a strike ([`Pace::failed`]); a second within
+//! [`STRIKE_FRAMES`] frames ends drawing ahead at that load, until the GPU's part is
+//! [`HYSTERESIS`] lighter. Where the whole figure fits a period no backlog can build
+//! whatever the timer holds, and nothing of this applies.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -44,6 +64,9 @@ pub const RECKON_FRAMES: usize = 4;
 pub const GUARD: f64 = 0.25;
 /// Drawing ahead ends once a frame fits a period with this much to spare, ms.
 pub const HYSTERESIS: f64 = 1.0;
+/// Two frames ahead that fail within this many frames end drawing ahead where only the
+/// lower bound of the GPU's part fits a period (the module's description).
+pub const STRIKE_FRAMES: u32 = 120;
 /// A frame is aimed at most this many flips past the next.
 const FLIPS_ON: u32 = 3;
 
@@ -107,8 +130,9 @@ impl Lap {
 /// What the front knows of its frames' cost, and how it is drawing.
 #[derive(Clone, Debug, Default)]
 pub struct Pace {
-    /// The last frames' GPU times (ms), newest last.
-    recent_gpu: VecDeque<f64>,
+    /// The last frames' GPU figures and the renderer's CPU time inside each (ms), newest
+    /// last.
+    recent: VecDeque<(f64, f64)>,
     /// The front's CPU time before the renderer began the last frame (layout, the scene),
     /// ms.
     front_ms: f64,
@@ -116,32 +140,64 @@ pub struct Pace {
     busy_until: Duration,
     /// Frames are being drawn one ahead.
     ahead: bool,
+    /// They are where only the lower bound of the GPU's part fits a period.
+    unsure: bool,
+    /// A frame ahead failed there: how many frames have been drawn since, and which flip
+    /// it was for (one frame is one strike, however often it is asked about).
+    strike: Option<u32>,
+    struck: Option<u64>,
+    /// Drawing ahead failed twice with the GPU's part this large, ms: not tried again
+    /// until it is lighter.
+    off_above: Option<f64>,
+}
+
+/// The second largest of up to [`RECKON_FRAMES`] values, the largest of fewer than three;
+/// of none, 0.
+fn second(values: impl Iterator<Item = f64>) -> f64 {
+    let (mut first, mut second, mut n) = (0.0f64, 0.0f64, 0);
+    for v in values {
+        n += 1;
+        if v > first {
+            second = first;
+            first = v;
+        } else if v > second {
+            second = v;
+        }
+    }
+    if n < 3 { first } else { second }
 }
 
 impl Pace {
-    /// A frame's GPU time came.
-    pub fn gpu(&mut self, ms: f64) {
-        self.recent_gpu.push_back(ms);
-        if self.recent_gpu.len() > RECKON_FRAMES {
-            self.recent_gpu.pop_front();
+    /// A frame's GPU figure came, `cpu` of it the renderer's own CPU time where the timer
+    /// holds it (the module's description).
+    pub fn gpu(&mut self, ms: f64, cpu: f64) {
+        self.recent.push_back((ms, cpu.clamp(0.0, ms.max(0.0))));
+        if self.recent.len() > RECKON_FRAMES {
+            self.recent.pop_front();
         }
     }
 
-    /// The largest of the last frames' GPU times, ms; none known, 0.
+    /// The largest of the last frames' GPU figures, ms; none known, 0.
     pub fn worst(&self) -> f64 {
-        self.recent_gpu.iter().copied().fold(0.0f64, f64::max)
+        self.recent.iter().map(|f| f.0).fold(0.0f64, f64::max)
     }
 
-    /// What a frame's GPU time is taken to be, ms: the second largest of the last frames'
+    /// What a frame's GPU figure is taken to be, ms: the second largest of the last frames'
     /// (one slow frame among them is an accident, two are the rule); the largest while
     /// fewer than three are known; none known, 0.
     pub fn likely(&self) -> f64 {
-        if self.recent_gpu.len() < 3 {
-            return self.worst();
-        }
-        let mut v: Vec<f64> = self.recent_gpu.iter().copied().collect();
-        v.sort_by(|a, b| b.total_cmp(a));
-        v.get(1).copied().unwrap_or(0.0)
+        second(self.recent.iter().map(|f| f.0))
+    }
+
+    /// The least the GPU's own part of a frame is taken to be, ms: the figure less the
+    /// renderer's CPU time, reckoned as [`Pace::likely`] is.
+    pub fn alone(&self) -> f64 {
+        second(self.recent.iter().map(|f| f.0 - f.1))
+    }
+
+    /// The renderer's CPU time before the GPU is taken to begin a frame, ms.
+    fn renderer(&self) -> f64 {
+        (self.likely() - self.alone()).max(0.0)
     }
 
     /// Whether frames are drawn one ahead now.
@@ -177,41 +233,79 @@ impl Pace {
 
     /// Whether the next frame is to be drawn while the one before it waits for its flip
     /// (the module's description): a frame begun at a flip would miss the next one, and the
-    /// GPU's time alone fits a period. Once begun, it goes on until the slowest of the last
+    /// GPU's own part fits a period. Once begun, it goes on until the slowest of the last
     /// frames fits a period again with [`HYSTERESIS`] to spare.
     pub fn wants_ahead(&mut self, period: Duration) -> bool {
         let period = ms(period);
         let margin = ms(COMMIT_MARGIN);
-        let (likely, worst) = (self.likely(), self.worst());
-        if likely <= 0.0 || period <= 0.0 || likely + GUARD > period {
+        let (likely, worst, alone) = (self.likely(), self.worst(), self.alone());
+        if self.off_above.is_some_and(|off| alone + HYSTERESIS <= off) {
+            // lighter than where it failed: tried again
+            self.off_above = None;
+        }
+        // only the lower bound of the GPU's part fits a period
+        let unsure = likely + GUARD > period;
+        if likely <= 0.0
+            || period <= 0.0
+            || alone + GUARD > period
+            || (unsure && self.off_above.is_some())
+        {
             // nothing known, or the GPU alone is too slow for a frame a flip
             self.ahead = false;
+            self.unsure = false;
             return false;
         }
         let misses = self.front_ms + likely + margin > period;
         let fits_again = self.front_ms + worst + margin + HYSTERESIS <= period;
         self.ahead = misses || (self.ahead && !fits_again);
+        self.unsure = self.ahead && unsure;
         self.ahead
     }
 
-    /// Whether a frame begun at `now`, `spent` of CPU time gone on it already, is reckoned
-    /// to be finished in time for a flip due at `at`, the GPU taking it up once it is done
-    /// with what was drawn before.
-    pub fn fits(&self, now: Duration, spent: f64, at: Duration) -> bool {
-        let start = (now + dur(spent + self.front_ms)).max(self.busy_until);
-        start + dur(self.likely()) + COMMIT_MARGIN <= at
+    /// A frame drawn ahead for the flip `flip`, or to be, failed: it could not be begun in
+    /// time, or was shown late. Where only the lower bound of the GPU's part fits a period,
+    /// the second within [`STRIKE_FRAMES`] frames ends drawing ahead at this load (the
+    /// module's description); elsewhere it is an accident and nothing follows.
+    pub fn failed(&mut self, flip: u64) {
+        if !self.unsure || self.struck == Some(flip) {
+            return;
+        }
+        self.struck = Some(flip);
+        if self.strike.take().is_some() {
+            self.off_above = Some(self.alone());
+            self.ahead = false;
+            self.unsure = false;
+        } else {
+            self.strike = Some(0);
+        }
     }
 
-    /// A frame was handed to the GPU at `now`, the front's CPU time before it `front_ms`.
-    pub fn drawn(&mut self, now: Duration, front_ms: f64) {
+    /// When the GPU is reckoned to be done with a frame the renderer begins at `began`: it
+    /// takes it up once the renderer's CPU part is over and it is done with what was drawn
+    /// before.
+    fn done(&self, began: Duration) -> Duration {
+        (began + dur(self.renderer())).max(self.busy_until) + dur(self.alone())
+    }
+
+    /// Whether a frame begun at `now`, `spent` of CPU time gone on it already, is reckoned
+    /// to be finished in time for a flip due at `at`.
+    pub fn fits(&self, now: Duration, spent: f64, at: Duration) -> bool {
+        self.done(now + dur(spent + self.front_ms)) + COMMIT_MARGIN <= at
+    }
+
+    /// The renderer began a frame at `began` and handed it to the GPU, the front's CPU time
+    /// before it `front_ms`.
+    pub fn drawn(&mut self, began: Duration, front_ms: f64) {
         self.front_ms = front_ms.max(0.0);
-        self.busy_until = now.max(self.busy_until) + dur(self.likely());
+        self.busy_until = self.done(began);
+        self.strike = self.strike.map(|n| n + 1).filter(|n| *n <= STRIKE_FRAMES);
     }
 
     /// Nothing is in flight any more and nothing moves: the next frame is drawn as the
     /// first of a motion.
     pub fn rest(&mut self) {
         self.ahead = false;
+        self.unsure = false;
     }
 }
 
@@ -225,7 +319,7 @@ mod tests {
     fn pace(gpu: &[f64]) -> Pace {
         let mut p = Pace::default();
         for g in gpu {
-            p.gpu(*g);
+            p.gpu(*g, 0.0);
         }
         p
     }
@@ -299,22 +393,22 @@ mod tests {
         assert!(p.wants_ahead(P));
         // faster frames come: it goes on while one of the last four would still miss
         for _ in 0..3 {
-            p.gpu(10.0);
+            p.gpu(10.0, 0.0);
             assert!(p.wants_ahead(P), "{p:?}");
         }
-        p.gpu(10.0);
+        p.gpu(10.0, 0.0);
         assert!(!p.wants_ahead(P));
         // just fitting is not room enough to end it, though it would not begin it
         let mut p = pace(&[16.0; 4]);
         assert!(p.wants_ahead(P));
         for _ in 0..4 {
-            p.gpu(14.9);
+            p.gpu(14.9, 0.0);
         }
         assert!(p.wants_ahead(P));
         assert!(!pace(&[14.9; 4]).wants_ahead(P));
         // the GPU alone too slow now: over at once
-        p.gpu(20.0);
-        p.gpu(20.0);
+        p.gpu(20.0, 0.0);
+        p.gpu(20.0, 0.0);
         assert!(!p.wants_ahead(P));
         // at rest it is over
         let mut p = pace(&[16.0; 4]);
@@ -337,6 +431,99 @@ mod tests {
         assert!(p.fits(T + P, 0.0, T + 3 * P));
         // CPU time gone before the frame counts
         assert!(!p.fits(T + P, 17.0, T + 3 * P));
+    }
+
+    /// Frames of `ms` each on the timer, `cpu` of it the renderer's.
+    fn with_cpu(ms: f64, cpu: f64) -> Pace {
+        let mut p = Pace::default();
+        for _ in 0..RECKON_FRAMES {
+            p.gpu(ms, cpu);
+        }
+        p
+    }
+
+    #[test]
+    fn the_gpu_s_own_part_is_what_must_fit_a_period_to_draw_ahead() {
+        // 17 ms on the timer, 2 of them the renderer's CPU time: the whole does not fit a
+        // period, the GPU's own 15 ms do: one ahead
+        let mut p = with_cpu(17.0, 2.0);
+        assert_eq!((p.likely(), p.alone()), (17.0, 15.0));
+        assert!(p.wants_ahead(P));
+        // the same figure, all of it the GPU's: never
+        assert!(!with_cpu(17.0, 0.0).wants_ahead(P));
+        // the GPU's own part too large with the CPU's off
+        assert!(!with_cpu(19.0, 2.0).wants_ahead(P));
+        // a CPU time larger than the figure (a timer that leaves it out): no part below 0
+        let p = with_cpu(3.0, 5.0);
+        assert_eq!(p.alone(), 0.0);
+        // one slow frame is not the rule for the part neither
+        let mut p = with_cpu(12.0, 2.0);
+        p.gpu(30.0, 2.0);
+        assert_eq!((p.likely(), p.alone()), (12.0, 10.0));
+        // the next frame's CPU part runs while the GPU works on the one before: one a
+        // period fits, each with two periods from its first call
+        let mut p = with_cpu(17.0, 2.0);
+        let mut began = T;
+        for _ in 0..200 {
+            assert!(p.fits(began, 0.0, began + 2 * P));
+            p.drawn(began, 0.0);
+            began += P;
+        }
+        // a whole figure a frame would not: the old reckoning fell behind by 0.3 ms each
+        let mut p = with_cpu(17.0, 0.0);
+        let mut began = T;
+        let mut held = 0;
+        while p.fits(began, 0.0, began + 2 * P) && held < 200 {
+            p.drawn(began, 0.0);
+            began += P;
+            held += 1;
+        }
+        assert!(held < 60, "{held}");
+    }
+
+    #[test]
+    fn two_failures_where_only_the_lower_bound_fits_end_drawing_ahead_there() {
+        let mut p = with_cpu(17.5, 2.0);
+        assert!(p.wants_ahead(P));
+        // a frame ahead fails: once is an accident, and one frame is one failure
+        p.failed(7);
+        p.failed(7);
+        assert!(p.wants_ahead(P));
+        // again within the window: no more ahead at this load
+        for _ in 0..30 {
+            p.drawn(T, 0.0);
+        }
+        p.failed(40);
+        assert!(!p.is_ahead());
+        assert!(!p.wants_ahead(P));
+        // not after a rest neither, nor a little lighter
+        p.rest();
+        assert!(!p.wants_ahead(P));
+        for _ in 0..RECKON_FRAMES {
+            p.gpu(17.0, 2.0);
+        }
+        assert!(!p.wants_ahead(P));
+        // a millisecond lighter: tried again
+        for _ in 0..RECKON_FRAMES {
+            p.gpu(16.9, 3.0);
+        }
+        assert!(p.wants_ahead(P));
+        // two failures far apart are two accidents
+        let mut p = with_cpu(17.5, 2.0);
+        assert!(p.wants_ahead(P));
+        p.failed(7);
+        for _ in 0..=STRIKE_FRAMES {
+            p.drawn(T, 0.0);
+        }
+        p.failed(500);
+        assert!(p.wants_ahead(P));
+        // where the whole figure fits a period nothing can build up: failures are accidents
+        let mut p = with_cpu(16.0, 2.0);
+        assert!(p.wants_ahead(P));
+        p.failed(1);
+        p.failed(2);
+        p.failed(3);
+        assert!(p.wants_ahead(P));
     }
 
     #[test]

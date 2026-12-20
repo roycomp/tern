@@ -837,13 +837,15 @@ Every frame is drawn for one flip of the display and its motion is stepped to th
 time, so a frame that takes long never bends a curve: it only decides which flip gets it
 (`ui/home/src/pace.rs`).
 
-- **What a frame takes** is reckoned from the last four frames: the GPU's time (which on the
+- **What a frame takes** is reckoned from the last four frames: the GPU's figure (which on the
   box runs from the renderer's first call to the GPU finishing, so the renderer's CPU time is
   in it and is not added again) and the front's own time to lay the scene out. One slow frame
   among the four is not taken for the rule: it costs its own flip, and the frames after it go
-  out as before. The pictures of a frame are uploaded before the frame is aimed, so their
-  time sends the frame to a later flip instead of making it late for the one it was drawn
-  for.
+  out as before. The renderer's CPU time is kept beside each figure: the GPU's own part is
+  between the figure less that time and the whole figure. The pictures of a frame are
+  uploaded before the frame is aimed, so their time sends the frame to a later flip instead
+  of making it late for the one it was drawn for; with a frame waiting for its flip nothing
+  is uploaded unless the next frame could be drawn at all, and nothing more until it is.
 - **One in flight** (the usual): a frame is drawn when the one before it is on screen, for
   the next flip. A key's frame is on screen at the next flip.
 - **One ahead**: when a frame takes more than a period from its layout to the GPU finishing
@@ -854,7 +856,16 @@ time, so a frame that takes long never bends a curve: it only decides which flip
   flip, absorbs a slow frame without losing one, and ends without losing one once the
   slowest of the last four frames fits a period again with a millisecond to spare.
 - **Every other flip**: when the GPU alone needs more than a period a frame, nothing is drawn
-  ahead (the backlog would only grow) and the frames go out every other flip, evenly.
+  ahead (the backlog would only grow) and the frames go out every other flip, evenly. "Alone"
+  is the figure less the renderer's CPU time, the least the GPU's part can be. Where only
+  that fits a period and the whole figure does not, one ahead is tried; if a frame ahead
+  then cannot be drawn in time or comes late twice within 120 frames, the GPU was falling
+  behind after all, and drawing ahead ends at that load until the GPU's part is a millisecond
+  lighter: every other flip, evenly, rather than a lost flip every so many frames.
+- **A frame ahead whose predecessor came late** goes out for the flip after the one that
+  was shown, not for its own that is past: one slow frame is one late frame. A frame ahead
+  that is never handed over (the plane taken off, its set revoked, the core refusing it) is
+  dropped with its fence closed, and drawn again where a set takes it.
 - **Nothing made in the middle of a move** (`ui/home/src/render.rs`): the targets a move
   first needs are made before it, the sheets' blurred copies and the cross-fade's at the
   start, the generated background and the still part's copy (8 MB at 1080p, 33 MB at 2160p,

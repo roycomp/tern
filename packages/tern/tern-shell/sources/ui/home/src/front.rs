@@ -80,6 +80,8 @@ struct InFlight {
     continued: bool,
     /// The flip it was drawn for (none: the next one, before any flip was known).
     target: Option<u64>,
+    /// Drawn while the one before it waited for its flip.
+    ahead: bool,
 }
 
 /// A frame drawn while the one before it still waits for its flip (`crate::pace`): the UI's
@@ -783,6 +785,10 @@ impl Front {
                         self.window.missed += missed;
                     }
                     self.frames.shown(now, late_by > 0, missed);
+                    if f.ahead && late_by > 0 {
+                        // one ahead did not hold a frame a flip (`Pace::failed`)
+                        self.pace.failed(flip.sequence);
+                    }
                     self.last_shown = Some(flip.sequence);
                     // the one drawn ahead of it goes to the core now
                     self.submit_ahead(now, gpu);
@@ -903,6 +909,9 @@ impl Front {
         self.in_flight = None;
         // its fence closed with it
         self.ahead = None;
+        // no frame until another set is lent: what moves goes on from where it was then,
+        // its clock not jumped over the gap, and the gap is no row of missed flips
+        self.resting = true;
     }
 
     /// Whether a frame is in flight or one is wanted: the loop then follows the plane closely.
@@ -1093,7 +1102,7 @@ impl Front {
         for t in self.painter.gpu_times() {
             self.window.gpu.push(t.total);
             self.frames.gpu(now, t);
-            self.pace.gpu(t.total);
+            self.pace.gpu(t.total, t.cpu);
         }
         self.sync_overlay(now);
         // a file plays with nothing over it (the overlay off): the plane off
@@ -1154,37 +1163,53 @@ impl Front {
         let Some(buffer) = self.bufs.iter().find(|(_, ours)| *ours).map(|(b, _)| *b) else {
             return;
         };
-        // a couple of pictures to the GPU, timed, before the frame that shows them and
-        // before it is aimed: the time they take is the frame's
-        let whole = self.stopwatch.start(Part::Uploads);
-        let stopwatch = self.stopwatch;
-        let first = self.next_flip(now, gpu).1;
-        let painter = &mut self.painter;
-        let mut uploads = 0;
-        self.pictures.upload(first, |tex, image, prepared| {
-            let lap = stopwatch.start(Part::Uploads);
-            painter.upload(tex, image, prepared)?;
-            uploads += 1;
-            Ok(lap.ms())
-        });
-        let spent = whole.ms();
-        let (target, at, period) = match self.in_flight {
-            None => self.aim(now, spent, gpu),
+        // with a frame in flight: the flip the next would be for, and whether it could be
+        // drawn for it at all, before anything is uploaded for it
+        let flight = match self.in_flight {
+            None => None,
             Some(flight) => {
                 let Some((sequence, at, period)) = self.aim_ahead(now, flight, gpu) else {
                     return;
                 };
-                if !self.pace.fits(now, spent, at) {
+                if !self.pace.fits(now, 0.0, at) {
                     // the GPU would not be done with it in time: once that one is shown
+                    self.pace.failed(sequence);
+                    return;
+                }
+                Some((sequence, at, period))
+            }
+        };
+        // a couple of pictures to the GPU, timed, before the frame that shows them and
+        // before it is aimed: the time they take is the frame's. None while pictures
+        // uploaded before still wait for their frame (it did not fit after them): a frame
+        // is drawn between two rounds of uploads, always
+        let mut spent = 0.0;
+        if self.pictures.fresh() == 0 {
+            let whole = self.stopwatch.start(Part::Uploads);
+            let stopwatch = self.stopwatch;
+            let first = self.next_flip(now, gpu).1;
+            let painter = &mut self.painter;
+            self.pictures.upload(first, |tex, image, prepared| {
+                let lap = stopwatch.start(Part::Uploads);
+                painter.upload(tex, image, prepared)?;
+                Ok(lap.ms())
+            });
+            spent = whole.ms();
+        }
+        let uploads = u32::try_from(self.pictures.fresh()).unwrap_or(u32::MAX);
+        let (target, at, period) = match flight {
+            None => self.aim(now, spent, gpu),
+            Some((sequence, at, period)) => {
+                if !self.pace.fits(now, spent, at) {
+                    // the uploads took its time: drawn once the one in flight is shown,
+                    // and nothing more is uploaded until then
                     return;
                 }
                 (Target::Flip { sequence }, at, period)
             }
         };
-        // the pictures just uploaded come in with the frame's own flip
-        if at != first {
-            self.pictures.restamp(at);
-        }
+        // the pictures uploaded since the last frame come in with this frame's own flip
+        self.pictures.restamp(at);
         let continued = !self.resting;
         if self.resting {
             // the motion starts now: its first frame a period in
@@ -1246,7 +1271,10 @@ impl Front {
         if let Some(e) = rendered.gl_error {
             self.once("gl error", &format!("GL error {e:#06x} drawing a frame"));
         }
-        self.pace.drawn(now, front_ms);
+        self.pace.drawn(
+            now + Duration::from_secs_f64((spent + front_ms).max(0.0) / 1000.0),
+            front_ms,
+        );
         let sequence = match target {
             Target::Flip { sequence } => Some(sequence),
             Target::Next => None,
@@ -1289,6 +1317,7 @@ impl Front {
             buffer,
             continued,
             target: sequence,
+            ahead: false,
         };
         if self.submit(now, gpu, flight, rendered.fence) {
             drawn(self, scene);
@@ -1301,10 +1330,15 @@ impl Front {
         let Some(a) = self.ahead.take() else {
             return;
         };
+        // for the flip it was drawn for; where the one before it was shown a flip late (or
+        // not at all) that one is past, and it goes out for the next: the one slow frame is
+        // the late one, this one is not a second
+        let next = self.next_flip(now, gpu).0;
         let flight = InFlight {
             buffer: a.buffer,
             continued: a.continued,
-            target: Some(a.target),
+            target: Some(next.map_or(a.target, |n| n.max(a.target))),
+            ahead: true,
         };
         if !self.submit(now, gpu, flight, a.fence) {
             // not taken: what it held is drawn again

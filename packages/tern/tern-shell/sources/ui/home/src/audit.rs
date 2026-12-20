@@ -1160,6 +1160,7 @@ impl Painter for Counter {
     fn gpu_times(&mut self) -> Vec<GpuTime> {
         vec![GpuTime {
             total: 2.0,
+            cpu: 0.0,
             passes: None,
         }]
     }

@@ -138,6 +138,7 @@ mod tests {
                 at + ms(20),
                 GpuTime {
                     total: 4.0,
+                    cpu: 0.0,
                     passes: None,
                 },
             );
@@ -165,6 +166,7 @@ mod tests {
         let mut f = Frames::new();
         let t = |g, c, fr| GpuTime {
             total: g + c + fr,
+            cpu: 0.0,
             passes: Some(Passes {
                 ground: g,
                 captures: c,
@@ -177,6 +179,7 @@ mod tests {
             ms(30),
             GpuTime {
                 total: 9.0,
+                cpu: 0.0,
                 passes: None,
             },
         );

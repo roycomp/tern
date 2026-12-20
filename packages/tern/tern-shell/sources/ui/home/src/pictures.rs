@@ -673,7 +673,6 @@ impl Pictures {
             .map(|(k, e)| (e.used, *k))
             .collect();
         waiting.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.picture.cmp(&b.1.picture)));
-        self.fresh.clear();
         let mut done = 0;
         for (_, key) in waiting.into_iter().take(UPLOADS_PER_FRAME) {
             let Some(e) = self.entries.get_mut(&key) else {
@@ -706,9 +705,15 @@ impl Pictures {
         done > 0
     }
 
-    /// The pictures of the last [`Pictures::upload`] come in at `at`: the frame they are
-    /// first drawn in was aimed at another flip than the one they were uploaded for (the
-    /// front uploads before it aims, the uploads' time being the frame's).
+    /// How many pictures were uploaded since the last frame was laid out for them
+    /// ([`Pictures::restamp`]): while any, the front uploads no more.
+    pub fn fresh(&self) -> usize {
+        self.fresh.len()
+    }
+
+    /// The pictures uploaded since the last call come in at `at`, the flip of the frame
+    /// that is laid out now: the front uploads before it aims (the uploads' time being the
+    /// frame's), and a frame that no longer fits after them is drawn a turn or more later.
     pub fn restamp(&mut self, at: Duration) {
         for key in &self.fresh {
             if let Some(Entry {
@@ -719,6 +724,7 @@ impl Pictures {
                 *stamped = at;
             }
         }
+        self.fresh.clear();
     }
 
     /// The least recently drawn let go while the textures take more than [`BUDGET_BYTES`],
