@@ -55,6 +55,7 @@
 pub mod catalogue;
 pub mod words;
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use tern_api::settings::{
@@ -600,25 +601,17 @@ impl SettingsView {
 
     /// Whether the section shown is Media sources.
     pub fn on_sources(&self) -> bool {
-        self.sections()
-            .get(self.section)
-            .is_some_and(|s| s.name == media::SECTION)
+        self.section_name() == Some(media::SECTION)
     }
 
     /// Whether the section shown is Radarr and Sonarr's.
     pub fn on_requests(&self) -> bool {
-        self.sections()
-            .get(self.section)
-            .is_some_and(|s| s.name == requests::SECTION)
+        self.section_name() == Some(requests::SECTION)
     }
 
     /// Whether the section shown is SSH's (LibreELEC: Services), not a wizard's part.
     pub fn on_ssh(&self) -> bool {
-        self.scope.is_none()
-            && self
-                .sections()
-                .get(self.section)
-                .is_some_and(|s| s.name == ssh::SECTION)
+        self.scope.is_none() && self.section_name() == Some(ssh::SECTION)
     }
 
     /// Shows the wizard's `part`: its rows entered, on the first.
@@ -659,32 +652,18 @@ impl SettingsView {
             }];
         }
         let c = Catalogue::builtin();
-        let mut names: Vec<String> = c.sections().iter().map(|s| s.to_string()).collect();
-        let at = names.iter().position(|n| n == "Media").unwrap_or(0);
-        names.insert(at, media::SECTION.to_string());
-        if places(&self.snap)
-            .iter()
-            .any(|(s, _)| *s == requests::SECTION)
-        {
-            names.insert(at + 1, requests::SECTION.to_string());
-        }
-        for (section, _) in places(&self.snap) {
-            if !names.iter().any(|n| n == section) {
-                names.push(section.to_string());
-            }
-        }
-        names
+        self.section_names()
             .into_iter()
             .map(|name| {
                 if name == media::SECTION {
                     return Section {
                         active: self.sources.sources().len(),
                         inactive: 0,
-                        name,
+                        name: name.to_string(),
                     };
                 }
                 let own: usize = self
-                    .own_rows(&name)
+                    .own_rows(name)
                     .iter()
                     .map(|(_, rows)| rows.iter().filter(|r| r.focusable()).count())
                     .sum();
@@ -700,12 +679,12 @@ impl SettingsView {
                     .sum::<usize>()
                     + own;
                 let inactive = c
-                    .categories(&name)
+                    .categories(name)
                     .iter()
-                    .map(|cat| c.inactive(&name, cat).count())
+                    .map(|cat| c.inactive(name, cat).count())
                     .sum();
                 Section {
-                    name,
+                    name: name.to_string(),
                     active,
                     inactive,
                 }
@@ -713,14 +692,50 @@ impl SettingsView {
             .collect()
     }
 
+    /// The sections' names alone, in [`Self::sections`]' order (what asks which section
+    /// shows, or how many there are, needs no count of their rows).
+    pub fn section_names(&self) -> Vec<&'static str> {
+        if let Some(scope) = self.scope {
+            return vec![scope.part.section()];
+        }
+        let mut names = Catalogue::builtin().sections();
+        let at = names.iter().position(|n| *n == "Media").unwrap_or(0);
+        names.insert(at, media::SECTION);
+        let places = places(&self.snap);
+        if places.iter().any(|(s, _)| *s == requests::SECTION) {
+            names.insert(at + 1, requests::SECTION);
+        }
+        for (section, _) in places {
+            if !names.contains(&section) {
+                names.push(section);
+            }
+        }
+        names
+    }
+
+    /// The name of the section shown.
+    fn section_name(&self) -> Option<&'static str> {
+        self.section_names().get(self.section).copied()
+    }
+
     /// The setting under `key` as shown: with the last change asked for it, while it is on
     /// its way.
     pub fn shown(&self, key: &str) -> Option<Setting> {
-        let mut s = self.snap.get(key)?.clone();
-        if let Some(p) = self.pending.iter().rev().find(|p| p.key == key) {
-            s.value = p.value.clone();
+        Some(self.shown_of(self.snap.get(key)?).into_owned())
+    }
+
+    /// The snapshot's setting `s` as shown ([`Self::shown`]): itself where no change is on
+    /// its way (a row is built from it without a copy of it and its choices).
+    fn shown_of<'a>(&self, s: &'a Setting) -> Cow<'a, Setting> {
+        let pending = self.pending.iter().rev().find(|p| p.key == s.key.as_str());
+        match pending {
+            Some(p) => {
+                let mut s = s.clone();
+                s.value = p.value.clone();
+                Cow::Owned(s)
+            }
+            None => Cow::Borrowed(s),
         }
-        Some(s)
     }
 
     fn setting_row(&self, s: &Setting, live: Option<Frost>) -> Row {
@@ -804,8 +819,7 @@ impl SettingsView {
                 }
                 group = s.group;
             }
-            let shown = self.shown(s.key.as_str()).unwrap_or_else(|| s.clone());
-            out.push(self.setting_row(&shown, live));
+            out.push(self.setting_row(&self.shown_of(s), live));
             // an instance's status under its address
             if let Some(arr) = Arr::ALL.into_iter().find(|a| a.url_key() == s.key.as_str()) {
                 out.push(self.arr_row(arr));
@@ -919,11 +933,10 @@ impl SettingsView {
 
     /// The rows of the section shown.
     pub fn rows(&self, live: Frost) -> Vec<Row> {
-        let sections = self.sections();
-        let Some(section) = sections.get(self.section) else {
+        let Some(section) = self.section_name() else {
             return Vec::new();
         };
-        self.rows_of(&section.name, live)
+        self.rows_of(section, live)
     }
 
     /// Media sources' rows: a row per source, "Add a source" under them.

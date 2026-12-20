@@ -1262,3 +1262,88 @@ fn reset_artwork_needs_ok_twice_sends_once_and_says_a_refusal_under_the_rows() {
     r.view.reset_done();
     assert_eq!(r.focused().map(|x| x.label), Some(RESET_LABEL.to_string()));
 }
+
+#[test]
+fn the_sections_names_alone_are_the_sections_and_name_the_one_shown() {
+    let names = |v: &SettingsView| -> Vec<String> {
+        v.sections().into_iter().map(|s| s.name).collect::<Vec<_>>()
+    };
+    let mut r = Rig::new();
+    // as the core's settings are: every section in its place, the one shown by its name
+    assert_eq!(r.view.section_names(), names(&r.view));
+    assert!(r.view.section_names().len() > 3);
+    for i in 0..r.view.section_names().len() + 1 {
+        r.view.section = i;
+        let name = r.view.sections().get(i).map(|s| s.name.clone());
+        assert_eq!(r.view.on_sources(), name.as_deref() == Some(media::SECTION));
+        assert_eq!(
+            r.view.on_requests(),
+            name.as_deref() == Some(requests::SECTION)
+        );
+        assert_eq!(r.view.on_ssh(), name.as_deref() == Some(ssh::SECTION));
+        // its rows are that section's
+        let rows = name.map_or_else(Vec::new, |n| r.view.rows_of(&n, LIVE));
+        assert_eq!(r.view.rows(LIVE), rows, "section {i}");
+    }
+    assert!((0..20).any(|i| {
+        r.view.section = i;
+        r.view.on_sources()
+    }));
+    // without the core's settings: the catalogue's sections and Media sources
+    let mut bare = r.view.clone();
+    bare.snap.settings.clear();
+    assert_eq!(bare.section_names(), names(&bare));
+    assert!(bare.section_names().len() < r.view.section_names().len());
+    // a wizard's part: its one section
+    for part in [TvPart::Sources, TvPart::Keys, TvPart::Arr] {
+        r.view.enter_scope(part, LIVE);
+        assert_eq!(r.view.section_names(), names(&r.view));
+        assert_eq!(r.view.section_names(), [part.section()]);
+        assert!(!r.view.on_ssh());
+        r.view.leave_scope();
+    }
+}
+
+#[test]
+fn a_setting_is_shown_with_the_change_on_its_way_and_as_it_is_without_one() {
+    let mut r = Rig::new();
+    // a text of the core's, as the fake has it
+    let own = r
+        .view
+        .snap
+        .settings
+        .iter()
+        .find(|s| matches!(s.value, Value::Text(_)))
+        .expect("a text setting")
+        .clone();
+    let key = own.key.as_str();
+    // nothing on its way: the snapshot's own, not a copy of it
+    assert!(matches!(r.view.shown_of(&own), Cow::Borrowed(_)));
+    assert_eq!(r.view.shown(key), Some(own.clone()));
+    // changes asked: shown with the last of them, the snapshot as it was
+    for (id, text) in [(98, "first"), (99, "second")] {
+        r.view.asked(
+            SettingsId(id),
+            &Ask::Set {
+                key: SettingKey::new(key),
+                value: Value::Text(text.to_string()),
+            },
+        );
+    }
+    let shown = r.view.shown_of(&own);
+    assert!(matches!(shown, Cow::Owned(_)));
+    assert_eq!(shown.value, Value::Text("second".to_string()));
+    assert_eq!(
+        r.view.shown(key).map(|s| s.value),
+        Some(shown.value.clone())
+    );
+    assert_eq!(r.view.snap.get(key), Some(&own));
+    // and its row says so
+    let row = r
+        .view
+        .core_rows(words::place(key).0, words::place(key).1, Some(LIVE))
+        .into_iter()
+        .find(|row| row.id == setting(key))
+        .expect("its row");
+    assert_eq!(row.value, words::value(&shown, &r.view.snap));
+}

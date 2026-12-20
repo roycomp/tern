@@ -171,7 +171,7 @@ pub fn targets(home: &Home, scroll: f32, col_scroll: f32, pop_scroll: f32) -> Ta
     let s = &home.settings;
     let rows = s.rows(home.frost_now());
     let (tops, _) = tops(&rows);
-    let sections = s.sections().len();
+    let sections = s.section_names().len();
     let col_rows = ((COL_BOTTOM - COL_TOP) / COL_PITCH).floor().max(1.0) as usize;
     let mut t = Targets {
         col_lens: s.section as f32,
