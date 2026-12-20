@@ -66,6 +66,8 @@ const LEND_RETRY: Duration = Duration::from_secs(1);
 const FRAME_WAIT: Duration = Duration::from_millis(4);
 /// How long it waits for the link at rest.
 const IDLE_WAIT: Duration = Duration::from_millis(250);
+/// How long it waits while a picture is with the pictures' thread (`crate::prepare`).
+const PREPARE_WAIT: Duration = Duration::from_millis(2);
 /// The smoothness line's period.
 pub const REPORT_EVERY: Duration = Duration::from_secs(10);
 
@@ -208,7 +210,12 @@ impl Front {
             home,
             view,
             library: Library::new(),
-            pictures: Pictures::new(),
+            // the tests' pictures are ready in the turn they come in
+            pictures: if cfg!(test) {
+                Pictures::new()
+            } else {
+                Pictures::threaded()
+            },
             fading: false,
             clock,
             folders: Folders::new(),
@@ -924,6 +931,10 @@ impl Front {
         if let Some(at) = self.pictures.next_deadline() {
             wait = wait.min(at.saturating_sub(now));
         }
+        // a picture is with its thread, which can't wake the loop: looked for shortly
+        if self.pictures.preparing() {
+            wait = wait.min(PREPARE_WAIT);
+        }
         if let Some(o) = &self.overlay {
             wait = wait.min(o.next.saturating_sub(now));
         }
@@ -1067,6 +1078,8 @@ impl Front {
             self.dirty = true;
         }
         self.library.tick(now);
+        // the pictures their thread has looked through: uploaded with the next frame
+        self.pictures.collect();
         self.pictures.pump(now);
         if !actions.is_empty() {
             self.act(actions);
@@ -1143,9 +1156,9 @@ impl Front {
         let first = self.next_flip(now, gpu).1;
         let painter = &mut self.painter;
         let mut uploads = 0;
-        self.pictures.upload(first, |tex, image| {
+        self.pictures.upload(first, |tex, image, prepared| {
             let lap = stopwatch.start(Part::Uploads);
-            painter.upload(tex, image)?;
+            painter.upload(tex, image, prepared)?;
             uploads += 1;
             Ok(lap.ms())
         });

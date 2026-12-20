@@ -71,6 +71,7 @@ mod paint;
 mod pictures;
 mod player;
 mod png;
+mod prepare;
 mod ratings;
 mod render;
 mod requests;

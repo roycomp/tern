@@ -82,7 +82,12 @@ impl Painter for Paced {
             .collect()
     }
 
-    fn upload(&mut self, _: u32, _: &tern_api::library::Image) -> Result<(), String> {
+    fn upload(
+        &mut self,
+        _: u32,
+        _: &tern_api::library::Image,
+        _: &crate::prepare::Prepared,
+    ) -> Result<(), String> {
         Ok(())
     }
 

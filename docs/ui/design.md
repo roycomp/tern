@@ -817,7 +817,12 @@ moves.
 ## Pictures
 
 Home asks the core for each picture at the size it draws it (the 1080p size times the
-buffers' scale: twice at 4K), at most eight asked at once, the latest wanted first. Each is
+buffers' scale: twice at 4K), at most eight asked at once, the latest wanted first. A
+picture that comes is first looked through on a thread of Home's own (`home-pictures`,
+`ui/home/src/prepare.rs`; 2026-12-20): whether every pixel is opaque, and for one that is
+not (a logo) its shadow. That was the UI thread's work in the frame of the upload, 8 MB to
+read for a 1080p backdrop. The picture and its shadow then go to the GPU in one upload, so
+a logo never shows without its shadow. Each is
 uploaded to the GPU at the start of a frame, **at most two a frame**, so a row scrolling
 never waits on many; each upload is timed and the `gpu-home:` line says how many, their
 times, the most in one frame, the textures' memory and how many were let go. Textures are

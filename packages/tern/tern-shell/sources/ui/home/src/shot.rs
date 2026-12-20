@@ -2657,9 +2657,9 @@ fn fetch_only(
         }
         let mut failed = None;
         while pics.has_uploads() {
-            pics.upload(now, |tex, image| {
+            pics.upload(now, |tex, image, prepared| {
                 let t0 = std::time::Instant::now();
-                match r.upload(tex, image) {
+                match r.upload(tex, image, prepared) {
                     // the upload's time on the CPU, as the front measures it
                     Ok(()) => Ok(t0.elapsed().as_secs_f64() * 1000.0),
                     Err(e) => {

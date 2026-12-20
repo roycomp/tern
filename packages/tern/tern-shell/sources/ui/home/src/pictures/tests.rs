@@ -80,7 +80,7 @@ fn answer(p: &mut Pictures, lib: &FakeLibrary, now: Duration) -> usize {
 /// Uploads (to nothing) at `now`: the textures uploaded.
 fn upload(p: &mut Pictures, now: Duration) -> Vec<u32> {
     let mut out = Vec::new();
-    p.upload(now, |tex, _| {
+    p.upload(now, |tex, _, _| {
         out.push(tex);
         Ok(0.5)
     });
@@ -446,4 +446,92 @@ fn a_logo_s_shadow_is_the_logo_s_place_with_a_margin_round_it_from_the_same_text
     assert!((under.w - (logo.w - 2.0 * m)).abs() < 1e-3);
     assert!((under.h - (logo.h - 2.0 * m)).abs() < 1e-3);
     assert!((-m / logo.h - crate::silhouette::PAD).abs() < 0.02);
+}
+
+#[test]
+fn a_picture_with_the_thread_is_not_uploaded_until_it_is_back_and_then_whole() {
+    let lib = FakeLibrary::new();
+    let mut p = Pictures::threaded();
+    assert!(p.take_lines().is_empty(), "the thread started");
+    let rect = (520.0, 150.0);
+    let shape = |fit| Shape::picture(PictureId(53), rect, fit, 96.0, 56.0, rect.0, rect.1, 0.0);
+    let mut l = Layer::new();
+    l.shapes.push(shape(Fit::Shadow { x: 0.0, y: 0.0 }));
+    l.shapes.push(shape(Fit::Contain { x: 0.0, y: 0.0 }));
+    let scene = Scene::new(
+        Backdrop::Background,
+        vec![l],
+        tern_api::plane::Transfer::Sdr,
+        0.3,
+    );
+    let mut s = scene.clone();
+    p.resolve(&mut s);
+    p.pump(NOW);
+    // the answer is taken by the thread: nothing to upload and nothing drawn yet, and no
+    // second ask goes out for it meanwhile
+    assert_eq!(answer(&mut p, &lib, NOW), 0);
+    assert!(p.preparing());
+    assert!(!p.has_uploads());
+    assert!(upload(&mut p, NOW).is_empty());
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty());
+    let mut s = scene.clone();
+    p.resolve(&mut s);
+    assert!(pics_of(&s).is_empty());
+    // back from the thread: one upload carries the logo, that it is not opaque, and its
+    // shadow
+    assert!(p.settle(Duration::from_secs(20)));
+    assert!(!p.preparing());
+    assert!(!p.collect(), "nothing more to come");
+    let mut got = Vec::new();
+    p.upload(NOW, |tex, image, prepared| {
+        got.push((tex, image.clone(), prepared.clone()));
+        Ok(0.5)
+    });
+    assert_eq!(got.len(), 1);
+    let (_, image, prepared) = &got[0];
+    assert!(!prepared.opaque);
+    // the shadow the UI's thread made of it before, pixel for pixel
+    let made = crate::silhouette::shadow(image.width, image.height, &image.rgba);
+    assert!(made.is_some(), "a logo has a shadow");
+    assert_eq!(prepared.shadow, made);
+    // both shapes drawn from the frame it is uploaded in
+    let mut s = scene.clone();
+    p.resolve(&mut s);
+    assert_eq!(pics_of(&s).len(), 2);
+}
+
+#[test]
+fn a_picture_let_go_while_with_the_thread_is_dropped_when_it_comes_back() {
+    let lib = FakeLibrary::new();
+    let mut p = Pictures::threaded();
+    let mut s = scene_of(&[11], (242.0, 363.0));
+    p.resolve(&mut s);
+    p.pump(NOW);
+    assert_eq!(answer(&mut p, &lib, NOW), 0);
+    assert!(p.preparing());
+    // the core emptied its cache meanwhile: asked again, under a new id
+    p.reset();
+    assert!(!p.preparing());
+    let mut s = scene_of(&[11], (242.0, 363.0));
+    p.resolve(&mut s);
+    p.pump(NOW);
+    let again = asked(&mut p);
+    assert_eq!(again.len(), 1);
+    // the thread's picture belongs to the ask before the reset: not taken
+    let old = p
+        .preparer
+        .wait(Duration::from_secs(20))
+        .expect("the thread's");
+    assert!(!p.prepared(old));
+    assert!(!p.has_uploads());
+    // the new answer is prepared and uploaded as any
+    for (id, picture, w, h) in again {
+        let image = lib.picture(picture, w, h);
+        p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW);
+    }
+    assert!(p.settle(Duration::from_secs(20)));
+    assert_eq!(upload(&mut p, NOW).len(), 1);
+    // dropped with its thread idle: joined
+    drop(p);
 }

@@ -36,6 +36,7 @@ use crate::frost::blur_plan;
 use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
 use crate::paint::{FrameStats, GpuTime, Painter, Rendered};
+use crate::prepare::Prepared;
 use crate::render::Renderer;
 use crate::scene::{Backdrop, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
 use crate::still::{self, Still, Use};
@@ -1052,12 +1053,12 @@ impl Painter for Counter {
         }]
     }
 
-    fn upload(&mut self, tex: u32, image: &Image) -> Result<(), String> {
+    fn upload(&mut self, tex: u32, image: &Image, prepared: &Prepared) -> Result<(), String> {
         let mut log = self.0.borrow_mut();
         log.model.uploaded(tex, image);
         if let Some(gl) = log.gl.as_mut() {
             let t0 = Instant::now();
-            gl.upload(tex, image)?;
+            gl.upload(tex, image, prepared)?;
             log.upload_ms += t0.elapsed().as_secs_f64() * 1000.0;
         }
         Ok(())
@@ -2311,4 +2312,54 @@ fn scenes() {
     w.next(Next::Plane(PlaneEvent::Redraw));
     w.rest();
     dump("The wizard's Welcome", &w);
+}
+
+/// What `crate::prepare` takes off the UI's thread, on this machine: the look through a
+/// picture's pixels and a logo's shadow, the best of several runs each.
+#[test]
+#[ignore = "an audit: run it by name, in release, with --nocapture"]
+fn prepare_times() {
+    let lib = tern_api::library::fake::FakeLibrary::new();
+    let solid = |w: u32, h: u32| Image {
+        width: w,
+        height: h,
+        rgba: std::sync::Arc::new(vec![255u8; (w * h * 4) as usize]),
+    };
+    let logo = |w: u16, h: u16| lib.picture(tern_api::library::PictureId(53), w, h);
+    let mut cases: Vec<(String, Image)> = vec![
+        (
+            "a backdrop, 1920x1080, opaque".to_string(),
+            solid(1920, 1080),
+        ),
+        (
+            "a backdrop, 3840x2160, opaque".to_string(),
+            solid(3840, 2160),
+        ),
+        ("a poster, 484x726, opaque".to_string(), solid(484, 726)),
+    ];
+    for (w, h) in [(520, 150), (1040, 300)] {
+        if let Ok(image) = logo(w, h) {
+            cases.push((
+                format!("the fake's logo, {}x{}", image.width, image.height),
+                image,
+            ));
+        }
+    }
+    println!("| picture | opaque | shadow | ms (best of 20) |");
+    println!("|---|---|---|---|");
+    for (name, image) in cases {
+        let mut best = f64::MAX;
+        let mut last = None;
+        for _ in 0..20 {
+            let t0 = Instant::now();
+            let p = crate::prepare::prepare(&image);
+            best = best.min(t0.elapsed().as_secs_f64() * 1000.0);
+            last = Some(p);
+        }
+        let Some(p) = last else { continue };
+        let shadow = p
+            .shadow
+            .map_or("none".to_string(), |s| format!("{}x{}", s.width, s.height));
+        println!("| {name} | {} | {shadow} | {best:.3} |", p.opaque);
+    }
 }

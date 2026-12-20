@@ -31,6 +31,7 @@ use tern_api::library::{
     Image, Item, LibraryError, LibraryEvent, LibraryRequest, NotYet, PictureId, QueryId,
 };
 
+use crate::prepare::{Prepared, Preparer};
 use crate::scene::{Fit, PicKey, Scene, Shape};
 
 /// The GPU memory the pictures may take (RGBA8: width x height x 4 bytes each).
@@ -58,8 +59,10 @@ enum State {
     Fetching,
     /// The core was busy: asked again then.
     Retry(Duration),
-    /// Decoded, waiting its turn to be uploaded.
-    Decoded(Image),
+    /// Decoded, with the pictures' thread (`crate::prepare`), sent under this id.
+    Preparing(QueryId),
+    /// Decoded and prepared, waiting its turn to be uploaded.
+    Decoded(Image, Prepared),
     /// On the GPU, since `at` (a frame's time).
     Ready {
         tex: u32,
@@ -107,6 +110,8 @@ pub struct Pictures {
     freed: Vec<u32>,
     /// The pictures the last [`Pictures::upload`] put on the GPU.
     fresh: Vec<PicKey>,
+    /// Where a decoded picture is looked through before its upload.
+    preparer: Preparer<(QueryId, PicKey)>,
     pub stats: Stats,
 }
 
@@ -172,7 +177,24 @@ fn unfit(image: &Image) -> Option<String> {
 }
 
 impl Pictures {
+    /// A store whose pictures are prepared for the GPU on the calling thread, in the turn
+    /// their answer comes (the tests').
     pub fn new() -> Pictures {
+        Pictures::with(Preparer::inline())
+    }
+
+    /// A store whose pictures are prepared on a thread of its own (`crate::prepare`), which
+    /// ends with the store.
+    pub fn threaded() -> Pictures {
+        let (preparer, why) = Preparer::threaded(ASKED_AT_ONCE);
+        let mut p = Pictures::with(preparer);
+        if let Some(why) = why {
+            p.once("thread", format!("{why}: prepared on the UI's thread"));
+        }
+        p
+    }
+
+    fn with(preparer: Preparer<(QueryId, PicKey)>) -> Pictures {
         Pictures {
             entries: HashMap::new(),
             queries: HashMap::new(),
@@ -186,6 +208,7 @@ impl Pictures {
             said: Vec::new(),
             freed: Vec::new(),
             fresh: Vec::new(),
+            preparer,
             stats: Stats::default(),
         }
     }
@@ -223,7 +246,8 @@ impl Pictures {
                 | State::Asked(_)
                 | State::Fetching
                 | State::Retry(_)
-                | State::Decoded(_)
+                | State::Preparing(_)
+                | State::Decoded(..)
                 | State::Missing => None,
             })
             .collect();
@@ -265,7 +289,8 @@ impl Pictures {
                 | State::Asked(_)
                 | State::Fetching
                 | State::Retry(_)
-                | State::Decoded(_)
+                | State::Preparing(_)
+                | State::Decoded(..)
                 | State::Missing,
             )
             | None => 0.0,
@@ -407,7 +432,7 @@ impl Pictures {
         let asked = self
             .entries
             .values()
-            .filter(|e| matches!(e.state, State::Asked(_)))
+            .filter(|e| matches!(e.state, State::Asked(_) | State::Preparing(_)))
             .count();
         let room = ASKED_AT_ONCE.saturating_sub(asked);
         if room == 0 {
@@ -442,10 +467,20 @@ impl Pictures {
     }
 
     /// An answer for `key` (asked under `id`), at `now`: whether a picture came.
-    fn answered(&mut self, key: PicKey, image: Result<Image, LibraryError>, now: Duration) -> bool {
+    fn answered(
+        &mut self,
+        id: QueryId,
+        key: PicKey,
+        image: Result<Image, LibraryError>,
+        now: Duration,
+    ) -> bool {
         let state = match image {
             Ok(img) => match unfit(&img) {
-                None => State::Decoded(img),
+                // looked through off this thread where there is one for it
+                None => match self.preparer.give((id, key), img) {
+                    Some((_, img, prepared)) => State::Decoded(img, prepared),
+                    None => State::Preparing(id),
+                },
                 Some(why) => {
                     self.once("unfit", format!("a picture can't be a texture ({why})"));
                     State::Missing
@@ -465,7 +500,7 @@ impl Pictures {
                 | LibraryError::Playback(_),
             ) => State::Missing,
         };
-        let came = matches!(state, State::Decoded(_));
+        let came = matches!(state, State::Decoded(..));
         if let Some(e) = self.entries.get_mut(&key) {
             e.state = state;
         }
@@ -488,7 +523,7 @@ impl Pictures {
                 {
                     return false;
                 }
-                self.answered(key, image.clone(), now)
+                self.answered(*id, key, image.clone(), now)
             }
             LibraryEvent::PictureReady { picture } => {
                 for (k, e) in self.entries.iter_mut() {
@@ -509,7 +544,7 @@ impl Pictures {
                 let Some(key) = self.queries.remove(id) else {
                     return false;
                 };
-                self.answered(key, Err(*refusal), now)
+                self.answered(*id, key, Err(*refusal), now)
             }
             LibraryEvent::Row { .. }
             | LibraryEvent::All { .. }
@@ -573,7 +608,54 @@ impl Pictures {
     pub fn has_uploads(&self) -> bool {
         self.entries
             .values()
-            .any(|e| matches!(e.state, State::Decoded(_)))
+            .any(|e| matches!(e.state, State::Decoded(..)))
+    }
+
+    /// Whether a picture is with the pictures' thread: the loop looks again shortly
+    /// ([`Pictures::collect`]), the thread having no way to wake it.
+    pub fn preparing(&self) -> bool {
+        self.entries
+            .values()
+            .any(|e| matches!(e.state, State::Preparing(_)))
+    }
+
+    /// The pictures the thread has finished taken back, each to wait its turn to be
+    /// uploaded; one whose entry was let go or asked again meanwhile is dropped. Whether
+    /// any came.
+    pub fn collect(&mut self) -> bool {
+        let mut came = false;
+        while let Some(done) = self.preparer.take() {
+            came |= self.prepared(done);
+        }
+        came
+    }
+
+    /// A picture back from the thread: whether it is still the one waited for.
+    fn prepared(
+        &mut self,
+        ((id, key), image, prepared): ((QueryId, PicKey), Image, Prepared),
+    ) -> bool {
+        match self.entries.get_mut(&key) {
+            Some(e) if e.state == State::Preparing(id) => {
+                e.state = State::Decoded(image, prepared);
+                true
+            }
+            Some(_) | None => false,
+        }
+    }
+
+    /// Waits (the tests') until the thread has given back every picture it has, up to
+    /// `timeout` each: whether any came.
+    #[cfg(test)]
+    pub fn settle(&mut self, timeout: Duration) -> bool {
+        let mut came = false;
+        while self.preparing() {
+            let Some(done) = self.preparer.wait(timeout) else {
+                break;
+            };
+            came |= self.prepared(done);
+        }
+        came
     }
 
     /// Up to [`UPLOADS_PER_FRAME`] pictures uploaded through `upload` (the texture's number,
@@ -582,12 +664,12 @@ impl Pictures {
     pub fn upload(
         &mut self,
         now: Duration,
-        mut upload: impl FnMut(u32, &Image) -> Result<f64, String>,
+        mut upload: impl FnMut(u32, &Image, &Prepared) -> Result<f64, String>,
     ) -> bool {
         let mut waiting: Vec<(u64, PicKey)> = self
             .entries
             .iter()
-            .filter(|(_, e)| matches!(e.state, State::Decoded(_)))
+            .filter(|(_, e)| matches!(e.state, State::Decoded(..)))
             .map(|(k, e)| (e.used, *k))
             .collect();
         waiting.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.picture.cmp(&b.1.picture)));
@@ -597,12 +679,13 @@ impl Pictures {
             let Some(e) = self.entries.get_mut(&key) else {
                 continue;
             };
-            let State::Decoded(image) = std::mem::replace(&mut e.state, State::Missing) else {
+            let State::Decoded(image, prepared) = std::mem::replace(&mut e.state, State::Missing)
+            else {
                 continue;
             };
             let tex = self.next_tex;
             self.next_tex = self.next_tex.wrapping_add(1).max(1);
-            match upload(tex, &image) {
+            match upload(tex, &image, &prepared) {
                 Ok(ms) => {
                     e.state = State::Ready {
                         tex,
@@ -665,7 +748,8 @@ impl Pictures {
                 | State::Asked(_)
                 | State::Fetching
                 | State::Retry(_)
-                | State::Decoded(_)
+                | State::Preparing(_)
+                | State::Decoded(..)
                 | State::Missing => None,
             })
             .collect();
@@ -707,7 +791,8 @@ impl Pictures {
                 State::Wanted
                 | State::Asked(_)
                 | State::Fetching
-                | State::Decoded(_)
+                | State::Preparing(_)
+                | State::Decoded(..)
                 | State::Ready { .. }
                 | State::Missing => None,
             })

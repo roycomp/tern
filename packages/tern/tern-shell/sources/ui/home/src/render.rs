@@ -51,6 +51,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use tern_api::library::Image;
+
+use crate::prepare::Prepared;
 use tern_api::plane::Transfer;
 use tern_api::plane::gpu::{BufferId, BufferSet};
 
@@ -1392,33 +1394,23 @@ impl Painter for Renderer {
         self.by_pass = on;
     }
 
-    fn upload(&mut self, tex: u32, image: &Image) -> Result<(), String> {
+    fn upload(&mut self, tex: u32, image: &Image, prepared: &Prepared) -> Result<(), String> {
         self.gl.take_error();
+        // the picture and its shadow together: a logo never shows without it
         let t = Texture::with_pixels(&self.gl, (image.width, image.height), &image.rgba)?;
-        let opaque = image
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .fold(255u8, |m, p| m & p[3])
-            == 255;
-        let shadow = if opaque {
-            None
-        } else {
-            match crate::silhouette::shadow(image.width, image.height, &image.rgba) {
-                Some(sh) => Some(Texture::with_pixels(
-                    &self.gl,
-                    (sh.width, sh.height),
-                    &sh.rgba,
-                )?),
-                None => None,
-            }
+        let shadow = match &prepared.shadow {
+            Some(sh) => Some(Texture::with_pixels(
+                &self.gl,
+                (sh.width, sh.height),
+                &sh.rgba,
+            )?),
+            None => None,
         };
         self.pictures.insert(
             tex,
             Picture {
                 tex: t,
-                opaque,
+                opaque: prepared.opaque,
                 shadow,
             },
         );

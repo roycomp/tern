@@ -19,6 +19,7 @@ pub fn pad(h: u32) -> u32 {
 /// A picture's shadow: `w` by `h` RGBA (premultiplied white, the picture's alpha blurred),
 /// covering the picture and [`pad`] of its height around it; none for an empty picture or
 /// one whose pixels don't match its size.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shadow {
     pub width: u32,
     pub height: u32,

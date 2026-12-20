@@ -73,7 +73,12 @@ impl Painter for Recorder {
         }]
     }
 
-    fn upload(&mut self, tex: u32, image: &tern_api::library::Image) -> Result<(), String> {
+    fn upload(
+        &mut self,
+        tex: u32,
+        image: &tern_api::library::Image,
+        _: &crate::prepare::Prepared,
+    ) -> Result<(), String> {
         let mut log = self.0.borrow_mut();
         log.uploads.push((tex, image.width, image.height));
         Ok(())
@@ -2095,6 +2100,40 @@ fn a_collection_and_a_film_s_versions_through_the_core() {
     r.turn();
     assert!(r.asked_to_play(plain));
     assert!(!r.asked_to_play(bay.id));
+}
+
+#[test]
+fn pictures_with_their_thread_are_looked_for_shortly_and_drawn_once_back() {
+    let mut r = Rig::new();
+    // as the program has it: pictures prepared on their own thread
+    r.front.pictures = crate::pictures::Pictures::threaded();
+    // up to 20 s of the machine's time for the thread; the display's clock is the test's
+    let mut waited = false;
+    for _ in 0..10_000 {
+        r.frame();
+        if r.front.pictures.preparing() {
+            // nothing wakes the loop for the thread: it looks again within milliseconds
+            let wait = r.front.wait(r.now());
+            assert!(wait <= Duration::from_millis(16), "{wait:?}");
+            waited = true;
+            std::thread::sleep(Duration::from_millis(2));
+        } else if !r.front.busy() {
+            break;
+        }
+    }
+    assert!(waited, "no picture went to the thread");
+    assert!(!r.front.pictures.preparing());
+    let log = r.log.borrow();
+    assert!(!log.uploads.is_empty());
+    assert!(log.frames.len() * 2 >= log.uploads.len());
+    let scene = log.scene.as_ref().expect("a frame");
+    let posters = scene
+        .layers
+        .iter()
+        .flat_map(|l| &l.shapes)
+        .filter(|s| s.pic.is_some_and(|p| p.tex != 0))
+        .count();
+    assert!(posters >= 2, "{posters}");
 }
 
 mod pacing;

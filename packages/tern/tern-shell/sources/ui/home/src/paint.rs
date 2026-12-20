@@ -11,6 +11,7 @@ use std::os::fd::OwnedFd;
 use tern_api::library::Image;
 use tern_api::plane::gpu::{BufferId, BufferSet};
 
+use crate::prepare::Prepared;
 use crate::scene::Scene;
 
 /// What came of a frame's GL work.
@@ -87,8 +88,10 @@ pub trait Painter {
         let _ = on;
     }
 
-    /// A library picture (premultiplied RGBA) made texture `tex` (`crate::pictures`).
-    fn upload(&mut self, tex: u32, image: &Image) -> Result<(), String>;
+    /// A library picture (premultiplied RGBA) made texture `tex` (`crate::pictures`), with
+    /// what was worked out of its pixels beforehand (`crate::prepare`): whether it is
+    /// opaque, and a logo's shadow, which goes to the GPU in the same call.
+    fn upload(&mut self, tex: u32, image: &Image, prepared: &Prepared) -> Result<(), String>;
 
     /// Texture `tex` let go (none of that number: nothing).
     fn free(&mut self, tex: u32);
@@ -118,7 +121,7 @@ impl Painter for NoGl {
         Vec::new()
     }
 
-    fn upload(&mut self, _: u32, _: &Image) -> Result<(), String> {
+    fn upload(&mut self, _: u32, _: &Image, _: &Prepared) -> Result<(), String> {
         Err("no GL".to_string())
     }
 

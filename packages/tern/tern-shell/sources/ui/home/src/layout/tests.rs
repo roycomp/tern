@@ -877,7 +877,7 @@ fn with_pictures(h: &Home, v: &View, f: &Fonts) -> crate::pictures::Pictures {
             }
         }
         while p.has_uploads() {
-            p.upload(NOW, |_, _| Ok(0.0));
+            p.upload(NOW, |_, _, _| Ok(0.0));
         }
     }
     p
@@ -2949,7 +2949,7 @@ fn backdrop_frame(
     }
     *pending = keep;
     while p.has_uploads() {
-        p.upload(t, |_, _| Ok(0.0));
+        p.upload(t, |_, _, _| Ok(0.0));
     }
     s.background
         .iter()
