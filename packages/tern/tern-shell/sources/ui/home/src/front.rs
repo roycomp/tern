@@ -2,24 +2,29 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! Home as the core runs it, apart from the threads and GL: the link's events and the GPU
-//! plane's, turned into Home's decisions, requests to the core and frames. One frame is in
-//! flight at a time: drawn for the display's next flip (its time predicted from the last flip
-//! and the period, so motion follows the display's own clock), submitted with its fence, and
-//! the next drawn once the core says it is on screen (`Shown`) or gone (`Released`). Frames
-//! are drawn only while something changed or moves; at rest nothing is drawn. While a file
+//! plane's, turned into Home's decisions, requests to the core and frames. A frame is drawn
+//! for one flip of the display (its time predicted from the last flip and the period, so
+//! motion follows the display's own clock) and submitted with its fence. Usually one is in
+//! flight at a time, the next drawn once the core says it is on screen (`Shown`) or gone
+//! (`Released`); where a frame takes more than a period and the GPU's own part fits one, the
+//! next is drawn while that one still waits for its flip and handed over when it is shown
+//! (`crate::pace`, which decides both). Frames are drawn only while something changed or
+//! moves; at rest nothing is drawn. While a file
 //! plays the plane shows only the player's overlay, its thin bar and messages, and is taken
 //! off when they are gone.
 //!
 //! The library's pictures (`crate::pictures`) are uploaded at the start of a frame, at most
-//! two a frame, each timed; a frame is drawn while pictures wait to be uploaded or fade in.
+//! two a frame, each timed, and a frame is drawn between two rounds of them; a frame is drawn
+//! while pictures wait to be uploaded or fade in.
 //!
 //! A frame that would hold exactly what the last one drawn held is not drawn (`Scene` is
 //! compared as data): whatever made Home look again (an item changed off screen, a setting
 //! that changes nothing seen), a still Home draws nothing. A frame is aimed at the first flip
-//! it can make: its GPU time is reckoned from the last frames' (their largest, and the CPU's),
-//! and a frame that can't be finished before the next flip is drawn for the one after
-//! (`Target::Flip`), its motion timed for it, so the core counts late only a frame that broke
-//! its own reckoning.
+//! it can make: what it takes is reckoned from the last frames (the second largest of their
+//! GPU figures, which hold the renderer's CPU time, and the layout's time before them:
+//! `crate::pace`), and a frame that can't be finished before the next flip is drawn for the
+//! one after (`Target::Flip`), its motion timed for it, so the core counts late only a frame
+//! that broke its own reckoning.
 //!
 //! Every ten seconds in which frames were drawn, a `gpu-home:` line says how smooth they were:
 //! frames drawn (how many of them ahead, `crate::pace`) and shown, frames not drawn as nothing

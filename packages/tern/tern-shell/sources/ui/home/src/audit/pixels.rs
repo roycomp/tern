@@ -5,7 +5,7 @@
 //! (`Renderer::offscreen`, the path a lent buffer takes) and hashed, so that a change meant
 //! to cost less can be shown to draw the very same pixels. A test only, run by name; it
 //! needs this machine's GL, and its record holds for this machine's driver alone (it is
-//! kept under `docs/logs/`, which git ignores).
+//! kept outside the repository, where `AUDIT_PIXELS_FILE` says).
 //!
 //! ```text
 //! AUDIT_PIXELS=record tools/tern/cargo.sh test --release -q -p tern-home-ui \

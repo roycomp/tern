@@ -2,7 +2,7 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The library's pictures on the GPU (posters, backdrops, logos, stills), as data: which are
-//! wanted, asked of the core, decoded, uploaded, shown and let go. No GL here: the front
+//! wanted, asked of the core, decoded, prepared, uploaded, shown and let go. No GL here: the front
 //! hands what is to be uploaded to the painter ([`Pictures::upload`]) and frees what is let
 //! go ([`Pictures::evict`]); the textures are named by numbers of the store's own.
 //!
@@ -17,9 +17,14 @@
 //!   `NotYet` (being fetched) waits for the core's `PictureReady` and is asked again;
 //!   `NoPicture` is not asked again until the item's pictures change (`ItemChanged`); a busy
 //!   core is asked again [`RETRY_AFTER`] later.
-//! - **Uploaded** at most [`UPLOADS_PER_FRAME`] a frame (the front times them), so a row of
-//!   new posters scrolling in never holds up a frame; each fades in over [`FADE_IN`] from the
-//!   frame it was uploaded for.
+//! - **Prepared** off the loop (`crate::prepare`): what an upload needs besides the core's
+//!   pixels (a backdrop's levels of detail) is made by the pictures' own thread, one picture
+//!   at a time, and collected at the loop's next turn ([`Pictures::collect`]); the tests'
+//!   store prepares in line ([`Pictures::new`]).
+//! - **Uploaded** at most [`UPLOADS_PER_FRAME`] a frame (the front times them, and draws a
+//!   frame between two rounds), so a row of new posters scrolling in never holds up a frame;
+//!   each fades in over [`FADE_IN`] from the flip of the frame that first takes it
+//!   ([`Pictures::restamp`]).
 //! - **Kept** while they fit [`BUDGET_BYTES`] of GPU memory (RGBA, 4 bytes a pixel); past it
 //!   the least recently drawn go first, never one the current frame draws.
 

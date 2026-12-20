@@ -2,8 +2,7 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! Where everything goes: Home and its view made into a [`Scene`], on the 1080p frame
-//! (docs/ui/design.md; the look in docs/logs/2026-12-15-home-v1.md until docs/ui/design.md
-//! takes it). Top to bottom: the bar (Search, Movies, TV, Explore at the left; Settings and
+//! (docs/ui/design.md). Top to bottom: the bar (Search, Movies, TV, Explore at the left; Settings and
 //! Power at the right), then the tab: on Movies and TV the hero (an item's title, its details,
 //! Play and Details) and the library's rows of tiles, or what the shelf waits for; on Search
 //! a pane, on Explore the places. A shelf's full list (`full`) or the folder browser

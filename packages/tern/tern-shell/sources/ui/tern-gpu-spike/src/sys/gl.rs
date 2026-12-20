@@ -177,9 +177,12 @@ functions! {
 
 /// What the wrapper last bound in its context (0: nothing, as a new context has it): a bind
 /// of what is bound already is not sent again. It holds because every bind of these goes
-/// through the wrapper (one `Gl` to a context, and nothing else calls into it), and because
-/// a name that is deleted is forgotten here as GL forgets it, so that the same number given
-/// out again is bound again.
+/// through the wrapper: there is one `Gl` to a context ([`Gl::load`] fails on a context that
+/// has one, `Context::claim_gl`), a context is current on one thread from its making to its
+/// drop (`egl::Context`), and nothing else calls into it; and because a name that is deleted
+/// is forgotten here as GL forgets it, so that the same number given out again is bound
+/// again. The SAFETY comments below that say "bound" (a mesh's array, a texture or a
+/// framebuffer just made) rest on this.
 #[derive(Default)]
 struct Bound {
     program: Cell<GLuint>,
@@ -191,7 +194,8 @@ struct Bound {
 }
 
 /// GLES on the current context. Holds the context, so the context outlives every GL object
-/// (each holds its `Gl`). One `Gl` to a context: it remembers what it bound ([`Bound`]).
+/// (each holds its `Gl`). One `Gl` to a context, enforced by [`Gl::load`]: it remembers what
+/// it bound ([`Bound`]).
 pub struct Gl {
     f: Core,
     image: Option<ImageTarget>,
@@ -203,9 +207,20 @@ pub struct Gl {
 }
 
 impl Gl {
+    /// The context's one `Gl`. An error on a context that has one already (until that one
+    /// is dropped): two would each skip binds the other had undone ([`Bound`]).
     pub fn load(ctx: &Rc<Context>) -> Result<Rc<Gl>, String> {
+        if !ctx.claim_gl() {
+            return Err("GL is loaded on this context already".to_string());
+        }
         let egl = ctx.display().egl();
-        let f = Core::load(&|n| egl.gl_symbol(n))?;
+        let f = match Core::load(&|n| egl.gl_symbol(n)) {
+            Ok(f) => f,
+            Err(e) => {
+                ctx.release_gl();
+                return Err(e);
+            }
+        };
         let mut n: GLint = 0;
         // SAFETY: the context is current (Context::create_current); `n` is a valid
         // out-pointer for one integer.
@@ -238,6 +253,12 @@ impl Gl {
             bound: Bound::default(),
             _ctx: Rc::clone(ctx),
         }))
+    }
+
+    /// The context it is loaded on.
+    #[allow(dead_code)] // Home's tests (ui/home)
+    pub fn context(&self) -> &Rc<Context> {
+        &self._ctx
     }
 
     /// `id` made the program in use, unless it is.
@@ -389,6 +410,7 @@ impl Drop for Gl {
         // SAFETY: current context (the context is dropped after this, as `_ctx` is a field);
         // one valid name.
         unsafe { (self.f.glDeleteVertexArrays)(1, &self.empty_vao) };
+        self._ctx.release_gl();
     }
 }
 
@@ -596,7 +618,8 @@ impl Texture {
     }
 
     fn params(&self) {
-        // SAFETY: current context, the texture bound by `create`; plain values (linear
+        // SAFETY: current context, the texture bound by `create` (through this context's
+        // one `Gl`: `Bound`); plain values (linear
         // filtering and clamping are what an external texture allows too).
         unsafe {
             (self.gl.f.glTexParameteri)(self.target, TEXTURE_MIN_FILTER, LINEAR);
@@ -656,7 +679,8 @@ impl Texture {
         }
         let t = Texture::new(gl, size, TexFormat::Rgba8)?;
         let (w, h) = (size_i32(size.0)?, size_i32(size.1)?);
-        // SAFETY: current context, the texture bound by `new`; `rgba` holds w*h*4 bytes
+        // SAFETY: current context, the texture bound by `new` (through this context's one
+        // `Gl`: `Bound`); `rgba` holds w*h*4 bytes
         // (checked), which is what GL reads for RGBA/UNSIGNED_BYTE rows with alignment 1.
         unsafe {
             (gl.f.glPixelStorei)(UNPACK_ALIGNMENT, 1);
@@ -992,9 +1016,10 @@ impl Mesh {
             return;
         }
         self.gl.bind_vertex_array(self.vao);
-        // SAFETY: current context; the mesh's array, bound, reads only its own buffer, which
-        // holds at least `vertices` whole vertices of `stride` floats (upload), so no
-        // attribute of any drawn vertex lies past its end.
+        // SAFETY: current context; the mesh's array is the one bound (the line above; the
+        // bind is skipped only where this context's one `Gl` bound it last: `Bound`) and
+        // reads only its own buffer, which holds at least `vertices` whole vertices of
+        // `stride` floats (upload), so no attribute of any drawn vertex lies past its end.
         unsafe { (self.gl.f.glDrawArrays)(TRIANGLES, 0, self.vertices) };
     }
 
@@ -1013,9 +1038,11 @@ impl Mesh {
             return;
         }
         self.gl.bind_vertex_array(self.vao);
-        // SAFETY: current context; the mesh's array, bound, reads only its own buffer, which
-        // holds `vertices` whole vertices (upload), and `first + count` is within them
-        // (checked above), so no attribute of any drawn vertex lies past its end.
+        // SAFETY: current context; the mesh's array is the one bound (the line above; the
+        // bind is skipped only where this context's one `Gl` bound it last: `Bound`) and
+        // reads only its own buffer, which holds `vertices` whole vertices (upload), and
+        // `first + count` is within them (checked above), so no attribute of any drawn
+        // vertex lies past its end.
         unsafe { (self.gl.f.glDrawArrays)(TRIANGLES, first, count) };
     }
 }

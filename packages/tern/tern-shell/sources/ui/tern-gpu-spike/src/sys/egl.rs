@@ -538,6 +538,8 @@ thread_local! {
 pub struct Context {
     display: Rc<Display>,
     ctx: NonNull<c_void>,
+    /// A `gl::Gl` is loaded on it (one to a context: [`Context::claim_gl`]).
+    gl_loaded: Cell<bool>,
 }
 
 impl Context {
@@ -589,7 +591,20 @@ impl Context {
         Ok(Rc::new(Context {
             display: Rc::clone(display),
             ctx,
+            gl_loaded: Cell::new(false),
         }))
+    }
+
+    /// The context takes its one `gl::Gl`: false where it has one already. The wrapper
+    /// remembers what it bound in the context and skips a bind of the same again, which
+    /// holds only while every bind goes through that one wrapper.
+    pub(super) fn claim_gl(&self) -> bool {
+        !self.gl_loaded.replace(true)
+    }
+
+    /// Its `gl::Gl` is gone: another may be loaded.
+    pub(super) fn release_gl(&self) {
+        self.gl_loaded.set(false);
     }
 
     pub fn display(&self) -> &Rc<Display> {

@@ -176,13 +176,13 @@ impl Target {
     }
 }
 
-/// The frame's size divided by `d`, rounded up.
 /// The floats a vertex buffer holding `len` is uploaded at: whole pages (1024 floats are
 /// 4096 bytes), one at least.
 pub(crate) fn paged(len: usize) -> usize {
     len.max(1).next_multiple_of(1024)
 }
 
+/// The frame's size divided by `d`, rounded up.
 fn part(d: u32) -> (u32, u32) {
     ((VIEW_W as u32).div_ceil(d), (VIEW_H as u32).div_ceil(d))
 }
@@ -358,6 +358,11 @@ impl Renderer {
     /// its own: the audit draws the same frames with both and compares them
     /// (`crate::audit`). They share the thread, the context and what the wrapper remembers
     /// of its binds.
+    #[cfg(test)]
+    pub(crate) fn second_gl(&self) -> Result<(), String> {
+        Gl::load(self.gl.context()).map(|_| ())
+    }
+
     #[cfg(test)]
     pub(crate) fn twin(&self, fonts: &Fonts) -> Result<Renderer, String> {
         Renderer::on(Rc::clone(&self.display), Rc::clone(&self.gl), fonts).map(|(r, _)| r)

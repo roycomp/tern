@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The performance audit's harness (docs/logs/2026-12-20-ui-perf-audit.md): NOT part of the
-//! program, a test module only. It drives the front (`crate::front`) through scripted
+//! The performance audit's harness: NOT part of the program, a test module only. It drives the front (`crate::front`) through scripted
 //! scenarios against the API's fake core and fake display, with a painter that goes through
 //! a frame exactly as `crate::render` does (`Renderer::draw`), as data, and counts what the
 //! frame asks of the GPU and of the CPU: fill by pass and by shader, texture reads, render
@@ -51,8 +50,10 @@ use heap::heap;
 
 // ---- what a frame costs, as data ----
 
-/// Uniform slots of each program's fragment shader as V3D compiles it
-/// (docs/logs/2026-12-20-v3d-shaderdb.md): the uniform stream written per draw call.
+/// Uniform slots of each program's fragment shader as V3D compiles it (Mesa 26.3.1's
+/// compiler run over the shaders on the build machine, 2026-12-20; the figures are kept
+/// here, the run's output is not in the repository): the uniform stream written per draw
+/// call.
 fn uniforms(prog: &str) -> u64 {
     match prog {
         "shape" => 444,
@@ -2672,6 +2673,27 @@ fn dump(label: &str, r: &Rig) {
 
 /// The scenes behind the numbers: `tools/tern/cargo.sh test -q -p tern-home-ui audit::scenes
 /// -- --ignored --nocapture`.
+/// One `Gl` to a context (`sys::gl::Bound`): a second load on the renderer's context fails
+/// while the renderer has its own, and a renderer made after it is gone loads again.
+#[test]
+#[ignore = "needs GL on this machine: run by name"]
+fn one_gl_to_a_context() {
+    let fonts = Fonts::load().expect("the baked fonts");
+    let (r, _) = Renderer::new(&fonts).expect("a renderer");
+    let second = r.second_gl();
+    assert!(
+        second.as_ref().is_err_and(|e| e.contains("already")),
+        "{second:?}"
+    );
+    // the renderer's twin draws through the same `Gl`, not a second one
+    let twin = r.twin(&fonts).expect("a twin");
+    drop(twin);
+    assert!(r.second_gl().is_err());
+    drop(r);
+    let (r, _) = Renderer::new(&fonts).expect("a renderer after the first is gone");
+    assert!(r.second_gl().is_err());
+}
+
 #[test]
 #[ignore = "the audit's scene dumps: run by name"]
 fn scenes() {
