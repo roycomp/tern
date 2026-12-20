@@ -942,14 +942,15 @@ time, so a frame that takes long never bends a curve: it only decides which flip
 
 The shapes are drawn with a program for each group of kinds (shadows, fills and progress
 bars; pictures and stand-in art; glass; ratings) and for each curve of the output (sRGB, PQ,
-HLG), the plain pictures and the text with one a curve: 18 small programs and three
-full-screen ones, where one program switched on the kind and the curve for every pixel. On
+HLG), the plain pictures, the glass's flat inside (the candidates' `parts` and `once`) and
+the text with one a curve: 21 small programs and three full-screen ones, where one program
+switched on the kind and the curve for every pixel. On
 the Pi 5 that is 6.09 ms of GPU a frame against 7.39 (2970 frames of every screen at 1080p,
 none differing by a pixel). The driver compiles a program when it is first drawn with, so
 each is drawn once, covering nothing, before a moving frame can need it: sRGB's and the
 full-screen ones before the first frame (the first frame and every capture draw with them),
 PQ's and HLG's once Home first rests after it, one each time the loop turns with nothing to
-draw (twelve turns, one straight after the other; a key pressed meanwhile waits for one
+draw (fourteen turns, one straight after the other; a key pressed meanwhile waits for one
 program). None is made while frames are drawn or while a file plays with nothing over it:
 they wait for Home's next rest, and the loop does not turn for them meanwhile. A frame that
 needs a curve's programs before that (the display in HDR from the start) makes them itself
@@ -1009,8 +1010,49 @@ A turn that was not made ready (a key within a few refreshes of arriving on the 
 blur off, a backdrop cross-fading beneath) is drawn the shipped way, whole.
 `ui/home/src/once.rs`, `render.rs` ("a pane's turn"), `front.rs`.
 
+### The setup wizard's turns: candidates (2026-12-20)
+
+How the wizard and Settings' pane turn into each other today (what ships, and what the
+candidates keep): Continue on the TV takes the wizard's own pane away at once and Settings'
+pane rises in at its opacity `s` over its scrim (0.45 of black at `s`); Home's page shows
+beneath at `(1 - s)(1 - w)` (`w` the wizard's own opacity, falling as `s` rises), up to a
+quarter mid-turn, and its bars at `1 - max(w, s)`, up to a half. The way back (Back from
+the TV's first part, on to SSH from its last) draws Settings' pane going and the wizard's
+own coming, both, over the same flash of Home and its bars (which come in at once and fade).
+
+On the Pi 5 the way onto the TV took 21.9 ms of GPU at worst (22 frames of 51 over a
+flip; 1080p SDR, round 3): per frame of the turn the pane's capture (what is beneath it
+drawn again and blurred, about 4.5 ms with the small ones), the scrim (a screen of fill,
+about 3.3), the pane's glass (0.73 of a screen, about 8.4), its shadow, Home's faded
+layers and the rows. The way back draws two of each (about twice the fill; never measured
+on the box before round 5's audit).
+
+Two candidates, off in what ships (`AUDIT_CANDIDATE`), to be measured on the box:
+
+- **`once-wizard`**: `once` for these turns. What lies beneath Settings' pane is one layer
+  over another at two opacities (the page at its share, the bars at theirs), so its blur
+  is a bilinear mix of four pictures made ahead while nothing moves: the ground alone
+  (not made where it is the generated background, which is black), with the bars, with the
+  page, with both. They are made while the wizard shows (one a turn of the loop; the
+  page's pictures are asked for then, though the page is hidden). On the build machine the
+  frames of the way onto the TV differ from today's inside the pane's glass only, by 2 of
+  255 at most; the way back's by 3 (its Settings pane is laid from the mix, the wizard's own
+  pane is drawn as today). Pictures: docs/logs/2026-12-20-wizard-turn/ (local).
+- **`parts`**: any box-like glass's flat inside drawn by the small program in every frame,
+  its rim by the glass's, from the shape's own vertices under scissors: the same
+  arithmetic, 1 of 255 apart in a few pixels a frame on the build machine's driver.
+
+`ui/home/src/once.rs` (`Picture`), `render.rs` (`lay_turn`, `glass_in_parts`), `layout.rs`.
+
 ## Open, for the user
 
+- **The wizard's turns onto Settings' pane and back** (2026-12-20): the wizard's pane
+  vanishes at once and Settings' rises in over a dim flash of Home's page (up to a
+  quarter) and its bars (up to a half; on the way back they come in at once and fade).
+  One pane that stays, its content changing as the wizard's own steps do (the scrim going
+  from 0.55 to 0.45), would look calmer and cost what a step does (about 4 ms of the Pi 5's
+  GPU a frame, where the way onto the TV takes 22 and the way back about twice that): to
+  choose.
 - **A show's information** (2026-12-18): a film's screen shows its people and file under its buttons; a show's screen is its seasons and episodes list and has no place for its
   creators and cast yet. Where should they go (a part above the seasons, an Info key)?
 
