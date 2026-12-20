@@ -3204,3 +3204,11 @@ for a new session now says `CLAUDE.md` is already loaded.
   `systemMessage` (shown to the user) and `additionalContext` (read by Claude), and renames the
   file only once `jq` succeeded. Checked in a real `claude` under tmux: the note shows at start
   and after `/clear`. Claude Code caps each of the two strings at 10,000 characters.
+
+## 2026-12-20 — /team
+
+- `/team` prints a table of the project's subagents: responsibility, model, effort.
+  `.claude/skills/team/team.sh` reads them from the frontmatter of `.claude/agents/*.md` (the
+  responsibility is the description's first clause), so the table never needs updating by hand;
+  `SKILL.md` (user-invoked only) has Claude repeat its output. Checked with a real
+  `claude -p "/team"`.

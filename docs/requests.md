@@ -874,3 +874,9 @@ After trying image `bac9910-home`:
 - "i am not seeing anything get pasted in, but the handoff note does get renamed from
   handoff-next.md to handoff-last.md. fix this. it should also get picked up when i launch
   claude again, but again nothing gets pasted, it only gets renamed." (Done.)
+
+## 2026-12-20 — /team
+
+- "make a command called `/team` which just prints a table of the subagents in the current
+  project, one line about their responsibility, their set model and effort."
+  (Done.)

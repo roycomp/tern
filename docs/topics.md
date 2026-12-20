@@ -102,6 +102,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Cheaper knowledge-base writes: shell appends, no reading the big files | `journal.md:2507` 2026-12-17 — Cheaper knowledge-base writes | [README: writing the KB cheaply](README.md#writing-the-knowledge-base-cheaply) | |
 | A smaller start for new sessions: trimmed agent descriptions and README, connectors off | `journal.md:2518` 2026-12-17 — A smaller start for new sessions | [README](README.md) | |
 | The 2026-12-17 late-evening handoff | `journal.md:2533` 2026-12-17 — A second handoff | [handoff.md](handoff.md) | |
+| /team: table of the subagents with model and effort | `journal.md:3208` 2026-12-20 — /team | — | — |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |
