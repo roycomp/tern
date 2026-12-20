@@ -133,6 +133,8 @@ struct Cost {
     /// `fill`.
     rest_copies: u32,
     rest_fill: f64,
+    /// How long the real renderer's copies took, sent and waited for (ms; the timings).
+    rest_ms: f64,
     shapes: u32,
     glyphs: u32,
     sheets: u32,
@@ -1233,11 +1235,20 @@ impl Painter for Counter {
         if log.stopped.is_some() {
             return Ok(());
         }
+        // waited for: what the GPU draws at rest is in no frame's time (on the box the
+        // next key comes a long while after); how long it took is said beside the frames
+        let t0 = Instant::now();
+        let log = &mut *log;
         if let Some(gl) = log.gl.as_mut() {
             gl.at_rest(scene)?;
+            gl.wait_for_the_copy()?;
+            if log.model.pending.rest_copies > 0 {
+                log.model.pending.rest_ms += t0.elapsed().as_secs_f64() * 1000.0;
+            }
         }
         if let Some(twin) = log.twin.as_mut() {
             twin.at_rest(scene)?;
+            twin.wait_for_the_copy()?;
         }
         Ok(())
     }
@@ -2452,9 +2463,9 @@ fn timings_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
     let _ = writeln!(o, "\n### {name}\n");
     let _ = writeln!(
         o,
-        "| part | frames | gpu ground | gpu captures | gpu frame | gpu all | cpu paint | cpu uploads | cpu front (scene, springs, compare) | frames over 16.7 ms gpu | frames over 13 ms gpu |"
+        "| part | frames | gpu ground | gpu captures | gpu frame | gpu all | cpu paint | cpu uploads | cpu front (scene, springs, compare) | frames over 16.7 ms gpu | frames over 13 ms gpu | copies made at rest before a frame of the part (n, ms mean / worst, in no frame's time) |"
     );
-    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|---|");
     for (label, f) in parts {
         if f.is_empty() {
             continue;
@@ -2474,9 +2485,24 @@ fn timings_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
             })
         };
         let (over_period, over_aim) = over(f.iter().filter_map(|c| c.gpu).map(|g| g.total));
+        let rests: Vec<f64> = f
+            .iter()
+            .filter(|c| c.rest_copies > 0)
+            .map(|c| c.rest_ms)
+            .collect();
+        let rests = if rests.is_empty() {
+            "0".to_string()
+        } else {
+            format!(
+                "{}, {:.3} / {:.3}",
+                rests.len(),
+                mean(rests.iter().copied()),
+                most(rests.iter().copied())
+            )
+        };
         let _ = writeln!(
             o,
-            "| {label} | {} | {} | {} | {} | {} | {} | {} | {} | {over_period} | {over_aim} |",
+            "| {label} | {} | {} | {} | {} | {} | {} | {} | {} | {over_period} | {over_aim} | {rests} |",
             f.len(),
             mm(&|c| p(c, 0)),
             mm(&|c| p(c, 1)),
@@ -2615,13 +2641,19 @@ fn the_timings_count_the_frames_over_the_period_and_keep_the_start_apart() {
     );
     let mut moves = part("Settings opens (Select)", &[12.0, 14.0, 17.0, 20.0]);
     moves.1.push(Cost::default());
+    // a copy made at rest before a part's first frame: said, and in no frame's time
+    let mut after = part("into the rows (Right)", &[6.0, 6.0]);
+    after.1[0].rest_copies = 1;
+    after.1[0].rest_ms = 11.5;
+    let table = timings_table("Settings", std::slice::from_ref(&after));
+    assert!(table.contains("| 0 | 0 | 1, 11.500 / 11.500 |"), "{table}");
     let table = timings_table("Settings", std::slice::from_ref(&moves));
     let row = table
         .lines()
         .find(|l| l.starts_with("| Settings opens"))
         .expect("the part's row");
-    assert!(row.ends_with("| 2 | 3 |"), "{row}");
-    assert!(table.contains("| frames over 16.7 ms gpu | frames over 13 ms gpu |"));
+    assert!(row.ends_with("| 2 | 3 | 0 |"), "{row}");
+    assert!(table.contains("| frames over 16.7 ms gpu | frames over 13 ms gpu | copies made"));
     // the columns there were are still there, in their order
     assert!(table.contains(
         "| part | frames | gpu ground | gpu captures | gpu frame | gpu all | cpu paint | cpu \

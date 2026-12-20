@@ -1762,6 +1762,19 @@ impl Renderer {
         Ok(())
     }
 
+    /// Waits until the GPU has drawn the still part's copy (a pixel of it read back): the
+    /// audit's, so that a copy made at rest is in no measured frame's time. The program
+    /// never waits for it.
+    #[cfg(test)]
+    pub(crate) fn wait_for_the_copy(&self) -> Result<(), String> {
+        let Some((copy, _)) = &self.still else {
+            return Ok(());
+        };
+        copy.fbo.bind();
+        let read = Readback::load(self.display.egl(), &self.gl)?;
+        read.rgba(1, 1).map(|_| ())
+    }
+
     /// The scene as the candidates draw it (`candidate::merged`); none: as it is.
     fn seen<'a>(&self, scene: &'a Scene) -> std::borrow::Cow<'a, Scene> {
         let merged = self.candidate.merged.then(|| {
