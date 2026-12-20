@@ -889,3 +889,12 @@ After trying image `bac9910-home`:
   ways to do what we currently do. its very important that the look of the ui as is is now not
   change. try to evaluate what is most costly in the ui rendering, and start your deep
   investigations into how to increase those parts performance."
+
+## 2026-12-20 — Default posters and backdrops fetched ahead, for all media
+
+- "after youre done with that: default poster and backdrop images should download for all media
+  in the background instead of only when the media is first selected/hovered
+  over/higlighted so the download doesnt cause a lag spike later during navigation to it. dont
+  download all the images possible, those are only needed when the change artwork option is
+  used, just download the default ones that you already do when a title is first selected."
+  (After the smoothness work above.)
