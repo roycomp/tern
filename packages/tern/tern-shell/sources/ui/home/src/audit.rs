@@ -1553,6 +1553,12 @@ impl Rig {
         // the hero's pick is random at each start: the same one in every run here
         r.front.home.set_seed(7);
         r.front.set_candidate(setup.candidate);
+        // the scripts leave no time between a move's end and the next key but what the
+        // rest's own work takes: the painter is told of a rest as the move ends (in the
+        // program a moment later, `front::REST_AFTER`, which changes when the still
+        // part's copy is made and no pixel; the frames over a file playing follow the
+        // scripts' time)
+        r.front.rest_at_once();
         // AUDIT_AHEAD=off: no picture is prepared before a frame wants it (what the program
         // did before it prepared them; in the program they always are)
         if std::env::var("AUDIT_AHEAD").as_deref() == Ok("off") {
@@ -1692,11 +1698,13 @@ impl Rig {
         }
     }
 
-    /// Frames until nothing moves and nothing waits.
+    /// Frames until nothing moves and nothing waits: the painter told of the rest too,
+    /// which comes a moment after the move (the box at rest; the scripts press no key
+    /// sooner than that).
     fn rest(&mut self) {
         for _ in 0..400 {
             self.frame();
-            if !self.front.busy() {
+            if !self.front.busy() && !self.front.owes_rest() {
                 break;
             }
         }

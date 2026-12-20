@@ -260,11 +260,12 @@ impl Rig {
         self.turn();
     }
 
-    /// Frames until nothing moves (the library's answers taken in at the start).
+    /// Frames until nothing moves and the painter was told of the rest, a moment after
+    /// the move (the library's answers taken in at the start).
     fn rest(&mut self) {
         for _ in 0..200 {
             self.frame();
-            if !self.front.busy() {
+            if !self.front.busy() && !self.front.owes_rest() {
                 break;
             }
         }
@@ -2202,19 +2203,34 @@ fn the_painter_is_told_once_when_a_move_is_over_with_the_scene_it_drew_last() {
     }
     assert_eq!(r.log.borrow().rests.len(), 1);
     assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
-    // a move: never between its frames, once when it is over
+    // a move: never between its frames, and not as it ends either but a moment after;
+    // the front is not busy meanwhile, and waits no longer than until then
     r.key(Key::Right);
-    let mut turns = 0;
-    while r.front.busy() {
+    let (mut turns, mut idle) = (0, 0);
+    let mut drawn_at = r.now();
+    while r.front.busy() || r.front.owes_rest() {
         let (told, drawn) = (r.log.borrow().rests.len(), r.frames());
+        if !r.front.busy() {
+            idle += 1;
+            let left = (drawn_at + REST_AFTER).saturating_sub(r.now());
+            assert!(r.front.wait(r.now()) <= left.max(Duration::from_millis(1)));
+        }
         r.turn();
+        if r.frames() > drawn {
+            drawn_at = r.now();
+        }
         if r.log.borrow().rests.len() > told {
             assert_eq!(r.frames(), drawn, "told in a turn that drew");
+            assert!(r.now() >= drawn_at + REST_AFTER, "told as the move ended");
         }
         r.display.advance(Duration::from_millis(4));
         turns += 1;
         assert!(turns < 2000, "the move never ended");
     }
+    assert!(
+        idle > 20,
+        "it waited for the link {idle} turns of the moment"
+    );
     let after = r.frames();
     assert!(
         after > frames + 5,
@@ -2222,6 +2238,27 @@ fn the_painter_is_told_once_when_a_move_is_over_with_the_scene_it_drew_last() {
         after - frames
     );
     assert_eq!(r.log.borrow().rests, [(frames, true), (after, true)]);
+    // keys in quick succession, each as the move before it ends: no rest between them
+    for key in [Key::Left, Key::Right, Key::Left] {
+        r.key(key);
+        for _ in 0..200 {
+            r.frame();
+            if !r.front.busy() {
+                break;
+            }
+        }
+        assert!(
+            r.front.owes_rest(),
+            "the move is over, the rest not told yet"
+        );
+        assert_eq!(r.log.borrow().rests.len(), 2);
+    }
+    r.rest();
+    let last = r.frames();
+    assert_eq!(
+        r.log.borrow().rests,
+        [(frames, true), (after, true), (last, true)]
+    );
 }
 
 #[test]

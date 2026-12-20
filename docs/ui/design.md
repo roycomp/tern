@@ -729,7 +729,11 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   weighed by what its shapes cost on the Pi (glass six times a plain picture, a rounded fill
   twice, a shadow a third) and copied where it saves two plain screens; and the copy is made
   while nothing moves, through the last big shape (an eighth of the screen), so a move's
-  first frame lays it too and no frame of a move draws the pane and a copy of it. It costs one frame-sized texture (8 MB at
+  first frame lays it too and no frame of a move draws the pane and a copy of it. It is
+  made a fifth of a second after the move's last frame (`front::REST_AFTER`): the copy took
+  up to 16.4 ms of the Pi's GPU, a whole refresh, and a key pressed as the move before it
+  ends must not wait behind it; a move begun before the copy is made is drawn whole, or from
+  the copy made before, the same pixels. It costs one frame-sized texture (8 MB at
   1080p, 33 MB at 2160p); the overlay's "kept still" counts the draws laid from it.
 
 - **Setup wizard** (System, its own category Setup, first in the section; ADR-0017): a

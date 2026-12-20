@@ -10,8 +10,9 @@
 //! next is drawn while that one still waits for its flip and handed over when it is shown
 //! (`crate::pace`, which decides both). Frames are drawn only while something changed or
 //! moves; at rest no frame is drawn, and what the painter can make ready for the next move
-//! is made in the first turns of it (the still part's copy, the other curves' programs:
-//! `Painter::at_rest`, `Painter::warm_more`), after which the loop waits. While a file
+//! is made once the move has been over for a moment (`REST_AFTER`; the still part's copy,
+//! the other curves' programs: `Painter::at_rest`, `Painter::warm_more`), after which the
+//! loop waits. While a file
 //! plays the plane shows only the player's overlay, its thin bar and messages, and is taken
 //! off when they are gone.
 //!
@@ -81,6 +82,13 @@ const AHEAD_REST_MS: f64 = 12.0;
 const AHEAD_SPARE_MS: f64 = 1.0;
 /// How long it waits for the link at rest.
 const IDLE_WAIT: Duration = Duration::from_millis(250);
+/// How long after a move's last frame the painter is told of the rest (`Painter::at_rest`:
+/// the still part's copy, a pass that took the Pi 5's GPU up to 16.4 ms at 1080p, a whole
+/// refresh). A key that follows a move within this does not meet it, so presses in quick
+/// succession, each as the move before it ends, lose no flip to it; the frames of a move
+/// begun before the copy is made are drawn whole or from the copy made before, the same
+/// pixels either way.
+const REST_AFTER: Duration = Duration::from_millis(200);
 /// How long it waits while a picture is with the pictures' thread (`crate::prepare`).
 const PREPARE_WAIT: Duration = Duration::from_millis(2);
 /// The smoothness line's period.
@@ -211,8 +219,13 @@ pub struct Front {
     /// (`Painter::warm_more`): from the first frame drawn until it says there are none.
     warming: Warming,
     /// Whether the painter was told of this rest (`Painter::at_rest`): once after the last
-    /// frame of a move, not again until another frame is drawn.
+    /// frame of a move, [`REST_AFTER`] after it was drawn, not again until another frame
+    /// is drawn. When the last frame was drawn, and when the loop last turned.
     settled: bool,
+    drawn_at: Option<Duration>,
+    ticked: Duration,
+    /// [`REST_AFTER`]; the audit's scripts have none (their time is their record's).
+    rest_after: Duration,
     /// The candidate `once` (`crate::once`; all three stay false in what ships). Whether
     /// the frame laid out last had Settings turning; whether the frame after the turn's
     /// last is owed, drawn the shipped way; and whether the painter may have more of a
@@ -319,6 +332,9 @@ impl Front {
             ahead_at: None,
             nothing_ahead: false,
             warming: Warming::BeforeTheFirstFrame,
+            drawn_at: None,
+            ticked: Duration::ZERO,
+            rest_after: REST_AFTER,
             turn_moved: false,
             turn_rest: false,
             turn_more: false,
@@ -993,10 +1009,18 @@ impl Front {
     /// one of its programs. Never while the plane is off for a file or there is no GPU
     /// plane (those turns end before they come to it), and never while a frame is wanted.
     fn readies(&self) -> bool {
-        self.reached
-            && !self.hidden
-            && !self.wants_frame()
-            && (!self.settled || self.warming == Warming::AtRest || self.turn_more)
+        let rest = if self.settled {
+            self.warming == Warming::AtRest
+        } else {
+            self.rest_due(self.ticked)
+        };
+        self.reached && !self.hidden && !self.wants_frame() && (rest || self.turn_more)
+    }
+
+    /// Whether the move has been over long enough for the painter to be told of the rest
+    /// ([`REST_AFTER`]).
+    fn rest_due(&self, now: Duration) -> bool {
+        self.drawn_at.is_none_or(|at| now >= at + self.rest_after)
     }
 
     fn wants_frame(&self) -> bool {
@@ -1007,7 +1031,7 @@ impl Front {
 
     /// How long the loop may wait before it must look again.
     pub fn wait(&self, now: Duration) -> Duration {
-        if self.readies() && self.settled {
+        if self.readies() && self.settled && !self.turn_more {
             // the next turn makes a program: at once
             return Duration::ZERO;
         }
@@ -1015,6 +1039,14 @@ impl Front {
             return FRAME_WAIT;
         }
         let mut wait = IDLE_WAIT;
+        // the painter is told of the rest once the move has been over for a moment
+        if self.reached
+            && !self.hidden
+            && !self.settled
+            && let Some(at) = self.drawn_at
+        {
+            wait = wait.min((at + self.rest_after).saturating_sub(now));
+        }
         if let Some(at) = self.home.next_deadline(now) {
             wait = wait.min(at.saturating_sub(now));
         }
@@ -1171,6 +1203,7 @@ impl Front {
     /// Moves Home on: lends, ends what ran out, draws and submits a frame when one is due,
     /// takes the plane off when nothing shows over a file.
     pub fn tick(&mut self, now: Duration, plane: &mut dyn Plane) {
+        self.ticked = now;
         let (changed, actions) = self.home.tick(now);
         if changed {
             self.dirty = true;
@@ -1251,8 +1284,14 @@ impl Front {
             // before the rest's own work: a turn may begin at the next key
             self.turn_ahead();
         } else if !self.settled {
-            // the move is over: what the painter can make ready for the next one, once
-            self.settle();
+            // the move is over: what the painter can make ready for the next one, once,
+            // when it has been over for a moment (a key that follows at once does not
+            // meet it); pictures ahead of the focus go up meanwhile, as they are bounded
+            if self.rest_due(now) {
+                self.settle();
+            } else {
+                self.upload_ahead_at_rest(now, gpu);
+            }
         } else if self.warming == Warming::AtRest {
             // one program a turn, before anything else that waits for a rest
             if !self.painter.warm_more() {
@@ -1275,6 +1314,20 @@ impl Front {
     #[cfg(test)]
     pub(crate) fn warming(&self) -> bool {
         self.warming == Warming::AtRest && !self.wants_frame()
+    }
+
+    /// Whether the painter is still to be told of this rest (the tests' and the audit's,
+    /// which let the time pass: the front is not busy while it waits for that).
+    #[cfg(test)]
+    pub(crate) fn owes_rest(&self) -> bool {
+        self.reached && !self.hidden && !self.settled && !self.wants_frame()
+    }
+
+    /// The audit's: the painter is told of a rest as the move ends, as it was when the
+    /// scripts' frames were recorded (a file's position on screen follows their time).
+    #[cfg(test)]
+    pub(crate) fn rest_at_once(&mut self) {
+        self.rest_after = Duration::ZERO;
     }
 
     /// The tests' and the audit's: nothing is prepared ahead of the focus from here on.
@@ -1563,6 +1616,7 @@ impl Front {
             f.last_stats = rendered.stats;
             f.last_uploads = uploads;
             f.turn_more = scene.turn.is_some();
+            f.drawn_at = Some(now);
             f.last_scene = Some(scene);
             f.last_overlaid = overlaid;
             f.redraw = false;
