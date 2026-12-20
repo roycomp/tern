@@ -3212,3 +3212,22 @@ for a new session now says `CLAUDE.md` is already loaded.
   responsibility is the description's first clause), so the table never needs updating by hand;
   `SKILL.md` (user-invoked only) has Claude repeat its output. Checked with a real
   `claude -p "/team"`.
+
+## 2026-12-20 — The UI's smoothness: what costs, measured; background threads yield
+
+- Asked: the UI as smooth as it can be at 60 fps, its look unchanged; find the dearest parts first.
+- From the Pi's record of real use (image `e7b46c3-home`): 19539 frames, 2573 flips missed while
+  moving (about 12%); GPU 9 to 10 ms a frame on average, p99 13 to 21; CPU p99 5 to 17, most of
+  it picture uploads on the ui thread. The GPU's counters: about nine passes and 2.6 mipmap jobs a
+  frame. The GPU powers off after 50 ms without work (kernel `v3d_drv.c`), its clock 960 to
+  500 MHz; the CPU governor is `ondemand`, sampling every 100 ms.
+- The picture cache is complete on the box (2182 pictures, 122 MB of 2 GB, none evicted): a delay
+  on reaching a library title is decoding and upload, not the download.
+- Home's shaders through Mesa's own V3D 7.1 compiler on the build machine, no Pi needed
+  (drm-shim; how: the shaderdb log): the shapes' one program is 2064 instructions on 2 threads;
+  a shadow alone 106 to 213 and a fill 96 to 203, on 4.
+- Core: 89e9c14 background threads run below the ui's priority, by one table (`nice::tier`);
+  f832923 `library-hook`, `library-probe` and the wait for a version's length sleep until there
+  is work (78 and 40 wake-ups in 2 s to 0). 1868 tests pass. Their effect on the Pi is unmeasured.
+- Logs: 2026-12-20-pi-ui-perf-facts.md, -v3d-shaderdb.md, -v3d-performance-reference.md,
+  -core-background-threads.md.
