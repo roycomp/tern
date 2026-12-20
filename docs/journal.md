@@ -3273,3 +3273,28 @@ for a new session now says `CLAUDE.md` is already loaded.
 - os-dev 7611257: `TERN_UI=home TERN_AUDIT=yes make image` also installs the audit's test binary
   as `/usr/bin/tern-home-audit` (run by hand over SSH, nothing starts it; the image is named
   `-home-audit`); without it the package is as before. Not run on the Pi yet.
+
+## 2026-12-20 — The UI's smoothness, round 2: pictures ahead, glass rims, Settings
+
+- Asked as well: no lag when a title is first highlighted. Every default picture is on the box
+  already, so it was decoding and upload. c02fee0: the pictures the focus is likely to reach next
+  are asked, prepared and uploaded before it gets there (the store stays 192 MB, at most 64 MB of
+  it uploaded ahead and not yet drawn, one upload a refresh at rest). Not covered: the full list,
+  Search's results, a show's episode stills. No alternative artwork is fetched.
+- 514208e: `Renderer::capture` no longer reads undefined texels. At the default frost of 30 % the
+  old way differed by at most 1 of 255, at 40 % by up to 150 and at 100 % by up to 228. No pass more.
+- 72862a5, a666c15 the review's five points (among them: pictures for a frame ahead that is given
+  up, the GPU's own part of a frame's time, one `Gl` to a context). bcd0701 Settings allocates
+  about 1060 times a frame in its rows instead of 4800.
+- 6973ad2, 1c78d66: the audit compares two ways of drawing on the box's own GPU; two candidates
+  wait for it, off in what ships: `groups` (a program per kind of shape: 0 frames differ on the
+  host, 43.7 draws a frame instead of 30.8) and `flat` (a shadow's flat middle by a cheap program:
+  1 of 255 in 1279 frames). Dropped by the counts: captures drawn together, rings round opaque
+  middles.
+- Checked by the main session: 1920 tests pass; the pixel lock's third record holds (15387 frames).
+  Against the first, 420 frames differ where a picture is there sooner and 219 by the rim's fix.
+- Host only (the desktop GPU of the build machine), the code before round 1 against now, five runs of each in turn: GPU 0.196
+  to 0.131 ms a frame (-33 %), captures -59 %, the renderer's CPU -20 %, the front's -51 %. The Pi
+  is not measured yet: it needs an image.
+- Logs: 2026-12-20-ui-perf-round2.md (with the Pi's checklist), -ui-ab-old-new.txt,
+  -ui-timings-after-round2.txt.

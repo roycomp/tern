@@ -897,4 +897,4 @@ After trying image `bac9910-home`:
   over/higlighted so the download doesnt cause a lag spike later during navigation to it. dont
   download all the images possible, those are only needed when the change artwork option is
   used, just download the default ones that you already do when a title is first selected."
-  (After the smoothness work above.)
+  (Done, 2026-12-20: they were all downloaded already; now they are decoded and uploaded ahead.)

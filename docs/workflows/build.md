@@ -342,9 +342,17 @@ TERN_UI=home TERN_AUDIT=yes make image
   same release profile, `--locked`, same libraries), and the test binary of
   `sources/ui/home/src/audit.rs` (the fake core is its dev-dependency, so it exists only
   there) is installed stripped as `/usr/bin/tern-home-audit` (0755). Nothing starts it: no unit,
-  no link; run it by hand over SSH, by test name with `--ignored --nocapture` (the audit's
-  own doc, `audit.rs`: `counts`, `timings`, `pixels::lock`). Without the option the package and
-  image are as before.
+  no link; run it by hand over SSH, by test name (the audit's own doc, `audit.rs`: `counts`,
+  `timings`, `compare`, `pixels::lock`). It draws offscreen, writes no file and prints to
+  stdout. Without the option the package and image are as before.
+- **Running it** (`audit::timings`: ms by scenario and pass; `audit::compare`: the shipped way of
+  drawing against a candidate on that GPU, its times and the pixels that differ):
+
+  ```
+  /usr/bin/tern-home-audit audit::timings --exact --ignored --nocapture --test-threads=1
+  AUDIT_CANDIDATE=<groups|flat|groups+flat|invalidated> \
+    /usr/bin/tern-home-audit audit::compare --exact --ignored --nocapture --test-threads=1
+  ```
 - **Recognising such an image:** `-home-audit` at the end of the image's and the update's
   names, and `TERN_AUDIT=yes` as a second line of `/usr/share/tern-shell/tern-ui` (`/etc/os-release`
   is the same as for any Tern image). Such an image is for measuring, not for daily use.
