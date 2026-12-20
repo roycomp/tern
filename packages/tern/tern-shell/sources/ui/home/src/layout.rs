@@ -2074,6 +2074,42 @@ fn row_item(c: &Content, id: Option<lib::ItemId>) -> Option<&lib::Item> {
     c.rows.iter().flat_map(|r| &r.items).find(|i| i.id == id)
 }
 
+/// The pictures of the titles the focus is likely to reach next (`Home::near`), as this
+/// layout asks for them once they show, the likeliest first, into `out` (emptied first): a
+/// title's backdrop and logo at the hero's place, a tile's poster (a wide tile's still or
+/// backdrop). Only a title's own artwork: never one of its alternatives, and nothing of a
+/// title that is not the library's.
+pub fn near_keys(home: &Home, travel: crate::home::Travel, out: &mut Vec<PicKey>) {
+    out.clear();
+    let key = |id: PictureId, ask: (f32, f32)| {
+        Shape::picture(id, ask, Fit::Cover, 0.0, 0.0, 1.0, 1.0, 0.0)
+            .pic
+            .map(|p| p.key)
+    };
+    home.near(travel, &mut |item, shows| {
+        let Some(art) = item.artwork.as_deref() else {
+            return;
+        };
+        let tile = match shows {
+            crate::home::NearAs::Focused => None,
+            crate::home::NearAs::Tile(span) if span > 1 => {
+                art.still.or(art.backdrop).and_then(|id| key(id, WIDE_ASK))
+            }
+            crate::home::NearAs::Tile(_) => art.poster.and_then(|id| key(id, POSTER_ASK)),
+        };
+        let hero = [
+            art.backdrop.and_then(|id| key(id, (VIEW_W, VIEW_H))),
+            art.logo.and_then(|id| key(id, (LOGO[2], LOGO[3]))),
+        ];
+        for k in tile.into_iter().chain(hero.into_iter().flatten()) {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    });
+    out.truncate(crate::pictures::AHEAD_MOST);
+}
+
 /// A full-screen backdrop over the background: darkened at the foot and the left.
 fn backdrop(id: PictureId, opacity: f32) -> Shape {
     Shape::picture(

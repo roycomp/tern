@@ -565,3 +565,271 @@ fn a_picture_let_go_while_with_the_thread_is_dropped_when_it_comes_back() {
     // dropped with its thread idle: joined
     drop(p);
 }
+
+/// A full-screen backdrop's key and a logo's, as the layout asks for them.
+fn backdrop_key(id: u64) -> PicKey {
+    key(id, (1920, 1080))
+}
+
+/// The store's answers given for what it asked, as [`answer`], and the pictures asked.
+fn answer_all(p: &mut Pictures, lib: &FakeLibrary) -> Vec<u64> {
+    let mut which = Vec::new();
+    for (id, picture, w, h) in asked(p) {
+        which.push(picture.0);
+        let image = lib.picture(picture, w, h);
+        p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW);
+    }
+    which
+}
+
+#[test]
+fn pictures_ahead_are_asked_after_what_a_frame_wants_the_likeliest_first_few_at_a_time() {
+    let mut p = Pictures::new();
+    // four ahead of the focus, the likeliest first; a frame wants two posters
+    let ahead = [
+        backdrop_key(22),
+        key(33, (640, 160)),
+        backdrop_key(32),
+        backdrop_key(12),
+    ];
+    p.ahead(&ahead);
+    let mut s = scene_of(&[11, 31], (242.0, 363.0));
+    p.resolve(&mut s);
+    p.pump(NOW);
+    let q: Vec<u64> = asked(&mut p).iter().map(|a| a.1.0).collect();
+    // what the frame wants first, then the first two ahead in their order, no more
+    assert_eq!(q.len(), 2 + AHEAD_ASKED_AT_ONCE);
+    assert_eq!(
+        q[..2]
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        [11, 31].into()
+    );
+    assert_eq!(q[2..], [22, 33]);
+    // nothing more while those are out, however often it is asked
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty());
+    // a frame's own always has its room: six of the eight are never taken by what is ahead
+    let mut s = scene_of(&[11, 21, 31, 51, 61, 63], (242.0, 363.0));
+    p.resolve(&mut s);
+    p.pump(NOW);
+    assert_eq!(asked(&mut p).len(), 4, "the frame's four new ones at once");
+}
+
+#[test]
+fn a_picture_ahead_is_uploaded_alone_when_there_is_time_and_shows_whole_when_reached() {
+    let lib = FakeLibrary::new();
+    let mut p = Pictures::new();
+    let (first, second) = (backdrop_key(22), backdrop_key(32));
+    p.ahead(&[first, second]);
+    p.pump(NOW);
+    // answered: nothing to draw yet, so no frame is asked for them
+    for (id, picture, w, h) in asked(&mut p) {
+        let image = lib.picture(picture, w, h);
+        assert!(!p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW));
+    }
+    assert!(!p.has_uploads() && p.has_ahead_uploads());
+    // a frame's round of uploads leaves them
+    assert!(upload(&mut p, NOW).is_empty());
+    // 1280x720 is 3.5 MB: taken to cost 3.5 ms before any upload was timed
+    let bytes = 1280 * 720 * 4;
+    assert!((p.upload_ms(bytes) - 3.515).abs() < 0.01);
+    assert!(!p.ahead_upload_within(3.0) && p.ahead_upload_within(4.0));
+    assert_eq!(p.upload_ahead(NOW, 3.0, |_, _, _| Ok(9.0)), None);
+    // with time for it: one, the likeliest
+    let mut texs = Vec::new();
+    let took = p.upload_ahead(NOW, 4.0, |tex, _, _| {
+        texs.push(tex);
+        Ok(7.0)
+    });
+    assert_eq!((took, texs.len()), (Some(7.0), 1));
+    assert_eq!(p.fade(first, NOW), 1.0, "whole when it is first drawn");
+    assert_eq!(p.fade(second, NOW), 0.0);
+    assert_eq!(p.fresh(), 0, "no frame's own");
+    // that upload was timed: 7 ms for 3.5 MB is what the next is taken to cost
+    assert!((p.upload_ms(bytes) - 7.0).abs() < 0.01);
+    assert_eq!(p.upload_ahead(NOW, 4.0, |_, _, _| Ok(7.0)), None);
+    assert_eq!(p.upload_ahead(NOW, 8.0, |_, _, _| Ok(7.0)), Some(7.0));
+    assert!(!p.has_ahead_uploads());
+    let stats = p.take_stats();
+    assert_eq!((stats.uploads, stats.ahead, stats.ahead_drawn), (2, 2, 0));
+    // reached: a frame draws it at once, whole
+    let mut s = Scene::new(
+        Backdrop::Background,
+        vec![{
+            let mut l = Layer::new();
+            l.shapes.push(Shape::picture(
+                PictureId(22),
+                (1920.0, 1080.0),
+                Fit::Cover,
+                0.0,
+                0.0,
+                1920.0,
+                1080.0,
+                0.0,
+            ));
+            l
+        }],
+        tern_api::plane::Transfer::Sdr,
+        0.3,
+    );
+    p.resolve(&mut s);
+    let shown = pics_of(&s);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].tex, texs[0]);
+    assert!(!p.animating(NOW), "no fade to draw frames for");
+    assert_eq!(p.take_stats().ahead_drawn, 1);
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty(), "not asked a second time");
+}
+
+#[test]
+fn what_is_uploaded_ahead_keeps_to_its_allowance_and_lets_go_nothing_ever_drawn() {
+    let lib = FakeLibrary::new();
+    let backdrop = 1280 * 720 * 4u64;
+    let poster = 342 * 513 * 4u64;
+    let mut p = Pictures::new();
+    // room for two posters and a backdrop in all; one backdrop's worth ahead
+    p.budgets(2 * poster + backdrop + 1000, backdrop + 1000);
+    // two posters drawn
+    let mut s = scene_of(&[11, 21], (342.0, 513.0));
+    p.resolve(&mut s);
+    p.pump(NOW);
+    answer_all(&mut p, &lib);
+    assert_eq!(upload(&mut p, NOW).len(), 2);
+    p.restamp(NOW);
+    // three backdrops ahead: asked one at a time, as the allowance has room for one (a
+    // picture's size is not known before it comes: its largest is reckoned with)
+    let ahead = [backdrop_key(12), backdrop_key(22), backdrop_key(32)];
+    p.ahead(&ahead);
+    p.pump(NOW);
+    assert_eq!(answer_all(&mut p, &lib), [12]);
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty(), "the second waits for room");
+    assert!(p.upload_ahead(NOW, 100.0, |_, _, _| Ok(1.0)).is_some());
+    assert_eq!(p.bytes(), 2 * poster + backdrop);
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty(), "the allowance is taken");
+    // the focus moves on: the first is no longer near, the next comes and takes its room
+    p.ahead(&ahead[1..]);
+    p.pump(NOW);
+    assert_eq!(answer_all(&mut p, &lib), [22]);
+    assert!(p.ahead_upload_within(100.0));
+    assert!(p.upload_ahead(NOW, 100.0, |_, _, _| Ok(1.0)).is_some());
+    assert_eq!(
+        p.bytes(),
+        2 * poster + backdrop,
+        "the one no longer near let go for it"
+    );
+    assert_eq!(p.evict().len(), 1, "its texture freed");
+    assert_eq!(p.fade(ahead[0], NOW), 0.0);
+    assert_eq!(p.fade(ahead[1], NOW), 1.0);
+    // a third poster drawn takes the budget's last room: what is ahead goes, never what
+    // was drawn
+    let mut s = scene_of(&[11, 21, 31], (342.0, 513.0));
+    p.resolve(&mut s);
+    p.pump(NOW);
+    answer_all(&mut p, &lib);
+    upload(&mut p, NOW);
+    p.restamp(NOW);
+    let gone = p.evict();
+    assert_eq!(gone.len(), 1);
+    assert_eq!(p.fade(ahead[1], NOW), 0.0, "the one uploaded ahead went");
+    assert_eq!(p.bytes(), 3 * poster);
+    // and with the budget full of what was drawn, nothing more is uploaded ahead: the
+    // posters stay (a frame that draws none of them still does not lose them to it)
+    p.budgets(3 * poster + 1000, backdrop + 1000);
+    let mut s = scene_of(&[], (342.0, 513.0));
+    p.resolve(&mut s);
+    p.ahead(&ahead[2..]);
+    p.pump(NOW);
+    assert_eq!(answer_all(&mut p, &lib), [32]);
+    assert!(!p.ahead_upload_within(100.0));
+    assert_eq!(p.upload_ahead(NOW, 100.0, |_, _, _| Ok(1.0)), None);
+    assert!(p.evict().is_empty());
+    assert_eq!(p.bytes(), 3 * poster);
+    for id in [11, 21, 31] {
+        assert_eq!(p.fade(key(id, (342, 513)), NOW + FADE_IN), 1.0, "{id} kept");
+    }
+}
+
+#[test]
+fn a_picture_no_longer_near_is_not_waited_for() {
+    let lib = FakeLibrary::new();
+    let mut p = Pictures::new();
+    let (a, b, c) = (backdrop_key(12), backdrop_key(22), backdrop_key(32));
+    // one decoded and waiting, one asked, one not asked yet
+    p.ahead(&[a, b, c]);
+    p.pump(NOW);
+    let q = asked(&mut p);
+    assert_eq!(q.len(), 2);
+    let (id_a, pic_a, w, h) = q[0];
+    let image = lib.picture(pic_a, w, h);
+    p.on_event(
+        &LibraryEvent::Picture {
+            id: id_a,
+            picture: pic_a,
+            image,
+        },
+        NOW,
+    );
+    assert!(p.has_ahead_uploads());
+    // the focus went elsewhere: none of them is near any more
+    p.ahead(&[]);
+    assert!(!p.has_ahead_uploads(), "what was decoded is freed");
+    assert!(p.keys().is_empty());
+    // the answer on its way is dropped when it comes
+    let (id_b, pic_b, w, h) = q[1];
+    let image = lib.picture(pic_b, w, h);
+    assert!(!p.on_event(
+        &LibraryEvent::Picture {
+            id: id_b,
+            picture: pic_b,
+            image,
+        },
+        NOW
+    ));
+    assert!(!p.has_ahead_uploads() && !p.has_uploads());
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty(), "and nothing of them is asked");
+    // one a frame wanted meanwhile is the frame's: it stays when it is no longer near
+    p.ahead(&[a]);
+    let mut s = Scene::new(
+        Backdrop::Background,
+        vec![{
+            let mut l = Layer::new();
+            l.shapes.push(Shape::picture(
+                PictureId(12),
+                (1920.0, 1080.0),
+                Fit::Cover,
+                0.0,
+                0.0,
+                1920.0,
+                1080.0,
+                0.0,
+            ));
+            l
+        }],
+        tern_api::plane::Transfer::Sdr,
+        0.3,
+    );
+    p.resolve(&mut s);
+    p.ahead(&[]);
+    p.pump(NOW);
+    assert_eq!(answer_all(&mut p, &lib), [12]);
+    assert!(
+        p.has_uploads(),
+        "a frame's own: uploaded with a frame, fading in"
+    );
+    // a new scale lets everything go and what is near is asked again at its new size
+    let mut p = Pictures::new();
+    p.ahead(&[a]);
+    p.pump(NOW);
+    answer_all(&mut p, &lib);
+    p.set_scale(2.0);
+    p.pump(NOW);
+    let q = asked(&mut p);
+    assert_eq!(q.len(), 1);
+    assert_eq!((q[0].2, q[0].3), (3840, 2160));
+}

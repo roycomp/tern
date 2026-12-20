@@ -11,8 +11,18 @@
 //! - `audit::timings` (ignored; needs GL on this machine): the same scenarios drawn by the
 //!   real renderer (`Renderer::measure`), ms by pass and by scenario, the CPU's scene build
 //!   included. Wall-clock: run it on a quiet machine.
+//! - `audit::compare` (ignored; needs GL): each frame drawn twice on the same GPU, the
+//!   shipped way and a candidate's (`AUDIT_CANDIDATE`, `crate::candidate`): the pixels that
+//!   differ.
 //! - `audit::pixels::lock` (ignored; needs GL): every frame of the scenarios drawn by the
 //!   real renderer and hashed, recorded or compared with a record ([`pixels`]).
+//!
+//! Two switches for all of them: `AUDIT_AHEAD=off` (no picture is prepared before a frame
+//! wants it: `crate::pictures`, "ahead of the focus") and `AUDIT_WARM=1` (every picture a
+//! scenario's frames want is on the GPU before it is gone through, so its frames tell
+//! nothing of when a picture comes). Together they show that preparing pictures ahead
+//! changes no frame but in when a picture first appears: the lock recorded warm without it
+//! is the lock drawn warm with it.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -1440,8 +1450,27 @@ impl Rig {
         };
         // the hero's pick is random at each start: the same one in every run here
         r.front.home.set_seed(7);
+        // AUDIT_AHEAD=off: no picture is prepared before a frame wants it (what the program
+        // did before it prepared them; in the program they always are)
+        if std::env::var("AUDIT_AHEAD").as_deref() == Ok("off") {
+            r.front.nothing_ahead();
+        }
         r.next(Next::Plane(PlaneEvent::Ready));
         Ok(r)
+    }
+
+    /// Every picture in `keys` asked, decoded and uploaded before the script begins, and
+    /// faded in: the script's frames then show each picture whole from the first frame
+    /// that has it (`AUDIT_WARM`).
+    fn warm(&mut self, keys: &[crate::scene::PicKey]) {
+        self.front.pictures_mut().want_all(keys);
+        for _ in 0..2000 {
+            self.frame();
+            if self.front.pictures_mut().settled() {
+                break;
+            }
+        }
+        self.wait(500);
     }
 
     fn now(&self) -> Duration {
@@ -2374,6 +2403,21 @@ fn run(setup: Setup, which: &[&str]) -> Result<Vec<(&'static str, Parts)>, Strin
             continue;
         }
         let mut r = Rig::new(setup)?;
+        // AUDIT_WARM=1: the scenario is gone through once without drawing, with nothing
+        // prepared ahead, for the pictures its frames want; they are all there before it
+        // is gone through for the record. Its frames then tell nothing of when a picture
+        // comes: only of what is drawn once it is there
+        if std::env::var_os("AUDIT_WARM").is_some() {
+            let mut scout = Rig::new(Setup {
+                draws: Draws::Counted,
+                deadline: None,
+                megabytes: 0,
+                ..setup
+            })?;
+            scout.front.nothing_ahead();
+            f(&mut scout);
+            r.warm(&scout.front.pictures_mut().keys());
+        }
         f(&mut r);
         if std::env::var_os("AUDIT_WHERE").is_some() {
             println!("{name}: ends at {}", r.where_());

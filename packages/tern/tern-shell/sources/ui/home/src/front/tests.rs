@@ -2137,5 +2137,6 @@ fn pictures_with_their_thread_are_looked_for_shortly_and_drawn_once_back() {
     assert!(posters >= 2, "{posters}");
 }
 
+mod ahead;
 mod pacing;
 mod wizard;

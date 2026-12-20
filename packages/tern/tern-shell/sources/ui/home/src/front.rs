@@ -52,7 +52,7 @@ use tern_api::library::MatchProgress;
 
 use crate::folders::Folders;
 use crate::frost::{self, Frost};
-use crate::home::{Action, Home};
+use crate::home::{Action, Home, Travel};
 use crate::layout;
 use crate::library::{Library, Update};
 use crate::overlay::{self, Facts};
@@ -70,6 +70,13 @@ use crate::view::View;
 const LEND_RETRY: Duration = Duration::from_secs(1);
 /// How long the loop waits for the plane while a frame is in flight or due.
 const FRAME_WAIT: Duration = Duration::from_millis(4);
+/// With nothing moving, a picture is uploaded ahead of the focus only where that is taken
+/// to cost this much at most, ms (`Pictures::upload_ms`): a key pressed meanwhile waits
+/// that long for its frame to begin, under a refresh at 60 Hz.
+const AHEAD_REST_MS: f64 = 12.0;
+/// In a frame, one is uploaded only where the frame can spare its cost and this much
+/// more, ms.
+const AHEAD_SPARE_MS: f64 = 1.0;
 /// How long it waits for the link at rest.
 const IDLE_WAIT: Duration = Duration::from_millis(250);
 /// How long it waits while a picture is with the pictures' thread (`crate::prepare`).
@@ -188,6 +195,16 @@ pub struct Front {
     pace: Pace,
     /// The CPU's time as the pacing measures it.
     stopwatch: Stopwatch,
+    /// The way the focus last moved, and the pictures ahead of it as last told the store
+    /// (`Home::near`); `near_next` is the list being made, kept for its memory.
+    travel: Travel,
+    near: Vec<crate::scene::PicKey>,
+    near_next: Vec<crate::scene::PicKey>,
+    /// When a picture was last uploaded ahead of the focus with nothing moving.
+    ahead_at: Option<Duration>,
+    /// Nothing is prepared ahead of the focus (the tests' and the audit's switch: in the
+    /// program it always is).
+    nothing_ahead: bool,
 }
 
 /// A line for the journal: Home's own (`home-ui: `).
@@ -267,6 +284,11 @@ impl Front {
             } else {
                 Stopwatch::Real
             },
+            travel: Travel::None,
+            near: Vec::new(),
+            near_next: Vec::new(),
+            ahead_at: None,
+            nothing_ahead: false,
         }
     }
 
@@ -422,6 +444,9 @@ impl Front {
                 // the box going down: no key acts, nothing is drawn again for one
                 KeyState::Pressed | KeyState::Repeated if self.home.going_down.is_some() => {}
                 KeyState::Pressed | KeyState::Repeated => {
+                    if let Some(way) = Travel::of(k.key) {
+                        self.travel = way;
+                    }
                     let actions = self.home.key(k.key, k.state == KeyState::Repeated, now);
                     self.act(actions);
                 }
@@ -954,6 +979,14 @@ impl Front {
         if self.pictures.preparing() {
             wait = wait.min(PREPARE_WAIT);
         }
+        // a picture ahead of the focus goes up once this refresh is over
+        if self.ahead_waits() {
+            let period = self
+                .output
+                .map_or(Duration::from_micros(16_667), |o| o.period);
+            let at = self.ahead_at.map_or(now, |at| at + period);
+            wait = wait.min(at.saturating_sub(now));
+        }
         if let Some(o) = &self.overlay {
             wait = wait.min(o.next.saturating_sub(now));
         }
@@ -1097,6 +1130,15 @@ impl Front {
             self.dirty = true;
         }
         self.library.tick(now);
+        // the pictures the focus is likely to reach next, told the store when they change:
+        // asked, prepared and uploaded before a frame wants them (`crate::pictures`)
+        if !self.nothing_ahead {
+            layout::near_keys(&self.home, self.travel, &mut self.near_next);
+            if self.near_next != self.near {
+                self.pictures.ahead(&self.near_next);
+                std::mem::swap(&mut self.near, &mut self.near_next);
+            }
+        }
         // the pictures their thread has looked through: uploaded with the next frame
         self.pictures.collect();
         self.pictures.pump(now);
@@ -1148,8 +1190,67 @@ impl Front {
         }
         if self.wants_frame() {
             self.draw(now, gpu);
+        } else {
+            self.upload_ahead_at_rest(now, gpu);
         }
         self.report(now, plane);
+    }
+
+    /// The audit's: the picture store.
+    #[cfg(test)]
+    pub(crate) fn pictures_mut(&mut self) -> &mut Pictures {
+        &mut self.pictures
+    }
+
+    /// The tests' and the audit's: nothing is prepared ahead of the focus from here on.
+    #[cfg(test)]
+    pub(crate) fn nothing_ahead(&mut self) {
+        self.nothing_ahead = true;
+        self.near.clear();
+        self.pictures.ahead(&[]);
+    }
+
+    /// With nothing to draw and no frame on its way: one picture ahead of the focus to the
+    /// GPU, one a refresh at most and none that would take longer than [`AHEAD_REST_MS`] (a
+    /// key pressed meanwhile waits that long for its frame to begin).
+    fn upload_ahead_at_rest(&mut self, now: Duration, gpu: &dyn GpuPlane) {
+        if !self.pictures.has_ahead_uploads()
+            || !self.painter.can_draw()
+            || self.in_flight.is_some()
+            || self.ahead.is_some()
+            || self.home.playing.is_some()
+        {
+            return;
+        }
+        let period = self.next_flip(now, gpu).2;
+        if self.ahead_at.is_some_and(|at| now < at + period) {
+            return;
+        }
+        let stopwatch = self.stopwatch;
+        let painter = &mut self.painter;
+        let done = self
+            .pictures
+            .upload_ahead(now, AHEAD_REST_MS, |tex, image, prepared| {
+                let lap = stopwatch.start(Part::Uploads);
+                painter.upload(tex, image, prepared)?;
+                Ok(lap.ms())
+            });
+        if done.is_some() {
+            self.ahead_at = Some(now);
+            for tex in self.pictures.evict() {
+                self.painter.free(tex);
+            }
+        }
+    }
+
+    /// Whether a picture ahead of the focus is uploaded once the refresh is over (the
+    /// loop looks again then).
+    fn ahead_waits(&self) -> bool {
+        self.home.playing.is_none()
+            && self.in_flight.is_none()
+            && self.ahead.is_none()
+            && self.painter.can_draw()
+            && self.pictures.ahead_upload_within(AHEAD_REST_MS)
     }
 
     fn draw(&mut self, now: Duration, gpu: &mut dyn GpuPlane) {
@@ -1202,6 +1303,29 @@ impl Front {
             spent = whole.ms();
         }
         let uploads = u32::try_from(self.pictures.fresh()).unwrap_or(u32::MAX);
+        // nothing this frame wants went up, and no frame waits for its flip: one picture
+        // ahead of the focus, where this frame has the time to spare for it and still makes
+        // the next flip
+        if flight.is_none()
+            && uploads == 0
+            && self.home.playing.is_none()
+            && self.pictures.has_ahead_uploads()
+        {
+            let next = self.next_flip(now, gpu).1;
+            let spare = self.pace.spare(now, spent, next) - AHEAD_SPARE_MS;
+            if spare > 0.0 {
+                let stopwatch = self.stopwatch;
+                let painter = &mut self.painter;
+                let done = self
+                    .pictures
+                    .upload_ahead(now, spare, |tex, image, prepared| {
+                        let lap = stopwatch.start(Part::Uploads);
+                        painter.upload(tex, image, prepared)?;
+                        Ok(lap.ms())
+                    });
+                spent += done.unwrap_or(0.0);
+            }
+        }
         let (target, at, period) = match flight {
             None => self.aim(now, spent, gpu),
             Some((sequence, at, period)) => {
@@ -1422,11 +1546,13 @@ impl Front {
         });
         let p = self.pictures.take_stats();
         let pictures = format!(
-            "; pictures {} uploaded (cpu {} ms, at most {} a frame), {:.1} MB in {} textures, \
-             {} let go",
+            "; pictures {} uploaded (cpu {} ms, at most {} a frame; {} before a frame wanted \
+             them, {} of those drawn since), {:.1} MB in {} textures, {} let go",
             p.uploads,
             stats(&p.upload_ms),
             p.most_in_a_frame,
+            p.ahead,
+            p.ahead_drawn,
             self.pictures.bytes() as f64 / (1024.0 * 1024.0),
             self.pictures.textures(),
             p.evicted,

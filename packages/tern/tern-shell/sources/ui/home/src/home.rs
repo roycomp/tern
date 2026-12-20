@@ -176,6 +176,48 @@ impl Tab {
     }
 }
 
+/// The way the focus last moved, by the key that moved it: what lies that way is prepared
+/// first ([`Home::near`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Travel {
+    #[default]
+    None,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Travel {
+    /// The way a key moves the focus; none for a key that moves nothing.
+    pub fn of(key: Key) -> Option<Travel> {
+        [
+            (Key::Left, Travel::Left),
+            (Key::Right, Travel::Right),
+            (Key::Up, Travel::Up),
+            (Key::Down, Travel::Down),
+        ]
+        .into_iter()
+        .find_map(|(k, way)| (k == key).then_some(way))
+    }
+}
+
+/// How a title the focus is likely to reach next would show ([`Home::near`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NearAs {
+    /// The focus is on it already: the hero follows once it has rested there (its backdrop
+    /// and logo; its tile shows).
+    Focused,
+    /// A tile of a row whose tiles take this many columns, a key or two away: its tile's
+    /// picture as it scrolls in, and the hero's once the focus rests on it.
+    Tile(usize),
+}
+
+/// The tiles beyond the focused one that are prepared the way the focus travels, and
+/// behind it.
+const NEAR_ON: usize = 3;
+const NEAR_BACK: usize = 1;
+
 /// The hero's Play button's words.
 pub const PLAY: &str = "Play";
 pub const RESUME: &str = "Resume";
@@ -359,6 +401,20 @@ impl Row {
     /// Whether it shows its own items alone, what is in progress scrolled away to the left.
     pub fn past_lead(&self) -> bool {
         self.lead > 0 && self.first >= self.lead
+    }
+
+    /// The tile the focus lands on coming into this row from tile `col` of the row `from`:
+    /// the column on screen is kept from row to row (a wide tile takes two).
+    pub fn landing(&self, from: &Row, col: usize) -> usize {
+        let on_screen = col.saturating_sub(from.first) * from.span.max(1);
+        let col = self.first + on_screen / self.span.max(1);
+        // beside what is in progress, the focus lands among it
+        let end = if self.lead > 0 && !self.past_lead() {
+            self.lead
+        } else {
+            self.items.len()
+        };
+        col.min(end.saturating_sub(1))
     }
 
     /// The first tile of the window on what is in progress, at most.
@@ -1522,6 +1578,106 @@ impl Home {
         Some((k, id))
     }
 
+    /// The library's titles the focus is likely to reach next on what shows, the likeliest
+    /// first, each with how it would show: for their pictures to be asked, prepared and
+    /// uploaded before they are reached (`crate::pictures`, `crate::layout::near_keys`).
+    ///
+    /// On a shelf's row and in a collection's row: the focused title (the hero follows it
+    /// after [`HERO_FOLLOWS_AFTER`]), then the titles along the row, those the way the
+    /// focus travels first ([`NEAR_ON`] of them, [`NEAR_BACK`] behind), then the tile the
+    /// focus would land on in the row below and in the one above (the way it travels
+    /// first). Nothing of Explore's titles (they are not the library's: no picture of
+    /// theirs is fetched before it is shown), nothing under a menu, a list or a screen, and
+    /// nothing while a file plays. The next hero pick is asked by the layout itself, as
+    /// before.
+    pub fn near(&self, travel: Travel, visit: &mut dyn FnMut(&lib::Item, NearAs)) {
+        if self.playing.is_some()
+            || self.going_down.is_some()
+            || self.overlay.is_some()
+            || self.detail.is_some()
+            || self.explore_detail.is_some()
+            || self.browser.is_some()
+            || self.versions.is_some()
+            || self.wizard.is_some()
+        {
+            return;
+        }
+        // along a row of `len` tiles from `at`: the way the focus travels first
+        let along = |at: usize, len: usize, visit: &mut dyn FnMut(usize)| {
+            let (on, back) = match travel {
+                Travel::Left => (NEAR_BACK, NEAR_ON),
+                Travel::Right | Travel::None | Travel::Up | Travel::Down => (NEAR_ON, NEAR_BACK),
+            };
+            let right = (1..=on).filter_map(|d| at.checked_add(d).filter(|c| *c < len));
+            let left = (1..=back).filter_map(|d| at.checked_sub(d));
+            if travel == Travel::Left {
+                left.chain(right).for_each(visit);
+            } else {
+                right.chain(left).for_each(visit);
+            }
+        };
+        if let Some(v) = &self.collection {
+            let films = v.films();
+            let at = match v.at {
+                crate::collection::At::Film(c) => c,
+                crate::collection::At::Play => v.col,
+            };
+            if let Some(f) = films.get(at) {
+                visit(f, NearAs::Focused);
+            }
+            along(at, films.len(), &mut |c| {
+                if let Some(f) = films.get(c) {
+                    visit(f, NearAs::Tile(1));
+                }
+            });
+            return;
+        }
+        if self.all.is_some() || self.show.is_some() {
+            return;
+        }
+        let (Some(c), Focus::Row { row, col }) = (self.shown(), self.focus) else {
+            return;
+        };
+        let Some(r) = c.rows.get(row) else {
+            return;
+        };
+        if let Some(i) = r.items.get(col) {
+            visit(i, NearAs::Focused);
+        }
+        let in_row = |visit: &mut dyn FnMut(&lib::Item, NearAs)| {
+            along(col, r.items.len(), &mut |c| {
+                if let Some(i) = r.items.get(c) {
+                    visit(i, NearAs::Tile(r.span));
+                }
+            });
+        };
+        let landing = |to: Option<usize>, visit: &mut dyn FnMut(&lib::Item, NearAs)| {
+            if let Some(to) = to.and_then(|t| c.rows.get(t))
+                && let Some(i) = to.items.get(to.landing(r, col))
+            {
+                visit(i, NearAs::Tile(to.span));
+            }
+        };
+        let (below, above) = (row.checked_add(1), row.checked_sub(1));
+        match travel {
+            Travel::Down => {
+                landing(below, visit);
+                in_row(visit);
+                landing(above, visit);
+            }
+            Travel::Up => {
+                landing(above, visit);
+                in_row(visit);
+                landing(below, visit);
+            }
+            Travel::Left | Travel::Right | Travel::None => {
+                in_row(visit);
+                landing(below, visit);
+                landing(above, visit);
+            }
+        }
+    }
+
     /// Whether anything shows over the tab (playback, a menu, Settings, a list, a screen).
     fn covered(&self) -> bool {
         self.playing.is_some()
@@ -2600,18 +2756,7 @@ impl Home {
         let Some(r) = rows.get(row) else {
             return Vec::new();
         };
-        // the column on screen, kept from row to row (a wide tile takes two)
-        let on_screen = col.saturating_sub(r.first) * r.span.max(1);
-        let into = |to: &Row| {
-            let col = to.first + on_screen / to.span.max(1);
-            // beside what is in progress, the focus lands among it
-            let end = if to.lead > 0 && !to.past_lead() {
-                to.lead
-            } else {
-                to.items.len()
-            };
-            col.min(end.saturating_sub(1))
-        };
+        let into = |to: &Row| to.landing(r, col);
         match cmd {
             Cmd::Left => {
                 if col > 0 {

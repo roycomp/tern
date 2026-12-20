@@ -831,6 +831,51 @@ frame). "Being fetched" waits for the core's word that it is ready; "none" isn't
 again until the item changes (matched again); "busy" is asked again a second later. The
 pictures come premultiplied and are drawn so.
 
+### Pictures ahead of the focus (2026-12-20)
+
+A title first highlighted must not cost a frame: its backdrop and logo are asked, prepared
+and on the GPU before the hero shows them (`Home::near`, `layout::near_keys`,
+`Pictures::ahead`).
+
+- **What is near**, the likeliest first: on a shelf's row and in a collection's row, the
+  focused title (the hero follows it after a quarter of a second), then the titles along the
+  row, three the way the focus last moved and one behind, then the tile the focus would land
+  on in the row below and in the one above (the way it moves first). Of each: its tile's
+  poster (a wide tile's still), its backdrop and its logo, by the very keys the layout asks
+  with once they show. At most 16 pictures. Only a title's own artwork, never one of its
+  alternatives; nothing of Explore's titles (they are not the library's: none of their
+  pictures is fetched before it shows, beyond the next hero's as before); nothing under a
+  menu, a list or a screen, and nothing while a file plays. The next hero pick is asked by
+  the layout itself, unseen, as before.
+- **After what is seen.** What a frame wants is asked first and has six of the eight
+  requests to itself: at most two pictures ahead are with the core or the pictures' thread at
+  a time. What a frame wants is uploaded as before (two a frame); a picture ahead goes up
+  one at a time and never in a round that uploads what a frame wants.
+- **At the pace the GPU allows.** An upload's cost is reckoned from the last eight uploads
+  (the dearest of them, a megabyte; 1 ms a megabyte before any was timed). With nothing
+  moving one picture ahead goes up a refresh, and only one taken to cost 12 ms at most (a
+  key pressed meanwhile waits that long for its frame to begin); no frame is drawn for it.
+  In a frame, one goes up only where the frame can spare its cost and a millisecond more
+  and still make the next flip; none while a frame waits for its flip. A picture too dear to
+  upload ahead is still asked and prepared ahead, and uploaded when a frame wants it.
+- **Within a budget.** What is uploaded ahead and not yet drawn holds **64 MB** at most
+  (seven 1920x1080 backdrops with their logos and posters; one 3840x2160 backdrop and three
+  of 1920x1080), and a picture is asked ahead only while its largest possible size fits
+  beside what is ahead already (its real size is known once it comes). It is never
+  uploaded where the 192 MB would not hold it beside everything a frame ever drew: nothing
+  that was on screen is let go for a picture ahead, and what was uploaded ahead is the first
+  to go when a frame's own pictures need the room (what is no longer near, then the least
+  likely).
+- **No longer near, no longer waited for.** When the focus moves on, a picture that is not
+  near any more and that no frame wanted is dropped: not asked if it was not yet, its
+  answer ignored when it comes, what was decoded freed. One already uploaded stays until its
+  room is needed.
+- **What changes on screen:** only when a picture first appears. One uploaded ahead shows
+  whole in the first frame that draws it, as a picture drawn before does (a backdrop comes
+  over the held one with the change's own cross-fade, a poster is there as it scrolls in).
+  With every picture present, the frames are the same to the pixel as without any of this
+  (the audit's `AUDIT_WARM` lock).
+
 ## Frames and flips (2026-12-20)
 
 Every frame is drawn for one flip of the display and its motion is stepped to that flip's

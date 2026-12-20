@@ -231,6 +231,18 @@ impl Pace {
         (u64::from(on), at)
     }
 
+    /// With nothing in flight: the CPU time a frame begun at `now` (`spent` gone on it
+    /// already) can still give away and be finished for the flip due at `next`, ms; none
+    /// where it would not be, or no GPU time is known.
+    pub fn spare(&self, now: Duration, spent: f64, next: Duration) -> f64 {
+        let gpu = self.likely();
+        if gpu <= 0.0 {
+            return 0.0;
+        }
+        let ready = now + dur(spent + self.front_ms + gpu) + COMMIT_MARGIN;
+        ms(next.saturating_sub(ready))
+    }
+
     /// Whether the next frame is to be drawn while the one before it waits for its flip
     /// (the module's description): a frame begun at a flip would miss the next one, and the
     /// GPU's own part fits a period. Once begun, it goes on until the slowest of the last
@@ -524,6 +536,20 @@ mod tests {
         p.failed(2);
         p.failed(3);
         assert!(p.wants_ahead(P));
+    }
+
+    #[test]
+    fn the_time_a_frame_can_spare_is_what_is_left_before_its_flip() {
+        let next = T + P;
+        // 10 ms of GPU and the margin of 1.5 leave 5.167 of the period
+        let p = pace(&[10.0; 4]);
+        assert!((p.spare(T, 0.0, next) - 5.167).abs() < 0.01);
+        assert!((p.spare(T, 2.0, next) - 3.167).abs() < 0.01);
+        // begun later, or a frame that does not fit: none
+        assert_eq!(p.spare(T + Duration::from_millis(6), 0.0, next), 0.0);
+        assert_eq!(pace(&[16.0; 4]).spare(T, 0.0, next), 0.0);
+        // nothing known: none to give away
+        assert_eq!(pace(&[]).spare(T, 0.0, next), 0.0);
     }
 
     #[test]
