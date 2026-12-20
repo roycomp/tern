@@ -3343,3 +3343,13 @@ for a new session now says `CLAUDE.md` is already loaded.
   spinning until all programs are made, no picture uploaded ahead once 192 MB have been drawn (the
   lag of the user's request would come back after about twenty heroes), cancelled asks not counted.
 - Fixed here: a hardware detail in round 2's entry.
+
+## 2026-12-20 — The second review's points fixed
+
+- eb0978f: with the plane off (a file playing) the loop waits again as before round 3, and the ui
+  thread waits while no program can be made. 9fa8bb4: in a full store (192 MB) a picture ahead takes
+  the place of what was longest neither drawn nor near the focus, never of one on screen or near; an
+  ask ahead given up still counts until its answer. 05f81e2: each curve's programs kept apart, one
+  that cannot be made is not tried again, a `home-ui:` line when a frame makes programs itself.
+- Checked by the main session: lock 0 of 15387 differ, 1935 tests pass, the renderer's new test passes
+  by name. Not on the Pi yet; the list for it is in 2026-12-20-ui-perf-round3.md.
