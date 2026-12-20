@@ -56,6 +56,7 @@ use crate::prepare::Prepared;
 use tern_api::plane::Transfer;
 use tern_api::plane::gpu::{BufferId, BufferSet};
 
+use crate::candidate::Candidate;
 use crate::frost::blur_plan;
 use crate::glass;
 use crate::ground::{self, Ground, Sheet, sheet_key};
@@ -308,11 +309,12 @@ pub struct Renderer {
     by_pass: bool,
     frame_no: u64,
     counts: Counts,
-    /// The pixel lock's (`crate::audit::pixels`): a capture's base keeps what it held
-    /// outside the capture's region instead of being invalidated first, so that a frame's
-    /// pixels are the same in every run (see `capture`).
-    #[cfg(test)]
-    defined: bool,
+    /// The ways of drawing that are not shipped (`crate::candidate`): none, outside the
+    /// tests. The pixel lock draws with `defined`, so that a frame's pixels are the same in
+    /// every run (see `capture`).
+    candidate: Candidate,
+    /// The audit's target, kept from one measured frame to the next (`measure`).
+    measured: Option<Target>,
 }
 
 impl Renderer {
@@ -324,6 +326,24 @@ impl Renderer {
         let display = Display::surfaceless(&egl)?;
         let ctx: Rc<Context> = Context::create_current(&display)?;
         let gl = Gl::load(&ctx)?;
+        Renderer::on(display, gl, fonts)
+    }
+
+    /// A second renderer on this one's context, with programs, targets and kept state of
+    /// its own: the audit draws the same frames with both and compares them
+    /// (`crate::audit`). They share the thread, the context and what the wrapper remembers
+    /// of its binds.
+    #[cfg(test)]
+    pub(crate) fn twin(&self, fonts: &Fonts) -> Result<Renderer, String> {
+        Renderer::on(Rc::clone(&self.display), Rc::clone(&self.gl), fonts).map(|(r, _)| r)
+    }
+
+    /// The renderer on a context that is current on this thread.
+    fn on(
+        display: Rc<Display>,
+        gl: Rc<Gl>,
+        fonts: &Fonts,
+    ) -> Result<(Renderer, Vec<String>), String> {
         let t0 = Instant::now();
         let build = |name: &str, vs: &str, fs: &str, samplers: &[&str]| {
             Prog::build(&gl, name, vs, fs, samplers)
@@ -441,8 +461,8 @@ impl Renderer {
             by_pass: false,
             frame_no: 0,
             counts: Counts::default(),
-            #[cfg(test)]
-            defined: false,
+            candidate: Candidate::default(),
+            measured: None,
             display,
             gl,
         };
@@ -1082,11 +1102,7 @@ impl Renderer {
         let size = (base.tex.width, base.tex.height);
         // invalidated, and drawn into under a scissor: what the base holds outside the
         // region is undefined from here on (the driver's to leave or to lose)
-        #[cfg(test)]
-        let keep = self.defined;
-        #[cfg(not(test))]
-        let keep = false;
-        if keep {
+        if self.candidate.defined {
             base.fbo.bind();
         } else {
             base.fbo.bind_invalidated();
@@ -1363,7 +1379,14 @@ impl Renderer {
     /// The pixel lock's switch (the field's description).
     #[cfg(test)]
     pub(crate) fn define_captures(&mut self, on: bool) {
-        self.defined = on;
+        self.candidate.defined = on;
+    }
+
+    /// Draws with these candidates from here on (the audit's; nothing kept is forgotten, so
+    /// it is called before the first frame).
+    #[cfg(test)]
+    pub(crate) fn set_candidate(&mut self, c: Candidate) {
+        self.candidate = c;
     }
 
     /// The scene drawn into a texture of its own and read back: RGBA8, rows top first. For
@@ -1390,7 +1413,12 @@ impl Renderer {
         scenes: &[Scene],
         size: (u32, u32),
     ) -> Result<Vec<(GpuTime, FrameStats, f64)>, String> {
-        let target = Target::new(&self.gl, size, TexFormat::Rgba8)?;
+        // one target for every measured frame: making a frame-sized one is no part of a
+        // frame on the box, where the buffers are lent
+        let target = match self.measured.take() {
+            Some(t) if (t.tex.width, t.tex.height) == size => t,
+            _ => Target::new(&self.gl, size, TexFormat::Rgba8)?,
+        };
         let mut out = Vec::new();
         let mut timings = Vec::new();
         for scene in scenes {
@@ -1427,6 +1455,7 @@ impl Renderer {
             }
             self.free_queries.extend(qs);
         }
+        self.measured = Some(target);
         Ok(out)
     }
 }

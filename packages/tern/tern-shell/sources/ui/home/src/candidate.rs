@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Ways of drawing the same frame that are not shipped: each is off in the program (nothing
+//! outside the tests can turn one on) and is there to be measured on the box's own GPU
+//! against the shipped way, by the audit (`crate::audit`, `AUDIT_CANDIDATE`), which also
+//! counts the pixels that come out different. One that the box's numbers favour is then
+//! made the shipped way in a change of its own.
+
+/// Which candidates a renderer draws with. The default, none, is the shipped way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Candidate {
+    /// A program for each group of shape kinds and for the output's curve, in place of the
+    /// one shape program that switches on both for every pixel; a draw call is split where
+    /// the group changes inside it.
+    pub groups: bool,
+    /// A shadow's interior, where its shader's result is its colour alone, drawn as a quad
+    /// of its own by the flat program.
+    pub flat: bool,
+    /// What lies wholly under an opaque shape drawn later is not drawn there: the shapes
+    /// beneath are cut round its interior.
+    pub rings: bool,
+    /// Captures that do not sample one another share their passes through the blur's
+    /// targets.
+    pub together: bool,
+    /// A capture's base is not invalidated before it is drawn into under a scissor, so no
+    /// texel the blur reads is undefined.
+    pub defined: bool,
+}
+
+#[cfg(test)]
+impl Candidate {
+    /// The candidates and what each is called in `AUDIT_CANDIDATE`.
+    pub const NAMES: [&'static str; 5] = ["groups", "flat", "rings", "together", "defined"];
+
+    /// From names joined by `+` (`groups+flat`); `shipped` or nothing: none.
+    pub fn parse(names: &str) -> Result<Candidate, String> {
+        let mut c = Candidate::default();
+        for name in names.split('+').map(str::trim).filter(|n| !n.is_empty()) {
+            match name {
+                "shipped" => {}
+                "groups" => c.groups = true,
+                "flat" => c.flat = true,
+                "rings" => c.rings = true,
+                "together" => c.together = true,
+                "defined" => c.defined = true,
+                other => {
+                    return Err(format!(
+                        "no candidate '{other}': {} (joined by +), or shipped",
+                        Candidate::NAMES.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(c)
+    }
+
+    /// Its names joined by `+`; `shipped` for none.
+    pub fn name(&self) -> String {
+        let on = [
+            self.groups,
+            self.flat,
+            self.rings,
+            self.together,
+            self.defined,
+        ];
+        let names: Vec<&str> = Candidate::NAMES
+            .iter()
+            .zip(on)
+            .filter_map(|(n, on)| on.then_some(*n))
+            .collect();
+        if names.is_empty() {
+            "shipped".to_string()
+        } else {
+            names.join("+")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_candidate_is_named_and_read_back_and_none_is_the_shipped_way() {
+        assert_eq!(Candidate::parse(""), Ok(Candidate::default()));
+        assert_eq!(Candidate::parse("shipped"), Ok(Candidate::default()));
+        assert_eq!(Candidate::default().name(), "shipped");
+        let c = Candidate::parse("groups + flat").expect("two candidates");
+        assert!(c.groups && c.flat && !c.rings && !c.together && !c.defined);
+        assert_eq!(c.name(), "groups+flat");
+        for n in Candidate::NAMES {
+            let c = Candidate::parse(n).expect("a name of its own");
+            assert_eq!(c.name(), n);
+            assert_ne!(c, Candidate::default());
+        }
+        assert!(Candidate::parse("faster").is_err());
+    }
+}

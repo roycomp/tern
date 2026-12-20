@@ -31,6 +31,7 @@ use tern_api::plane::{Plane, PlaneEvent, Transfer};
 use tern_api::settings::Value;
 use tern_api::ui::{Next, Start};
 
+use crate::candidate::Candidate;
 use crate::front::Front;
 use crate::frost::blur_plan;
 use crate::ground::{self, Ground, Sheet, sheet_key};
@@ -130,6 +131,9 @@ struct Cost {
     gpu: Option<GpuTime>,
     /// The frame's pixels, hashed (the pixel lock only).
     hash: Option<u64>,
+    /// How the candidate's drawing of the frame differs from the shipped one's (the
+    /// comparison only).
+    diff: Option<pixels::Diff>,
 }
 
 impl Cost {
@@ -401,7 +405,7 @@ fn cause(was: Option<&Beneath>, now: &Beneath) -> String {
                     look = d;
                     if std::env::var_os("AUDIT_WHOSE").is_some() {
                         let f = |v: u32| f32::from_bits(v);
-                        eprintln!(
+                        println!(
                             "  changed: {} {:.0}x{:.0} at {:.0},{:.0} field {i}: {:.4} -> {:.4}; region {:.0}x{:.0} at {:.0},{:.0}",
                             b.kind,
                             f(b.place[2]) - f(b.place[0]),
@@ -1031,10 +1035,18 @@ struct Log {
     model: Model,
     frames: Vec<Cost>,
     gl: Option<Renderer>,
+    /// The candidate's renderer, on the same context (the comparison only).
+    twin: Option<Renderer>,
     size: (u32, u32),
-    /// Each frame read back and hashed (the pixel lock) instead of timed.
-    hashed: bool,
+    draws: Option<Draws>,
     upload_ms: f64,
+    /// The run's bounds: when it must stop, and the bytes its textures and targets may
+    /// take; why it stopped, once it has (no frame is drawn from then on).
+    deadline: Option<Instant>,
+    budget: u64,
+    stopped: Option<String>,
+    /// The most its textures and targets took, bytes.
+    peak: u64,
     /// The last frame's scene (the dump's).
     last: Option<Scene>,
 }
@@ -1060,20 +1072,42 @@ impl Painter for Counter {
         cost.upload_ms = std::mem::take(&mut log.upload_ms);
         let size = log.size;
         let mut cpu_ms = 1.0;
-        if log.hashed {
-            if let Some(gl) = log.gl.as_mut() {
+        log.bounds();
+        if log.stopped.is_some() {
+            // out of time or memory: the script runs on, nothing more is drawn or counted
+            return Ok(Rendered {
+                fence: fence().ok(),
+                cpu_ms,
+                gl_error: None,
+                stats: FrameStats::default(),
+            });
+        }
+        let log = &mut *log;
+        match (log.draws, log.gl.as_mut(), log.twin.as_mut()) {
+            (Some(Draws::Hashed), Some(gl), _) => {
                 let px = gl.offscreen(scene, size)?;
                 cost.hash = Some(pixels::hash(&px));
             }
-        } else if let Some(gl) = log.gl.as_mut() {
-            let t0 = Instant::now();
-            let timed = gl.measure(std::slice::from_ref(scene), size)?;
-            cost.paint_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if let Some((gpu, _, cpu)) = timed.first() {
-                cost.gpu = Some(*gpu);
-                cost.paint_ms = *cpu;
-                cpu_ms = *cpu;
+            (Some(Draws::Compared), Some(gl), Some(twin)) => {
+                let shipped = gl.offscreen(scene, size)?;
+                let candidate = twin.offscreen(scene, size)?;
+                cost.diff = Some(pixels::differ(&shipped, &candidate, size.0));
             }
+            (Some(Draws::Timed), Some(gl), _) => {
+                let t0 = Instant::now();
+                let timed = gl.measure(std::slice::from_ref(scene), size)?;
+                cost.paint_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if let Some((gpu, _, cpu)) = timed.first() {
+                    cost.gpu = Some(*gpu);
+                    cost.paint_ms = *cpu;
+                    cpu_ms = *cpu;
+                }
+            }
+            (
+                Some(Draws::Counted | Draws::Hashed | Draws::Compared | Draws::Timed) | None,
+                _,
+                _,
+            ) => {}
         }
         log.frames.push(cost);
         Ok(Rendered {
@@ -1094,10 +1128,16 @@ impl Painter for Counter {
     fn upload(&mut self, tex: u32, image: &Image, prepared: &Prepared) -> Result<(), String> {
         let mut log = self.0.borrow_mut();
         log.model.uploaded(tex, image);
+        if log.stopped.is_some() {
+            return Ok(());
+        }
         if let Some(gl) = log.gl.as_mut() {
             let t0 = Instant::now();
             gl.upload(tex, image, prepared)?;
             log.upload_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        if let Some(twin) = log.twin.as_mut() {
+            twin.upload(tex, image, prepared)?;
         }
         Ok(())
     }
@@ -1107,6 +1147,43 @@ impl Painter for Counter {
         log.model.freed(tex);
         if let Some(gl) = log.gl.as_mut() {
             gl.free(tex);
+        }
+        if let Some(twin) = log.twin.as_mut() {
+            twin.free(tex);
+        }
+    }
+}
+
+impl Log {
+    /// The bytes the run's textures and targets take now: the pictures uploaded and each
+    /// renderer's own targets (twice over in a comparison, which also holds two frames
+    /// read back).
+    fn bytes(&self) -> u64 {
+        let pictures: u64 = self
+            .model
+            .pics
+            .values()
+            .map(|p| u64::from(p.0) * u64::from(p.1) * 4)
+            .sum();
+        let frame = u64::from(self.size.0) * u64::from(self.size.1) * 4;
+        let one = |r: &Renderer| pictures + r.held_bytes() + frame;
+        self.gl.as_ref().map_or(0, one) + self.twin.as_ref().map_or(0, one)
+    }
+
+    /// The run stopped where it is past its time or its memory.
+    fn bounds(&mut self) {
+        if self.stopped.is_some() {
+            return;
+        }
+        let bytes = self.bytes();
+        self.peak = self.peak.max(bytes);
+        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.stopped = Some("out of time (AUDIT_SECONDS)".to_string());
+        } else if self.budget > 0 && bytes > self.budget {
+            self.stopped = Some(format!(
+                "out of memory: {} MB of textures and targets (AUDIT_MB)",
+                bytes / (1024 * 1024)
+            ));
         }
     }
 }
@@ -1129,6 +1206,9 @@ enum Draws {
     Timed,
     /// Each frame read back and hashed.
     Hashed,
+    /// Each frame drawn twice, the shipped way and the setup's candidate's, both read back
+    /// and compared.
+    Compared,
 }
 
 /// How a rig is set up.
@@ -1142,6 +1222,13 @@ struct Setup {
     blur: bool,
     /// The frost, percent; none: the core's default (or `AUDIT_FROST`).
     frost: Option<i64>,
+    /// The ways of drawing that are not shipped (`crate::candidate`): what is timed, or
+    /// what a comparison sets against the shipped way.
+    candidate: Candidate,
+    /// The run's bounds: when it stops drawing, and the megabytes its textures and targets
+    /// may take (0: no bound).
+    deadline: Option<Instant>,
+    megabytes: u64,
 }
 
 impl Setup {
@@ -1153,7 +1240,69 @@ impl Setup {
             transfer: Transfer::Sdr,
             blur: true,
             frost: None,
+            candidate: Candidate::default(),
+            deadline: None,
+            megabytes: 0,
         }
+    }
+
+    /// As the environment says, for a run on the box: `AUDIT_SIZE` (1080, 2160),
+    /// `AUDIT_TRANSFER` (sdr, pq, hlg), `AUDIT_BLUR` (on, off), `AUDIT_FROST` (percent),
+    /// `AUDIT_CANDIDATE` (`crate::candidate`), `AUDIT_SECONDS` (the run's time, 600 unless
+    /// said) and `AUDIT_MB` (its textures' and targets' memory, 1024 unless said).
+    fn from_env(draws: Draws) -> Result<Setup, String> {
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        let number = |name: &str, or: u64| match var(name).as_str() {
+            "" => Ok(or),
+            v => v
+                .parse::<u64>()
+                .map_err(|_| format!("{name}={v}: a whole number")),
+        };
+        let size = match var("AUDIT_SIZE").as_str() {
+            "" | "1080" => (1920, 1080),
+            "2160" => (3840, 2160),
+            v => return Err(format!("AUDIT_SIZE={v}: 1080 or 2160")),
+        };
+        let transfer = match var("AUDIT_TRANSFER").as_str() {
+            "" | "sdr" => Transfer::Sdr,
+            "pq" => Transfer::Pq,
+            "hlg" => Transfer::Hlg,
+            v => return Err(format!("AUDIT_TRANSFER={v}: sdr, pq or hlg")),
+        };
+        let blur = match var("AUDIT_BLUR").as_str() {
+            "" | "on" => true,
+            "off" => false,
+            v => return Err(format!("AUDIT_BLUR={v}: on or off")),
+        };
+        let seconds = number("AUDIT_SECONDS", 600)?;
+        Ok(Setup {
+            size,
+            transfer,
+            blur,
+            candidate: Candidate::parse(&var("AUDIT_CANDIDATE"))?,
+            deadline: Some(Instant::now() + Duration::from_secs(seconds)),
+            megabytes: number("AUDIT_MB", 1024)?,
+            ..Setup::new(draws, size)
+        })
+    }
+
+    /// What it is, in a line.
+    fn describe(&self) -> String {
+        format!(
+            "{}x{}, {}, blur {}, frost {}",
+            self.size.0,
+            self.size.1,
+            match self.transfer {
+                Transfer::Sdr => "sdr",
+                Transfer::Pq => "pq",
+                Transfer::Hlg => "hlg",
+            },
+            if self.blur { "on" } else { "off" },
+            self.frost
+                .map(|f| f.to_string())
+                .or_else(|| std::env::var("AUDIT_FROST").ok())
+                .unwrap_or_else(|| "as the core has it".to_string()),
+        )
     }
 }
 
@@ -1206,13 +1355,26 @@ impl Rig {
         let plane: Box<dyn Plane> = Box::new(display.plane());
         let log = Rc::new(RefCell::new(Log {
             size,
-            hashed: setup.draws == Draws::Hashed,
+            draws: Some(setup.draws),
+            deadline: setup.deadline,
+            budget: setup.megabytes * 1024 * 1024,
             ..Log::default()
         }));
         if gl {
             let (mut r, _) = Renderer::new(&fonts)?;
+            if setup.draws == Draws::Compared {
+                // the shipped way, and the candidate's beside it on the same context
+                let mut twin = r.twin(&fonts)?;
+                twin.set_candidate(setup.candidate);
+                twin.make_frame_spares(size);
+                log.borrow_mut().twin = Some(twin);
+            } else {
+                r.set_candidate(setup.candidate);
+            }
             // the lock compares runs: nothing it reads may be undefined
-            r.define_captures(setup.draws == Draws::Hashed);
+            if setup.draws == Draws::Hashed {
+                r.define_captures(true);
+            }
             // as the buffers' import does
             r.make_frame_spares(size);
             log.borrow_mut().gl = Some(r);
@@ -1243,6 +1405,25 @@ impl Rig {
 
     fn now(&self) -> Duration {
         self.display.now()
+    }
+
+    /// The run's memory said (stdout), and whether it stopped at a bound in scenario
+    /// `name`: the scenarios after it are then not run.
+    fn note_bounds(&self, name: &str) -> bool {
+        let log = self.log.borrow();
+        if log.gl.is_some() {
+            println!(
+                "{name}: textures and targets {} MB at most",
+                log.peak / (1024 * 1024)
+            );
+        }
+        match &log.stopped {
+            Some(why) => {
+                println!("STOPPED in '{name}': {why}; what follows is what was drawn until then");
+                true
+            }
+            None => false,
+        }
     }
 
     fn next(&mut self, n: Next) {
@@ -1281,7 +1462,7 @@ impl Rig {
         let lines = self.front.take_lines();
         if std::env::var_os("AUDIT_WHERE").is_some() {
             for l in lines.iter().filter(|l| l.contains("FAILED")) {
-                eprintln!("  {l}");
+                println!("  {l}");
             }
         }
     }
@@ -1337,7 +1518,7 @@ impl Rig {
         f(self);
         let frames = self.log.borrow().frames[from..].to_vec();
         if std::env::var_os("AUDIT_WHERE").is_some() {
-            eprintln!("  after '{label}': {}", self.where_());
+            println!("  after '{label}': {}", self.where_());
         }
         self.parts.push((label.to_string(), frames));
     }
@@ -2154,9 +2335,12 @@ fn run(setup: Setup, which: &[&str]) -> Result<Vec<(&'static str, Parts)>, Strin
         let mut r = Rig::new(setup)?;
         f(&mut r);
         if std::env::var_os("AUDIT_WHERE").is_some() {
-            eprintln!("{name}: ends at {}", r.where_());
+            println!("{name}: ends at {}", r.where_());
         }
         out.push((name, std::mem::take(&mut r.parts)));
+        if r.note_bounds(name) {
+            return Ok(out);
+        }
     }
     if wanted(WIZARD) {
         let mut r = Rig::new(Setup {
@@ -2165,6 +2349,7 @@ fn run(setup: Setup, which: &[&str]) -> Result<Vec<(&'static str, Parts)>, Strin
         })?;
         wizard(&mut r);
         out.push((WIZARD, std::mem::take(&mut r.parts)));
+        r.note_bounds(WIZARD);
     }
     Ok(out)
 }
@@ -2181,30 +2366,163 @@ fn counts() {
     }
 }
 
-/// The timings, on this machine's GPU (NOT the Pi's): `tools/tern/cargo.sh test --release -q
-/// -p tern-home-ui audit::timings -- --ignored --nocapture --test-threads=1`. `AUDIT_SIZE=2160`
-/// draws at 3840x2160.
+/// A run that could not be made: said on stdout, and the test fails.
+fn failed(what: &str, e: &str) -> ! {
+    println!("AUDIT FAILED: {what}: {e}");
+    panic!("the audit failed (its reason is on stdout)");
+}
+
+/// What the run was made on, and the most memory the process held (the kernel's count).
+fn footer(began: Instant) {
+    let peak = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmHWM:").map(|v| v.trim().to_string()))
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    println!(
+        "\ndone in {:.0} s; the process's resident memory at most {peak}",
+        began.elapsed().as_secs_f64()
+    );
+}
+
+/// The renderer's own words about the GPU it is on (the first is the driver's name).
+fn gpu_line() -> String {
+    let made = Fonts::load()
+        .map_err(|e| e.to_string())
+        .and_then(|f| Renderer::new(&f));
+    match made {
+        Ok((_, lines)) => lines.into_iter().next().unwrap_or_default(),
+        Err(e) => format!("no renderer: {e}"),
+    }
+}
+
+/// The timings, on the GPU of the machine it runs on: each scenario's parts, ms a frame,
+/// mean / worst, the GPU's time by pass (timer queries) and the CPU's. On the build machine:
+/// `tools/tern/cargo.sh test --release -q -p tern-home-ui audit::timings -- --ignored
+/// --nocapture --test-threads=1` (its numbers are NOT the Pi's). On the box the test binary
+/// itself is run, with the same arguments after its name (docs/workflows/build.md, "The audit
+/// tool"); it opens no display and no file, takes the GPU through EGL's surfaceless platform
+/// as the UI does, prints to stdout only, and stops at its bounds. The environment:
+/// [`Setup::from_env`], and `AUDIT_ONLY` (a part of a scenario's name).
 #[test]
 #[ignore = "wall-clock: run by name on a quiet machine"]
 fn timings() {
-    let size = match std::env::var("AUDIT_SIZE").as_deref() {
-        Ok("2160") => (3840, 2160),
-        _ => (1920, 1080),
+    let began = Instant::now();
+    let setup = match Setup::from_env(Draws::Timed) {
+        Ok(s) => s,
+        Err(e) => failed("the environment", &e),
     };
-    let all = match run(Setup::new(Draws::Timed, size), &[]) {
-        Ok(a) => a,
-        Err(e) => {
-            println!("no timings: {e}");
-            return;
-        }
-    };
+    println!("{}", gpu_line());
     println!(
-        "ms a frame, mean / worst, at {}x{} on this machine's GPU",
-        size.0, size.1
+        "ms a frame, mean / worst, drawn offscreen on this machine's GPU: {}; drawn the {} way",
+        setup.describe(),
+        setup.candidate.name()
     );
+    let all = match run(setup, &[]) {
+        Ok(a) => a,
+        Err(e) => failed("the timings", &e),
+    };
+    let mut every: Vec<Cost> = Vec::new();
     for (name, parts) in &all {
         println!("{}", timings_table(name, parts));
+        every.extend(parts.iter().flat_map(|p| p.1.iter().cloned()));
     }
+    println!(
+        "{}",
+        timings_table("All scenarios", &[("every frame".to_string(), every)])
+    );
+    footer(began);
+}
+
+fn compare_table(name: &str, parts: &[(String, Vec<Cost>)], size: (u32, u32)) -> String {
+    use std::fmt::Write;
+    let mut o = String::new();
+    let _ = writeln!(o, "\n### {name}\n");
+    let _ = writeln!(
+        o,
+        "| part | frames | frames that differ | pixels that differ (all, most in a frame) | of a million pixels drawn | largest channel difference (of 255) | where (x0,y0 to x1,y1) |"
+    );
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|");
+    for (label, f) in parts {
+        if f.is_empty() {
+            continue;
+        }
+        let diffs: Vec<pixels::Diff> = f.iter().filter_map(|c| c.diff).collect();
+        let all = diffs
+            .iter()
+            .fold(pixels::Diff::default(), |a, d| a.with(*d));
+        let whole = diffs.len() as f64 * f64::from(size.0) * f64::from(size.1);
+        let _ = writeln!(
+            o,
+            "| {label} | {} | {} | {}, {} | {:.3} | {} | {} |",
+            diffs.len(),
+            diffs.iter().filter(|d| d.pixels > 0).count(),
+            all.pixels,
+            diffs.iter().map(|d| d.pixels).max().unwrap_or(0),
+            if whole > 0.0 {
+                1e6 * all.pixels as f64 / whole
+            } else {
+                0.0
+            },
+            all.most,
+            all.area.map_or("-".to_string(), |r| format!(
+                "{},{} to {},{}",
+                r[0], r[1], r[2], r[3]
+            )),
+        );
+    }
+    o
+}
+
+/// The comparison, on the GPU of the machine it runs on: every frame of the scenarios drawn
+/// twice, the shipped way and `AUDIT_CANDIDATE`'s (`crate::candidate`: names joined by `+`),
+/// by two renderers on one context, both read back: the frames and pixels that differ, the
+/// largest difference of a channel, and where. Run as [`timings`] is, by the name
+/// `audit::compare`, with the same environment. It holds two frames and two sets of
+/// textures at a time, never the frames of a run.
+#[test]
+#[ignore = "draws every frame twice: run by name"]
+fn compare() {
+    let began = Instant::now();
+    let setup = match Setup::from_env(Draws::Compared) {
+        Ok(s) => s,
+        Err(e) => failed("the environment", &e),
+    };
+    if setup.candidate == Candidate::default() {
+        failed(
+            "the environment",
+            &format!(
+                "AUDIT_CANDIDATE names nothing to compare: {} (joined by +)",
+                Candidate::NAMES.join(", ")
+            ),
+        );
+    }
+    println!("{}", gpu_line());
+    println!(
+        "the {} way against the shipped way, drawn offscreen on this machine's GPU: {}",
+        setup.candidate.name(),
+        setup.describe()
+    );
+    let all = match run(setup, &[]) {
+        Ok(a) => a,
+        Err(e) => failed("the comparison", &e),
+    };
+    let mut every: Vec<Cost> = Vec::new();
+    for (name, parts) in &all {
+        println!("{}", compare_table(name, parts, setup.size));
+        every.extend(parts.iter().flat_map(|p| p.1.iter().cloned()));
+    }
+    println!(
+        "{}",
+        compare_table(
+            "All scenarios",
+            &[("every frame".to_string(), every)],
+            setup.size
+        )
+    );
+    footer(began);
 }
 
 /// What a scene holds, for the log: its sheets, each layer's shapes by kind (count, screens),

@@ -115,9 +115,73 @@ fn draw() -> Result<Vec<String>, String> {
                 }
             }
         }
-        eprintln!("{variant}: {} frames so far", lines.len());
+        println!("{variant}: {} frames so far", lines.len());
     }
     Ok(lines)
+}
+
+/// How two drawings of a frame differ: the pixels with any channel different, the largest
+/// difference of a channel (of 255), and the box round them (x0, y0, x1, y1, the last
+/// exclusive; rows as read back).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Diff {
+    pub pixels: u64,
+    pub most: u8,
+    pub area: Option<[u32; 4]>,
+}
+
+impl Diff {
+    /// Both taken together.
+    pub fn with(self, o: Diff) -> Diff {
+        Diff {
+            pixels: self.pixels + o.pixels,
+            most: self.most.max(o.most),
+            area: match (self.area, o.area) {
+                (Some(a), Some(b)) => Some([
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]),
+                (a, b) => a.or(b),
+            },
+        }
+    }
+}
+
+/// How the RGBA frames `a` and `b`, `width` pixels wide, differ. Frames of different sizes
+/// differ in every pixel of the larger.
+pub fn differ(a: &[u8], b: &[u8], width: u32) -> Diff {
+    let row = width as usize * 4;
+    if a.len() != b.len() || row == 0 {
+        return Diff {
+            pixels: (a.len().max(b.len()) / 4) as u64,
+            most: 255,
+            area: None,
+        };
+    }
+    let mut d = Diff::default();
+    for (y, (ra, rb)) in a.chunks(row).zip(b.chunks(row)).enumerate() {
+        if ra == rb {
+            continue;
+        }
+        let (pa, pb) = (ra.as_chunks::<4>().0, rb.as_chunks::<4>().0);
+        for (x, (p, q)) in pa.iter().zip(pb).enumerate() {
+            if p == q {
+                continue;
+            }
+            d.pixels += 1;
+            for (c, e) in p.iter().zip(q) {
+                d.most = d.most.max(c.abs_diff(*e));
+            }
+            let (x, y) = (x as u32, y as u32);
+            d.area = Some(match d.area {
+                None => [x, y, x + 1, y + 1],
+                Some(r) => [r[0].min(x), r[1].min(y), r[2].max(x + 1), r[3].max(y + 1)],
+            });
+        }
+    }
+    d
 }
 
 /// A line's place (all but its hash).
@@ -195,6 +259,26 @@ fn lock() {
     );
     print!("{what}");
     assert_eq!(wrong, 0, "frames differ from the record");
+}
+
+#[test]
+fn two_drawings_differ_by_pixels_the_largest_channel_and_where() {
+    let mut a = vec![10u8; 4 * 8 * 4];
+    assert_eq!(differ(&a, &a.clone(), 8), Diff::default());
+    let mut b = a.clone();
+    // pixel (2, 1): one channel by 3; pixel (5, 3): two channels, by 1 and 40
+    b[(8 + 2) * 4 + 1] = 13;
+    b[(3 * 8 + 5) * 4] = 11;
+    b[(3 * 8 + 5) * 4 + 3] = 50;
+    let d = differ(&a, &b, 8);
+    assert_eq!((d.pixels, d.most), (2, 40));
+    assert_eq!(d.area, Some([2, 1, 6, 4]));
+    // taken together with another frame's
+    a[0] = 0;
+    let e = differ(&a, &b, 8).with(Diff::default());
+    assert_eq!((e.pixels, e.area), (3, Some([0, 0, 6, 4])));
+    // another size: every pixel
+    assert_eq!(differ(&a, &b[..64], 8).pixels, 32);
 }
 
 #[test]
