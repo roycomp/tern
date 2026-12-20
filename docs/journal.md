@@ -3387,3 +3387,19 @@ for a new session now says `CLAUDE.md` is already loaded.
 - 9fe9172: the still part's copy is made 200 ms after a move's last frame, not as it ends.
 - Checked by the main session: lock 0 of 15387 differ against record 4, 1946 tests pass, the
   pictures looked at. Not on the Pi.
+
+## 2026-12-20 — Round 5: the wizard's turns
+
+- The way onto the TV (21.9 ms worst on the Pi) is Settings' opening with Home's page and bars fading
+  at their own rates: the pane's glass about 8.4 ms, its capture about 4, the scrim 3.3. The way back
+  from the TV draws both panes, about 35 to 40 ms a frame (estimated): never measured before, now in
+  the audit (7244244; lock record 5 = record 4 and that part's 21 frames).
+- 385772c, two candidates, off: `once-wizard` (the pane's blur mixed from pictures made at rest; 21 of
+  15399 frames differ on the PC, inside the pane's glass, by at most 2 of 255; expected 10 to 12 ms one
+  way, about 28 back) and `parts` (a glass's flat inside by its own program; 1 of 255 in 783 frames).
+  Nothing shipped changes a pixel. f88550a: docs/ui/design.md.
+- Open for the user: mid-cross, Home's page (up to a quarter) and bars (up to a half) show through the
+  panes (pictures logs/2026-12-20-wizard-turn/); one pane that stays with only its content changing
+  would cost about 4 ms both ways and settle the way back.
+- The Explore test noted flaky on 2026-12-18 was fixed on 2026-12-19: 0 of 46 runs failed today.
+- Checked by the main session: lock 0 of 15408 differ against record 5, 1947 tests pass.
