@@ -105,9 +105,6 @@ impl Prober {
         let (ask_tx, ask_rx) = mpsc::sync_channel::<(Key, PathBuf)>(1);
         let (done_tx, done_rx) = mpsc::channel::<(Key, Answer)>();
         let inner = threads::spawn("library-ffprobe", move || {
-            if let Err(e) = crate::nice::set_this_thread(crate::nice::LOWEST) {
-                log!("library: the probe keeps its priority: {e}");
-            }
             for (key, path) in ask_rx {
                 let answer = answer_of(&path, key.1, probe(&path));
                 if done_tx.send((key, answer)).is_err() {

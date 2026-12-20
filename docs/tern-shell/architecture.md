@@ -1021,6 +1021,24 @@ the display (its lock is held through the player's modesets). A still list wakes
 | `lister` (one per listing) | `tern_core::browse::list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all; reading stops past 10 000 folders and videos) | the file system |
 | player threads | as below | |
 
+**Priorities** (`tern-host`'s `nice::tier`, one table by thread name, applied by
+`threads::spawn` before a thread's work begins): work beside the `ui` thread and playback
+takes only the CPU time they leave. A thread without a line in the table stops a debug build.
+
+| Nice | Threads | Why |
+|---|---|---|
+| 0 (the program's) | main, `ui`, `screen`, `player-events`, and the player's threads (they start from `screen`) | drawing, keys, the display, playback: never lowered |
+| 5 | `library` (the worker), `library-pictures`, `lister` | the screen has a gap until they answer; the `ui` draws on meanwhile |
+| 10 | `library-tmdb` (the versions' lengths asked on it too), `library-search`, `library-search-tmdb`, `library-arr`, `library-probe`, `setup-page`, `ssh-helper`, `time-zone` | the user asked and is told when it is done, mostly the network's or a helper's time |
+| 15 | `library-hook`, `settings-saver` | nobody waits |
+| 19 | `library-scan`, `library-told`, `library-ffprobe` | long work through many files |
+
+A thread and a child process start at the priority of the thread that starts them:
+`library-hook` from `library-arr`, `library-search-tmdb` from `library-search`,
+`tern-timezone` and `tern-ssh` from their threads, none meant to run above its starter;
+`panic-sdr` from whichever thread panics. A priority is only ever lowered, which needs no
+privilege; a failure is logged once and the thread runs on.
+
 Behaviour (the text UI's): the list redrawn only when it changes; during playback the UI
 plane is off unless something below shows (milestone 0 has no pause screen). The skips
 (Left, Right, Up, Down and the seek keys) act at every press, a held key's repeats too (a

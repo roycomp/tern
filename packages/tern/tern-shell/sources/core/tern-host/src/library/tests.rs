@@ -1731,3 +1731,41 @@ fn a_file_s_information_comes_from_the_probe() {
     r.scanned();
     assert_eq!(info(&mut r, lanterns), Err(LibraryError::Missing));
 }
+
+/// The library's threads as the program starts them run at their tiers, the thread that
+/// starts them (the main loop's in the program) as before.
+#[test]
+fn the_library_s_threads_run_at_their_tiers() {
+    use crate::{nice, threads::probe};
+    let scratch = Scratch::new(line!());
+    let before = nice::of_this_thread().expect("this thread's");
+    let host = LibraryHost::start(config(&scratch, &Fs::default()), Arc::new(|_| {}));
+    let host = host.expect("started");
+    let ids = probe::ids();
+    let mut names: Vec<_> = ids.iter().map(|(n, _)| *n).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "library",
+            "library-arr",
+            "library-ffprobe",
+            "library-pictures",
+            "library-probe",
+            "library-scan",
+            "library-search",
+            "library-tmdb",
+            "library-told",
+        ]
+    );
+    for (name, id) in ids {
+        // the told thread and the scanner end at once without a store (no SQLite here)
+        let Some(runs_at) = probe::nice_of(id) else {
+            continue;
+        };
+        let tier = nice::tier(name).expect("a tier");
+        assert_eq!(runs_at, tier.max(before), "{name}");
+    }
+    assert_eq!(nice::of_this_thread().expect("this thread's"), before);
+    drop(host);
+}

@@ -115,14 +115,12 @@ impl Lister {
         }
         let (list, notify, tx) = (self.list.clone(), self.notify.clone(), self.tx.clone());
         let path = dir.to_path_buf();
-        let spawned = std::thread::Builder::new()
-            .name("lister".into())
-            .spawn(move || {
-                let listing = list(&path);
-                if tx.send((path, listing)).is_ok() {
-                    notify();
-                }
-            });
+        let spawned = crate::threads::spawn("lister", move || {
+            let listing = list(&path);
+            if tx.send((path, listing)).is_ok() {
+                notify();
+            }
+        });
         match spawned {
             Ok(thread) => {
                 self.threads.push(thread);

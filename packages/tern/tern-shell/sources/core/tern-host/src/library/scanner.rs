@@ -520,9 +520,6 @@ impl ToldScanner {
         if !ready.recv().unwrap_or(false) {
             return;
         }
-        if let Err(e) = crate::nice::set_this_thread(crate::nice::LOWEST) {
-            log!("library: the told thread keeps its priority: {e}");
-        }
         let Some(mut lib) = super::open(&self.path) else {
             return;
         };

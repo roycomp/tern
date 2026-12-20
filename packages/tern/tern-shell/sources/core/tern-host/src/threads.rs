@@ -2,14 +2,19 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The threads the normal mode starts (the player events' forwarder, the screen, the settings'
-//! saver, the front end's `ui`) are started here, by name, so a test can make one of them fail
-//! to start as the system would (`EAGAIN`: no thread to be had) and see that what started
-//! before it is stopped again ([`probe`]).
+//! saver, the front end's `ui`, the library's and the helpers') are started here, by name: each
+//! at its priority ([`nice::tier`]: background work below the `ui` and playback), and so that a
+//! test can make one of them fail to start as the system would (`EAGAIN`: no thread to be had)
+//! and see that what started before it is stopped again ([`probe`]).
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
-/// Starts the thread `name` running `f`, as `thread::Builder` does.
+use crate::nice;
+
+/// Starts the thread `name` running `f`, as `thread::Builder` does, at the priority
+/// [`nice::tier`] has for it. One that can't be lowered runs all the same.
 pub(crate) fn spawn<F>(name: &'static str, f: F) -> io::Result<JoinHandle<()>>
 where
     F: FnOnce() + Send + 'static,
@@ -19,17 +24,37 @@ where
         Some(err) => return Err(err),
         None => probe::counted(f),
     };
-    thread::Builder::new().name(name.into()).spawn(f)
+    #[cfg(test)]
+    let id = probe::noted(name);
+    let tier = nice::tier(name);
+    thread::Builder::new().name(name.into()).spawn(move || {
+        if let Some(Err(e)) = tier.map(nice::lower_this_thread) {
+            kept(name, &e);
+        }
+        #[cfg(test)]
+        id.store(nice::this_thread(), Ordering::SeqCst);
+        f()
+    })
 }
 
-/// What the tests see of the threads started on their own thread: a start made to fail, and
-/// how many of those started are still running.
+/// `name` couldn't be lowered: said for the first thread only (the others' reason is the
+/// same, and some threads start again and again).
+fn kept(name: &str, e: &io::Error) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        eprintln!("tern-shell: the thread {name} keeps its priority ({e}); others may too");
+    }
+}
+
+/// What the tests see of the threads started on their own thread: a start made to fail,
+/// how many of those started are still running, and each one's priority as the kernel has it.
 #[cfg(test)]
 pub(crate) mod probe {
     use std::cell::RefCell;
     use std::io;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     struct Probe {
         fail: &'static str,
@@ -42,6 +67,41 @@ pub(crate) mod probe {
 
     thread_local! {
         static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
+        static IDS: RefCell<Vec<(&'static str, Arc<AtomicI32>)>> =
+            const { RefCell::new(Vec::new()) };
+    }
+
+    /// Where the thread `name`, about to start, puts its id (0 until it runs at its
+    /// priority).
+    pub(super) fn noted(name: &'static str) -> Arc<AtomicI32> {
+        let id = Arc::new(AtomicI32::new(0));
+        IDS.with(|i| i.borrow_mut().push((name, id.clone())));
+        id
+    }
+
+    /// The threads started on this thread, in order, with the kernel's ids, once each runs.
+    pub(crate) fn ids() -> Vec<(&'static str, i32)> {
+        let noted = IDS.with(|i| i.borrow().clone());
+        let end = Instant::now() + Duration::from_secs(10);
+        noted
+            .into_iter()
+            .map(|(name, id)| {
+                while id.load(Ordering::SeqCst) == 0 {
+                    assert!(Instant::now() < end, "{name} never ran");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                (name, id.load(Ordering::SeqCst))
+            })
+            .collect()
+    }
+
+    /// The nice value of the thread `id` (proc(5): `stat`'s 19th field; the 2nd, its name,
+    /// ends at the last parenthesis); none once it has ended.
+    pub(crate) fn nice_of(id: i32) -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/self/task/{id}/stat")).ok()?;
+        let (_, fields) = stat.rsplit_once(") ").expect("its name");
+        let nice = fields.split(' ').nth(16).and_then(|n| n.parse().ok());
+        Some(nice.expect("its nice value"))
     }
 
     /// The threads started on this thread from now on: the one named `fail` fails to start
