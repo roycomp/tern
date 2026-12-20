@@ -22,8 +22,9 @@
 //! its own reckoning.
 //!
 //! Every ten seconds in which frames were drawn, a `gpu-home:` line says how smooth they were:
-//! frames drawn and shown, frames not drawn as nothing changed, GPU time (average and 99th
-//! percentile), frames the core showed late, flips missed while moving; and the pictures
+//! frames drawn (how many of them ahead, `crate::pace`) and shown, frames not drawn as nothing
+//! changed, GPU time (average and 99th percentile), the renderer's and the layout's time on
+//! the CPU, frames the core showed late, flips missed while moving; and the pictures
 //! uploaded (each one's time on the CPU, the most in one frame), the textures' memory and how
 //! many were let go. The debug overlay (`crate::overlay`), while the core's switch has it on,
 //! shows the last second of the same and more, over everything.
@@ -105,6 +106,10 @@ struct Window {
     core_late_at_start: u64,
     /// Frames due that would have held the same as the last: not drawn.
     alike: u64,
+    /// Frames drawn while the one before still waited for its flip (`crate::pace`).
+    ahead: u64,
+    /// Each frame's time on the CPU before the renderer: the scene laid out, ms.
+    layout: Vec<f64>,
 }
 
 /// The debug overlay while it shows: the box's sampler, its last reading, its layer, when its
@@ -1257,6 +1262,7 @@ impl Front {
             }
             f.window.drawn += 1;
             f.window.cpu.push(rendered.cpu_ms);
+            f.window.layout.push(front_ms);
             f.frames.drawn(now, rendered.cpu_ms);
             f.last_stats = rendered.stats;
             f.last_uploads = uploads;
@@ -1270,6 +1276,7 @@ impl Front {
                 b.1 = false;
             }
             drawn(self, scene);
+            self.window.ahead += 1;
             self.ahead = Some(Ahead {
                 buffer,
                 fence: rendered.fence,
@@ -1386,11 +1393,12 @@ impl Front {
             p.evicted,
         );
         self.lines.push(format!(
-            "gpu-home: {:.1} s: {} frames drawn, {} shown, {} alike not drawn, {} late (core {}), \
-             {} flips missed while moving; gpu {} ms; cpu {} ms; refresh period \
-             {period}{pictures}",
+            "gpu-home: {:.1} s: {} frames drawn ({} ahead), {} shown, {} alike not drawn, {} late \
+             (core {}), {} flips missed while moving; gpu {} ms; cpu {} ms; layout {} ms; \
+             refresh period {period}{pictures}",
             now.saturating_sub(began).as_secs_f64(),
             w.drawn,
+            w.ahead,
             w.shown,
             w.alike,
             w.late,
@@ -1398,6 +1406,7 @@ impl Front {
             w.missed,
             stats(&w.gpu),
             stats(&w.cpu),
+            stats(&w.layout),
         ));
     }
 

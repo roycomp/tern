@@ -306,6 +306,21 @@ fn frames_a_little_too_slow_are_drawn_one_ahead_and_still_go_out_one_a_flip() {
     p.moving(24);
     assert_eq!(missed(&p.flips[from..]), 0, "{:?}", &p.flips[from..]);
     assert_eq!(p.late(), 0);
+    // the smoothness line says how many were drawn ahead
+    p.r.display.advance(Duration::from_secs(11));
+    p.moving(2);
+    let lines = p.r.front.take_lines();
+    let line = lines
+        .iter()
+        .find(|l| l.starts_with("gpu-home:"))
+        .unwrap_or_else(|| panic!("no smoothness line: {lines:?}"));
+    let ahead: u64 = line
+        .split_once(" frames drawn (")
+        .and_then(|(_, rest)| rest.split_once(" ahead)"))
+        .and_then(|(n, _)| n.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"));
+    assert!(ahead > 80, "{line}");
+    assert!(line.contains("; layout "), "{line}");
 }
 
 #[test]
