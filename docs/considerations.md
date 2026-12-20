@@ -329,3 +329,6 @@ registration vs typed by the user; a listening port on the box.
 - Decided by the user, 2026-12-20: `merged` ships; Settings' turn gets a background blurred once that
   the glass reveals, shown to the user in pictures before it is switched on. The wizard's page turn is
   still open.
+- Settled 2026-12-20: `explore_lists_come_with_the_library_s_film` is no longer flaky. Fixed on
+  2026-12-19 (a fetch round under the old country, journal "explore_wanted"); 0 of 40 runs alone and
+  0 of 6 runs with the library's tests failed, during a build, and every full suite run of the day passed.
