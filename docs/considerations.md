@@ -326,3 +326,6 @@ registration vs typed by the user; a listening port on the box.
 - Settings' turns (22 ms) and the wizard's page turn (worst 22 ms) do not fit a flip with the look kept
   pixel for pixel: every other flip for that third of a second, or the glass behind a fading pane
   captured once for the turn instead of every frame.
+- Decided by the user, 2026-12-20: `merged` ships; Settings' turn gets a background blurred once that
+  the glass reveals, shown to the user in pictures before it is switched on. The wizard's page turn is
+  still open.

@@ -909,3 +909,10 @@ After trying image `bac9910-home`:
 
 - "yes, and give me the before/now table again" (build a new image with the measuring tool, install
   it on the Tern box with one reboot, run the tool there over SSH).
+
+## 2026-12-20 — Merged backdrops, and Settings' background blurred once
+
+- "Yes. Using a single blurred background for the settings makes sense. Don't render each frame,
+  render once and maybe just use the glass elements to reveal the blurred version. Also do point 1:
+  merged backdrops." (Ship `merged`; build Settings' turn with one blurred background, off until the
+  user has seen before/after pictures.)
