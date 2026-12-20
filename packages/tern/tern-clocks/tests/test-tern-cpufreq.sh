@@ -1,14 +1,20 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
-# Checks tern-cpufreq against a fake sysfs tree: sh packages/tern/tern-clocks/tests/test-tern-cpufreq.sh
+# Checks tern-cpufreq against a fake sysfs tree:
+# sh packages/tern/tern-clocks/tests/test-tern-cpufreq.sh
 here=$(cd "$(dirname "$0")" && pwd)
 tool="${here}/../scripts/tern-cpufreq"
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "${tmp}"' EXIT
 fail=0
 n=0
-check() { n=$((n + 1)); if [ "$2" != "$3" ]; then echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
+check() {
+  n=$((n + 1))
+  [ "$2" = "$3" ] && return
+  echo "FAIL $1: got '$2', want '$3'"
+  fail=1
+}
 
 mk() { # mk <root> <governor>
   mkdir -p "$1/devices/system/cpu/cpu0/cpufreq" "$1/devices/system/cpu/cpufreq/ondemand"
@@ -39,7 +45,8 @@ mk "${tmp}/d" ondemand
 rm "${tmp}/d/devices/system/cpu/cpufreq/ondemand/up_threshold"
 mkdir "${tmp}/d/devices/system/cpu/cpufreq/ondemand/up_threshold"
 TERN_CPUFREQ_SYS="${tmp}/d" sh "${tool}" >/dev/null; check status-refused $? 0
-check still-sets "$(cat "${tmp}/d/devices/system/cpu/cpufreq/ondemand/sampling_rate")" 10000
+od="${tmp}/d/devices/system/cpu/cpufreq/ondemand"
+check still-sets "$(cat "${od}/sampling_rate")" 10000
 
 [ "${fail}" -eq 0 ] && echo "all ${n} checks passed"
 exit "${fail}"

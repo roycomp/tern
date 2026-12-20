@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 # Prints the project's subagents (.claude/agents/*.md) as a Markdown table, read from their
 # frontmatter. The responsibility is the description's first clause, without its parentheses.
 cd "$(dirname "$0")/../../agents" || exit 1

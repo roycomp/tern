@@ -15,7 +15,8 @@
 //! **The listener** (`library-hook`, its own thread) runs only while an entry is installed
 //! or an install is under way, on [`HOOK_PORT`] (every address of the box). One connection
 //! at a time (with none, the thread sleeps), [`PER_REQUEST`] for each (a slower sender is
-//! dropped unanswered); only from a private address (refused `403` as it connects, nothing read: [`HookConfig::private`]);
+//! dropped unanswered); only from a private address (refused `403` as it connects, nothing
+//! read: [`HookConfig::private`]);
 //! only with the box's own address and port as `Host` ([`crate::host_header`]); only a
 //! `POST` to an entry's marker path (`/tern/<box id>/radarr` or `/sonarr`) with that
 //! instance's Basic credentials, from the address its confirmed `Test` came from, with a

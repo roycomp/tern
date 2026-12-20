@@ -3,10 +3,11 @@
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 #
 # Tern's ondemand tunables, set after LibreELEC's /usr/bin/cpufreq (cpufreq.service):
-#   sampling_rate 10000 us   it was 100000. The kernel's minimum at HZ=300 is two ticks,
+#   sampling_rate 10000 us   it was 100000. The kernel's least at HZ=300: two ticks,
 #                            6666 us. The first sample after an idle stretch sees the idle
-#                            time, the second, one sampling_rate later, the load: the clock
-#                            is up about 10 to 20 ms after work starts, not 100 to 200.
+#                            time, the second, one sampling_rate later, the load: the
+#                            clock is up about 10 to 20 ms after work starts, not 100 to
+#                            200.
 #   up_threshold 25 percent  it was 50. A window of 10 ms with 2.5 ms of work on one CPU
 #                            (a UI frame is about 2 ms, more with a picture upload) raises
 #                            the clock to its maximum.
