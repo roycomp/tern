@@ -9,7 +9,9 @@
 //! (`Released`); where a frame takes more than a period and the GPU's own part fits one, the
 //! next is drawn while that one still waits for its flip and handed over when it is shown
 //! (`crate::pace`, which decides both). Frames are drawn only while something changed or
-//! moves; at rest nothing is drawn. While a file
+//! moves; at rest no frame is drawn, and what the painter can make ready for the next move
+//! is made in the first turns of it (the still part's copy, the other curves' programs:
+//! `Painter::at_rest`, `Painter::warm_more`), after which the loop waits. While a file
 //! plays the plane shows only the player's overlay, its thin bar and messages, and is taken
 //! off when they are gone.
 //!
@@ -211,6 +213,10 @@ pub struct Front {
     /// Whether the painter was told of this rest (`Painter::at_rest`): once after the last
     /// frame of a move, not again until another frame is drawn.
     settled: bool,
+    /// Whether the last turn came as far as drawing or making ready (the plane on, a GPU
+    /// plane there): only then does the next one make anything ready, and only then is
+    /// the loop kept turning for it ([`Front::readies`]).
+    reached: bool,
 }
 
 /// Where the painter's programs made ahead are (`Front::warming`).
@@ -307,6 +313,7 @@ impl Front {
             nothing_ahead: false,
             warming: Warming::BeforeTheFirstFrame,
             settled: true,
+            reached: false,
         }
     }
 
@@ -962,13 +969,23 @@ impl Front {
         self.resting = true;
     }
 
-    /// Whether a frame is in flight or one is wanted: the loop then follows the plane closely.
+    /// Whether a frame is in flight or one is wanted, or the next turn makes something ready
+    /// for the next move: the loop then follows the plane closely.
     pub fn busy(&self) -> bool {
         self.in_flight.is_some()
             || self.ahead.is_some()
-            || self.warming == Warming::AtRest
-            || !self.settled
+            || self.readies()
             || (self.painter.can_draw() && self.set.is_some() && self.wants_frame())
+    }
+
+    /// Whether the next turn, with nothing to draw, tells the painter of the rest or makes
+    /// one of its programs. Never while the plane is off for a file or there is no GPU
+    /// plane (those turns end before they come to it), and never while a frame is wanted.
+    fn readies(&self) -> bool {
+        self.reached
+            && !self.hidden
+            && !self.wants_frame()
+            && (!self.settled || self.warming == Warming::AtRest)
     }
 
     fn wants_frame(&self) -> bool {
@@ -979,8 +996,8 @@ impl Front {
 
     /// How long the loop may wait before it must look again.
     pub fn wait(&self, now: Duration) -> Duration {
-        if self.warming == Warming::AtRest {
-            // the next program at once
+        if self.readies() && self.settled {
+            // the next turn makes a program: at once
             return Duration::ZERO;
         }
         if self.busy() {
@@ -1176,6 +1193,7 @@ impl Front {
             self.pace.gpu(t.total, t.cpu);
         }
         self.sync_overlay(now);
+        self.reached = false;
         // a file plays with nothing over it (the overlay off): the plane off
         let nothing_over = self.home.playing.is_some()
             && !self.home.player_shows(now)
@@ -1199,6 +1217,9 @@ impl Front {
                 }
             }
             self.dirty = false;
+            // no scene stays on screen: nothing to tell the painter of, and nothing is
+            // made ready while the file plays (the loop waits as it did)
+            self.settled = true;
             self.report(now, plane);
             return;
         }
@@ -1212,6 +1233,7 @@ impl Front {
         if self.lend_at.is_some_and(|at| now >= at) && self.set.is_none() {
             self.lend(now, gpu);
         }
+        self.reached = true;
         if self.wants_frame() {
             self.draw(now, gpu);
         } else if !self.settled {
@@ -1234,7 +1256,6 @@ impl Front {
         &mut self.pictures
     }
 
-    /// The tests' and the audit's: nothing is prepared ahead of the focus from here on.
     /// Whether the next turn makes one of the painter's programs (nothing to draw, some
     /// left): the audit gives those turns no time of its scenarios'.
     #[cfg(test)]
@@ -1242,6 +1263,7 @@ impl Front {
         self.warming == Warming::AtRest && !self.wants_frame()
     }
 
+    /// The tests' and the audit's: nothing is prepared ahead of the focus from here on.
     #[cfg(test)]
     pub(crate) fn nothing_ahead(&mut self) {
         self.nothing_ahead = true;

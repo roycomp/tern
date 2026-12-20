@@ -2202,6 +2202,86 @@ fn the_painter_is_told_once_when_a_move_is_over_with_the_scene_it_drew_last() {
 }
 
 #[test]
+fn a_file_playing_with_the_plane_off_costs_no_turns() {
+    let mut r = Rig::new();
+    r.stock();
+    r.rest();
+    let idle = r.front.wait(r.now());
+    assert!(!r.front.busy() && idle >= Duration::from_millis(100));
+    r.key(Key::Down);
+    r.key(Key::Down);
+    r.key(Key::Select);
+    r.turn();
+    let e = r.core.started();
+    r.events(e);
+    r.display
+        .advance(crate::player::OVERLAY_FOR + Duration::from_secs(1));
+    for _ in 0..40 {
+        r.frame();
+    }
+    assert!(r.front.hidden(), "nothing over the video");
+    // the overlay's last frame was no rest to tell the painter of, and nothing waits for
+    // one: the loop is as idle as it was before the file
+    let told = r.log.borrow().rests.len();
+    for _ in 0..20 {
+        assert!(!r.front.busy());
+        assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
+        r.turn();
+        r.display.advance(Duration::from_millis(250));
+    }
+    assert_eq!(r.log.borrow().rests.len(), told);
+}
+
+#[test]
+fn a_file_started_before_the_programs_are_made_costs_no_turns_and_they_are_made_after() {
+    let mut r = Rig::new();
+    // more than the turns before the file could make
+    r.log.borrow_mut().to_warm = 1000;
+    r.stock();
+    // a file at once: none is made before it, some while its overlay is up at rest
+    r.key(Key::Down);
+    r.key(Key::Down);
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(r.log.borrow().warmed_after, [], "before the file");
+    let e = r.core.started();
+    r.events(e);
+    // the first frame is the overlay's, over the video
+    r.frame();
+    assert_eq!(r.log.borrow().frames.last().map(|f| f.2), Some(true));
+    r.display
+        .advance(crate::player::OVERLAY_FOR + Duration::from_secs(1));
+    for _ in 0..40 {
+        r.frame();
+    }
+    assert!(r.front.hidden(), "nothing over the video");
+    let made = r.log.borrow().warmed_after.len();
+    assert!(
+        made < 1000,
+        "all were made before the file: nothing to hold"
+    );
+    // while it plays with the plane off: none is made, and the loop does not turn for them
+    for _ in 0..20 {
+        assert!(!r.front.busy());
+        assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
+        r.turn();
+        r.display.advance(Duration::from_millis(250));
+    }
+    assert_eq!(r.log.borrow().warmed_after.len(), made);
+    // the file stopped, Home back and at rest: the rest of them
+    r.key(Key::Back);
+    r.turn();
+    r.frame();
+    assert!(r.front.home.playing.is_none(), "the core ended the session");
+    r.log.borrow_mut().to_warm = 3;
+    r.rest();
+    assert_eq!(r.log.borrow().warmed_after.len(), made + 3);
+    assert_eq!(r.log.borrow().to_warm, 0);
+    assert!(!r.front.busy());
+    assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
+}
+
+#[test]
 fn the_painter_s_other_programs_are_made_after_the_first_frame_while_nothing_moves() {
     let mut r = Rig::new();
     r.log.borrow_mut().to_warm = 5;
@@ -2218,21 +2298,29 @@ fn the_painter_s_other_programs_are_made_after_the_first_frame_while_nothing_mov
         [],
         "before or with the first frame"
     );
-    // then one a turn, only in turns that draw nothing, the loop turning again at once
+    // then one a turn, only in turns that draw nothing. The loop turns again at once only
+    // before a turn that makes one: while frames are drawn or one is on its way it waits
+    // as it always did (the first pictures going up are no time to spin)
     let mut drew_and_warmed = false;
-    let mut turns = 0;
+    let (mut turns, mut waited) = (0, 0);
     while r.log.borrow().to_warm > 0 {
         let (frames, calls) = (r.frames(), r.log.borrow().warmed_after.len());
         assert!(r.front.busy());
-        assert_eq!(r.front.wait(r.now()), Duration::ZERO);
+        let at_once = r.front.wait(r.now()) == Duration::ZERO;
         r.turn();
         let warmed = r.log.borrow().warmed_after.len() - calls;
         assert!(warmed <= 1, "one program a turn");
+        assert_eq!(at_once, warmed == 1, "no wait before a turn that made none");
+        waited += usize::from(!at_once);
         drew_and_warmed |= warmed == 1 && r.frames() > frames;
         r.display.advance(Duration::from_millis(4));
         turns += 1;
         assert!(turns < 500, "the programs were never made");
     }
+    assert!(
+        waited > 0,
+        "the loop never waited between the first frame and the first rest"
+    );
     assert!(!drew_and_warmed, "a program was made in a turn that drew");
     assert_eq!(r.log.borrow().warmed_after.len(), 5);
     // none left: the painter is not asked again, moving or at rest
