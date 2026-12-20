@@ -353,6 +353,10 @@ TERN_UI=home TERN_AUDIT=yes make image
   AUDIT_CANDIDATE=<groups|flat|groups+flat|invalidated> \
     /usr/bin/tern-home-audit audit::compare --exact --ignored --nocapture --test-threads=1
   ```
+- **Before and after on the Pi:** `TERN_AUDIT_BEFORE=<absolute path>` adds an earlier commit's
+  tool as `/usr/bin/tern-home-audit-before`. Build that tool first, with `TERN_AUDIT=yes` in a
+  worktree of the commit (`BUILD_DIR` and `SOURCES_DIR` the main checkout's), and take it from
+  the package's `install_pkg` directory.
 - **Recognising such an image:** `-home-audit` at the end of the image's and the update's
   names, and `TERN_AUDIT=yes` as a second line of `/usr/share/tern-shell/tern-ui` (`/etc/os-release`
   is the same as for any Tern image). Such an image is for measuring, not for daily use.

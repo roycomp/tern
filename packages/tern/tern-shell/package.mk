@@ -41,8 +41,11 @@ PKG_TOOLCHAIN="manual"
 # and prints times and pixel hashes), cross-built and stripped, never started by anything:
 # run by hand over SSH, to measure the UI on the Pi's own GPU (docs/workflows/build.md,
 # "The audit tool"). Unset or no, the package is as without the option.
+# TERN_AUDIT_BEFORE=<absolute path> (only with TERN_AUDIT=yes): also an earlier commit's
+# measuring tool, already built for the Pi, as /usr/bin/tern-home-audit-before.
 PKG_TERN_UI="${TERN_UI:-text}"
 PKG_TERN_AUDIT="${TERN_AUDIT:-no}"
+PKG_TERN_AUDIT_BEFORE="${TERN_AUDIT_BEFORE:-}"
 PKG_TERN_BINS="tern-shell"
 # cargo's feature arguments, for a front end other than the default (text)
 PKG_TERN_FEATURES=""
@@ -73,10 +76,17 @@ case "${PKG_TERN_AUDIT}" in
     die "TERN_AUDIT: yes or no (docs/workflows/build.md, \"The audit tool\")"
     ;;
 esac
-# a change of TERN_UI or TERN_AUDIT rebuilds the package
+if [ -n "${PKG_TERN_AUDIT_BEFORE}" ]; then
+  [ "${PKG_TERN_AUDIT}" = "yes" ] && [ -f "${PKG_TERN_AUDIT_BEFORE}" ] ||
+    die "TERN_AUDIT_BEFORE: an existing file, with TERN_AUDIT=yes (docs/workflows/build.md)"
+fi
+# a change of TERN_UI, TERN_AUDIT or TERN_AUDIT_BEFORE's file rebuilds the package
 PKG_STAMP="TERN_UI=${PKG_TERN_UI}"
 if [ "${PKG_TERN_AUDIT}" = "yes" ]; then
   PKG_STAMP+=" TERN_AUDIT=yes"
+fi
+if [ -n "${PKG_TERN_AUDIT_BEFORE}" ]; then
+  PKG_STAMP+=" TERN_AUDIT_BEFORE=$(sha256sum "${PKG_TERN_AUDIT_BEFORE}" | cut -c1-16)"
 fi
 
 # docs/decisions/0008-tern-shell-no-kodi.md, docs/workflows/build.md
@@ -180,6 +190,9 @@ makeinstall_target() {
     install -m 0755 "$(cat ${PKG_BUILD}/.${TARGET_NAME}/audit-executable)" \
       ${INSTALL}/usr/bin/tern-home-audit
     ${STRIP} ${INSTALL}/usr/bin/tern-home-audit
+    if [ -n "${PKG_TERN_AUDIT_BEFORE}" ]; then
+      install -m 0755 "${PKG_TERN_AUDIT_BEFORE}" ${INSTALL}/usr/bin/tern-home-audit-before
+    fi
   fi
 
   # Anything but text: the unit of the program it adds (home: a drop-in for tern-shell.service),
