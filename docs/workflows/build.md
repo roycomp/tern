@@ -343,14 +343,16 @@ TERN_UI=home TERN_AUDIT=yes make image
   `sources/ui/home/src/audit.rs` (the fake core is its dev-dependency, so it exists only
   there) is installed stripped as `/usr/bin/tern-home-audit` (0755). Nothing starts it: no unit,
   no link; run it by hand over SSH, by test name (the audit's own doc, `audit.rs`: `counts`,
-  `timings`, `compare`, `pixels::lock`). It draws offscreen, writes no file and prints to
-  stdout. Without the option the package and image are as before.
+  `timings`, `compare`, `pixels::lock`). It draws offscreen and prints to stdout; it
+  writes no file itself, but Mesa keeps its compiled shaders in `/storage/.cache` unless
+  `MESA_SHADER_CACHE_DISABLE=true`. Without the option the package and image are as before.
 - **Running it** (`audit::timings`: ms by scenario and pass; `audit::compare`: the shipped way of
   drawing against a candidate on that GPU, its times and the pixels that differ):
 
   ```
-  /usr/bin/tern-home-audit audit::timings --exact --ignored --nocapture --test-threads=1
-  AUDIT_CANDIDATE=<groups|flat|groups+flat|invalidated> \
+  MESA_SHADER_CACHE_DISABLE=true \
+    /usr/bin/tern-home-audit audit::timings --exact --ignored --nocapture --test-threads=1
+  MESA_SHADER_CACHE_DISABLE=true AUDIT_CANDIDATE=<interior|merged|interior+merged> \
     /usr/bin/tern-home-audit audit::compare --exact --ignored --nocapture --test-threads=1
   ```
 - **Before and after on the Pi:** `TERN_AUDIT_BEFORE=<absolute path>` adds an earlier commit's

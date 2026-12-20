@@ -3317,3 +3317,19 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Correction: "the front's -51 %" in round 2's entry held the wait for the GPU. Measured again on the
   PC (1fc523a): 0.215 to 0.126 ms, -41 %. The tool on the box still has the old figure.
 - Logs: 2026-12-20-pi-ui-results.md, -pi-ui-ab-1080.txt, -pi-ui-rest.txt, -pi-ui-measure.sh.
+
+## 2026-12-20 — The UI's smoothness, round 3: the split shader ships, Settings' rows kept still
+
+- 9c8464f: a program per kind of shape is how Home draws now (`groups`; on the Pi -18 % GPU, 0 of 2970
+  frames differ). The output's own programs are made before the first frame, the other curves' one
+  a turn at rest; the lock fails if a later frame makes one. `flat` and `invalidated` removed.
+- 1e29140: the still copy may end inside a draw call and is made at rest, not in a moving frame:
+  Settings' rows and a row's choice no longer redraw their pane each frame (fill 3.2 to 1.6 screens).
+  A key in the moment the copy is made waits for it once.
+- 39fd558: two candidates, off: `interior` (a short way through the shader deep inside glass and
+  fills; 0 frames differ on the PC, V3D not known) and `merged` (a backdrop laid twice in a row laid
+  once; 87 of 2970 frames differ by at most 4 of 255).
+- Not solved: the turns. Settings opens and closes at about 22 ms on the Pi and a show at about 17, over
+  the 16.7 ms of a flip; with both candidates perhaps 18 and 15 (estimates, not measured).
+- Checked by the main session: lock 0 of 15387 differ, 1926 tests pass. Not on the Pi yet.
+- Log: 2026-12-20-ui-perf-round3.md (with the Pi's checklist).
