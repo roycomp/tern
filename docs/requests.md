@@ -904,3 +904,8 @@ After trying image `bac9910-home`:
 - "Yes. And give me the same before/now table as above" (build an image with the measuring tool,
   install it on the Tern box with one reboot, run the tool there over SSH; a before/now table
   from the box).
+
+## 2026-12-20 — Measure round 3 on the box
+
+- "yes, and give me the before/now table again" (build a new image with the measuring tool, install
+  it on the Tern box with one reboot, run the tool there over SSH).
