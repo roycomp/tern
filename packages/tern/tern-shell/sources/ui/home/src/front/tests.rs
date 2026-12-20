@@ -39,6 +39,8 @@ struct Log {
     /// Each `at_rest`: the frames drawn by then, and whether its scene was the last drawn.
     rests: Vec<(usize, bool)>,
     last: Option<Scene>,
+    /// What the painter has to say.
+    says: Vec<String>,
 }
 
 struct Recorder(Rc<RefCell<Log>>);
@@ -63,6 +65,10 @@ impl Painter for Recorder {
         let rest = (log.frames.len(), log.last.as_ref() == Some(scene));
         log.rests.push(rest);
         Ok(())
+    }
+
+    fn take_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.0.borrow_mut().says)
     }
 
     fn warm_more(&mut self) -> bool {
@@ -2279,6 +2285,21 @@ fn a_file_started_before_the_programs_are_made_costs_no_turns_and_they_are_made_
     assert_eq!(r.log.borrow().to_warm, 0);
     assert!(!r.front.busy());
     assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
+}
+
+#[test]
+fn what_the_painter_says_goes_to_the_journal_as_home_s_own_lines() {
+    let mut r = Rig::new();
+    r.front.take_lines();
+    r.log
+        .borrow_mut()
+        .says
+        .push("frame 1 made 8 programs itself".to_string());
+    assert_eq!(
+        r.front.take_lines(),
+        ["home-ui: frame 1 made 8 programs itself"]
+    );
+    assert!(r.front.take_lines().is_empty(), "said once");
 }
 
 #[test]

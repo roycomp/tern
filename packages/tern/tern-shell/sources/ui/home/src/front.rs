@@ -327,6 +327,7 @@ impl Front {
 
     pub fn take_lines(&mut self) -> Vec<String> {
         let mut l = std::mem::take(&mut self.lines);
+        l.extend(self.painter.take_lines().iter().map(|body| line(body)));
         l.extend(self.library.take_lines());
         l.extend(self.pictures.take_lines());
         l

@@ -45,8 +45,9 @@
 //! smaller than the six there were; PQ's and HLG's after the first frame, one a turn of the
 //! loop while nothing moves (`Painter::warm_more`: a key pressed meanwhile waits for one
 //! program). A frame through a curve whose programs are not all there yet (the output in
-//! HDR from the start) makes them itself and they are noted (`made_late`). Each program
-//! keeps its uniforms: one that has not changed is not sent again.
+//! HDR from the start) makes them itself, and they are noted (`made_late`) and said in the
+//! journal. A program the driver refuses is said once and its curve not tried again. Each
+//! program keeps its uniforms: one that has not changed is not sent again.
 //!
 //! The library's pictures are textures of their own (`crate::pictures` decides which, and
 //! when: at most two uploaded a frame, the rest let go past their budget), uploaded from the
@@ -416,12 +417,21 @@ pub struct Renderer {
     /// the first frame, one program a call (`warm_more`), or by the first frame that needs
     /// them where the output has that curve before then.
     curves: [Option<Curve>; 3],
-    /// A curve's programs so far, while `warm_more` makes them one a call.
-    making: Option<(usize, Vec<Prog>)>,
+    /// Each curve's programs so far, while they are made one a call (`warm_more`, or the
+    /// frame that needs them); a frame through one curve leaves another's as they are.
+    making: [Vec<Prog>; 3],
+    /// Why a curve's programs can't be made (the driver refused one): it is not tried
+    /// again, what was made of it stays, and each frame through it fails with this.
+    failed: [Option<String>; 3],
     /// The programs a frame had to make (its number), for want of time at rest before it:
     /// the audit prints them, and none is made after the first frame where the loop came to
     /// rest once.
     late: Vec<(String, u64)>,
+    /// What there is to say since the last [`Painter::take_lines`].
+    said: Vec<String>,
+    /// The tests': a program (curve, place among its programs) made out to be refused.
+    #[cfg(test)]
+    refuse: Option<(usize, usize)>,
     /// Small targets of each format Home draws into, to draw a new program into once.
     warm_targets: Vec<Target>,
     /// What the glass reads its texture with: through its levels of detail (the rim's soft
@@ -606,8 +616,12 @@ impl Renderer {
             down,
             up,
             curves: [Some(srgb), None, None],
-            making: None,
+            making: [Vec::new(), Vec::new(), Vec::new()],
+            failed: [None, None, None],
             late: Vec::new(),
+            said: Vec::new(),
+            #[cfg(test)]
+            refuse: None,
             warm_targets: Vec::new(),
             trilinear,
             atlas,
@@ -782,40 +796,84 @@ impl Renderer {
     }
 
     /// The next program of curve `t` made and drawn once; the curve is there once its last
-    /// is. The program's name.
+    /// is. The program's name. One that can't be made is said once and remembered
+    /// (`failed`): the curve is not tried again, and what was made of it stays.
     fn make_next(&mut self, t: usize) -> Result<String, String> {
-        let mut progs = match self.making.take() {
-            Some((of, progs)) if of == t => progs,
-            Some(_) | None => Vec::new(),
+        if let Some(why) = self.failed.get(t).and_then(Option::as_ref) {
+            return Err(why.clone());
+        }
+        let i = self.making.get(t).map_or(0, Vec::len);
+        let made = curve_prog(&self.gl, t, i, self.candidate.interior)
+            .and_then(|made| self.prepare_first_draws().map(|()| made));
+        #[cfg(test)]
+        let made = if self.refuse == Some((t, i)) {
+            Err("refused (the test's)".to_string())
+        } else {
+            made
         };
-        let i = progs.len();
-        let (p, name) = curve_prog(&self.gl, t, i, self.candidate.interior)?;
-        self.prepare_first_draws()?;
+        let (p, name) = match made {
+            Ok(made) => made,
+            Err(why) => {
+                let curve = CURVES.get(t).copied().unwrap_or("?");
+                self.said.push(format!(
+                    "FAILED making {curve}'s program {} of {CURVE_PROGS}: {why}; nothing is \
+                     drawn through {curve}",
+                    i + 1
+                ));
+                if let Some(slot) = self.failed.get_mut(t) {
+                    *slot = Some(why.clone());
+                }
+                return Err(why);
+            }
+        };
         self.first_draw(&p, FirstDraw::of(i));
+        let Some(progs) = self.making.get_mut(t) else {
+            return Err(format!("no curve {t}"));
+        };
         progs.push(p);
         if progs.len() >= CURVE_PROGS {
+            let progs = std::mem::take(progs);
             if let Some(slot) = self.curves.get_mut(t) {
                 *slot = Curve::of(progs);
             }
-        } else {
-            self.making = Some((t, progs));
         }
         Ok(name)
     }
 
-    /// The first curve whose programs are not all there.
+    /// The first curve whose programs are not all there and can still be made.
     fn curve_to_make(&self) -> Option<usize> {
-        self.curves.iter().position(Option::is_none)
+        self.curves
+            .iter()
+            .zip(&self.failed)
+            .position(|(curve, failed)| curve.is_none() && failed.is_none())
     }
 
     /// Curve `t`'s programs there for a frame that draws through it now: what `warm_more`
-    /// has not made yet is made at once, and noted (`late`).
+    /// has not made yet is made at once, noted (`late`) and said, so that the box's log
+    /// shows a frame that compiled.
     fn ensure_curve(&mut self, t: usize) -> Result<(), String> {
+        let mut made = Vec::new();
+        let mut done = Ok(());
         while self.curves.get(t).is_some_and(Option::is_none) {
-            let name = self.make_next(t)?;
-            self.late.push((name, self.frame_no));
+            match self.make_next(t) {
+                Ok(name) => made.push(name),
+                Err(why) => {
+                    done = Err(why);
+                    break;
+                }
+            }
         }
-        Ok(())
+        if let (Some(first), Some(last)) = (made.first(), made.last()) {
+            self.said.push(format!(
+                "frame {} made {} programs itself ({first} to {last}): the output had this \
+                 curve before they were made at rest",
+                self.frame_no,
+                made.len()
+            ));
+        }
+        let frame = self.frame_no;
+        self.late.extend(made.into_iter().map(|name| (name, frame)));
+        done
     }
 
     /// The programs frames had to make (`late`).
@@ -947,7 +1005,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// The plain program bound with a draw's uniforms.
     /// The programs for a curve.
     fn curve(&self, transfer: i32) -> Option<&Curve> {
         usize::try_from(transfer)
@@ -1754,7 +1811,8 @@ impl Renderer {
         self.candidate = c;
         if text {
             self.curves = [None, None, None];
-            self.making = None;
+            self.making = [Vec::new(), Vec::new(), Vec::new()];
+            self.failed = [None, None, None];
             while self.curves.first().is_some_and(Option::is_none) {
                 self.make_next(0)?;
             }
@@ -1871,9 +1929,14 @@ impl Painter for Renderer {
         let Some(t) = self.curve_to_make() else {
             return false;
         };
-        // one that can't be made is not tried again at rest: the frame that needs it says
-        // why
-        self.make_next(t).is_ok() && self.curve_to_make().is_some()
+        // one that can't be made is said and not tried again; the next curve's are made
+        // all the same
+        let _ = self.make_next(t);
+        self.curve_to_make().is_some()
+    }
+
+    fn take_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
     }
 
     fn import_set(&mut self, set: BufferSet) -> Result<(), String> {
@@ -2035,7 +2098,62 @@ impl Painter for Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::paged;
+    use super::{CURVE_PROGS, Painter, Renderer, paged};
+    use crate::text::Fonts;
+
+    /// The curves' programs apart, a refusal remembered, and what a frame made said:
+    /// `tools/tern/cargo.sh test -q -p tern-home-ui render::tests::a_curve -- --ignored
+    /// --test-threads=1`.
+    #[test]
+    #[ignore = "needs GL on this machine: run by name"]
+    fn a_curve_s_programs_are_kept_apart_a_refusal_is_remembered_and_a_frame_s_own_are_said() {
+        let fonts = Fonts::load().expect("the baked fonts");
+        let (mut r, _) = Renderer::new(&fonts).expect("a renderer");
+        assert!(r.take_lines().is_empty());
+        // at rest: two of PQ's
+        assert!(r.warm_more() && r.warm_more());
+        assert_eq!(r.making[1].len(), 2);
+        // a frame through HLG makes all of HLG's, says so once, and leaves PQ's two
+        r.frame_no = 7;
+        r.ensure_curve(2).expect("HLG's programs");
+        assert!(r.curves[2].is_some() && r.curves[1].is_none());
+        assert_eq!(r.making[1].len(), 2, "PQ's are not made again");
+        assert_eq!(r.made_late().len(), CURVE_PROGS);
+        let lines = r.take_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&format!("frame 7 made {CURVE_PROGS} programs itself (hlg ")),
+            "{lines:?}"
+        );
+        // a frame through a curve that is there says nothing and makes nothing
+        r.ensure_curve(2).expect("there");
+        r.ensure_curve(0).expect("there");
+        assert!(r.take_lines().is_empty());
+        assert_eq!(r.made_late().len(), CURVE_PROGS);
+        // PQ's fourth is refused: said once, what was made kept, and not tried again
+        r.refuse = Some((1, 3));
+        assert!(r.warm_more(), "the third");
+        assert!(
+            !r.warm_more(),
+            "the fourth fails, and nothing else is left to make"
+        );
+        assert_eq!(r.making[1].len(), 3);
+        let lines = r.take_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("FAILED making PQ's program 4 of "),
+            "{lines:?}"
+        );
+        r.refuse = None;
+        for _ in 0..3 {
+            assert!(!r.warm_more());
+            let why = r.ensure_curve(1).expect_err("PQ is not tried again");
+            assert!(why.contains("refused"), "{why}");
+        }
+        assert_eq!(r.making[1].len(), 3, "nothing of it made again");
+        assert!(r.take_lines().is_empty(), "said once");
+        assert_eq!(r.made_late().len(), CURVE_PROGS);
+    }
 
     #[test]
     fn a_vertex_buffer_is_uploaded_in_whole_pages() {

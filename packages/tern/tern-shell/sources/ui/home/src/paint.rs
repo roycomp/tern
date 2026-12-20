@@ -101,6 +101,12 @@ pub trait Painter {
         false
     }
 
+    /// What the painter has to say since the last call, for the journal (a program a frame
+    /// had to make, one that can't be made): each a line's body.
+    fn take_lines(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether to time each frame by pass (the overlay's breakdown: a little more for the
     /// GPU to do, so only while it shows).
     fn time_passes(&mut self, on: bool) {

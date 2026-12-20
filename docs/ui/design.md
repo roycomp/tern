@@ -944,9 +944,14 @@ the Pi 5 that is 6.09 ms of GPU a frame against 7.39 (2970 frames of every scree
 none differing by a pixel). The driver compiles a program when it is first drawn with, so
 each is drawn once, covering nothing, before a moving frame can need it: sRGB's and the
 full-screen ones before the first frame (the first frame and every capture draw with them),
-PQ's and HLG's right after it, one each time the loop turns with nothing to draw (twelve
-turns; a key pressed meanwhile waits for one program). A frame that needs a curve's programs
-before that (the display in HDR from the start) makes them itself. `ui/home/src/render.rs`.
+PQ's and HLG's once Home first rests after it, one each time the loop turns with nothing to
+draw (twelve turns, one straight after the other; a key pressed meanwhile waits for one
+program). None is made while frames are drawn or while a file plays with nothing over it:
+they wait for Home's next rest, and the loop does not turn for them meanwhile. A frame that
+needs a curve's programs before that (the display in HDR from the start) makes them itself
+and says so in the journal (`home-ui: frame N made ...`). A program the driver refuses is
+said once and its curve not tried again; a frame through one curve leaves what is made of
+another. `ui/home/src/render.rs`.
 
 ## Open, for the user
 
