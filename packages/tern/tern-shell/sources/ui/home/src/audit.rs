@@ -2152,6 +2152,9 @@ fn wizard(r: &mut Rig) {
     });
     r.press("wizard: Select", Key::Select);
     r.press("wizard: Back", Key::Back);
+    // from the TV's first part back to the choice: Settings' pane goes as the wizard's
+    // comes, both drawn (the same turn as on to SSH from the TV's last part)
+    r.press("wizard: Back from the TV (to the choice)", Key::Back);
 }
 
 fn player(r: &mut Rig) {
