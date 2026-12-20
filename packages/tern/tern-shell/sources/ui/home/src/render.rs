@@ -466,7 +466,12 @@ impl Renderer {
         let blend = weight < 1.0;
         if blend {
             self.gl.blend(true);
-        } else {
+        } else if region.is_none() {
+            // the whole target is drawn over: cleared first, the driver need not load it.
+            // Never under a scissor: a clear of part of a target is drawn as a quad, with
+            // the scissor off (Mesa's st_cb_clear.c), which costs a tiler the scissor's
+            // saving for the whole pass (v3d then loads and stores all of the target), and
+            // the draw below covers the region's every pixel anyway (no blending).
             self.gl.clear(BLACK);
         }
         prog.program.bind();

@@ -98,6 +98,10 @@ struct Cost {
     frees: u32,
     captures: u32,
     capture_screens: f64,
+    /// Opaque passes under a scissor (a capture's filter-down and blur passes that do not
+    /// blend): each was a clear drawn as a quad, and the scissor's saving lost, until the
+    /// renderer stopped clearing under a scissor.
+    regional: u32,
     plates: u32,
     mixed: u32,
     still: &'static str,
@@ -721,10 +725,18 @@ impl Model {
         }
         if sharp {
             c.jobs += 1;
+            c.regional += 1;
             self.use_prog(c, "down");
             c.add("captures", "down", part / 16.0);
         }
         self.blur_in(c, "captures", scene.frost, part);
+        let b = blur_plan(scene.frost);
+        // the passes that do not blend: every down pass, an up pass at full weight
+        c.regional += match b.levels {
+            0 => 0,
+            1 => 1 + u32::from(b.weight >= 1.0),
+            _ => 3 + u32::from(b.weight >= 1.0),
+        };
         c.mips += 1;
     }
 
@@ -1989,9 +2001,9 @@ fn captures_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
     let _ = writeln!(o, "\n### {name}: captures and plates made again\n");
     let _ = writeln!(
         o,
-        "| part | frames | with a capture | captures a frame | capture screens a frame | with the mixed plate | plates made | why (frames) |"
+        "| part | frames | with a capture | captures a frame | capture screens a frame | opaque regional passes a frame | with the mixed plate | plates made | why (frames) |"
     );
-    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|");
     for (label, f) in parts {
         if f.is_empty() {
             continue;
@@ -2014,11 +2026,12 @@ fn captures_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
             .collect();
         let _ = writeln!(
             o,
-            "| {label} | {} | {} | {:.2} | {:.3} | {} | {} | {} |",
+            "| {label} | {} | {} | {:.2} | {:.3} | {:.2} | {} | {} | {} |",
             f.len(),
             with,
             mean(f.iter().map(|c| f64::from(c.captures))),
             mean(f.iter().map(|c| c.capture_screens)),
+            mean(f.iter().map(|c| f64::from(c.regional))),
             mixed,
             plates,
             why.join("<br>"),
