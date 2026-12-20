@@ -3372,3 +3372,18 @@ for a new session now says `CLAUDE.md` is already loaded.
   the renderer for each scenario with no shader cache; tern-shell's first start made and drew its
   programs in 0.26 s (0.03 s to make the six before, from its cache).
 - Logs: 2026-12-20-pi-ui-results-round3.md, -pi-ui-round3.txt, -pi-ui-measure-round3.sh.
+
+## 2026-12-20 — Round 4: merged backdrops ship, Settings' turn from one blur (off), the copy later
+
+- 2e23dca: a backdrop the ground holds twice in a row is laid once (the user's yes). Record 4 of the
+  lock: the 187 frames that differ from record 3 are those `merged` changes, by at most 4 of 255, all
+  in turns (a tile's slide 120, a show's turns 41, a collection's film 20, a show's rows 6).
+- 55c0d69, candidate `once` (off): what lies beneath Settings is blurred ahead at rest, with and without
+  the page, and each frame of the turn mixes the two; the pane's glass reveals it; scrim and shadow
+  drawn only round the glass's flat inside. On the PC 369 of 15397 frames differ, all inside the pane
+  in turns, by at most 3 of 255; the turn's last frame against rest 2 of 255. Expected on the Pi 10 to
+  12 ms a frame instead of 22 (estimate). Pictures: logs/2026-12-20-settings-once/. A new `unsafe`
+  block, `Gl::blend_under` (plain values).
+- 9fe9172: the still part's copy is made 200 ms after a move's last frame, not as it ends.
+- Checked by the main session: lock 0 of 15387 differ against record 4, 1946 tests pass, the
+  pictures looked at. Not on the Pi.
