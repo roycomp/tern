@@ -1422,10 +1422,6 @@ impl Rig {
             } else {
                 r.set_candidate(setup.candidate);
             }
-            // the lock compares runs: nothing it reads may be undefined
-            if setup.draws == Draws::Hashed {
-                r.define_captures(true);
-            }
             // as the buffers' import does
             r.make_frame_spares(size);
             log.borrow_mut().gl = Some(r);

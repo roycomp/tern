@@ -24,15 +24,18 @@ pub struct Candidate {
     /// (`scene::shadow_interior`), drawn as a quad of its own that takes the shader's
     /// shortest way; the rest of the shadow as four quads round it.
     pub flat: bool,
-    /// A capture's base is not invalidated before it is drawn into under a scissor, so no
-    /// texel the blur reads is undefined.
-    pub defined: bool,
+    /// The way that was shipped until the captures were made defined: a capture's base
+    /// invalidated before it is drawn into under a scissor, which saves a tiler the load of
+    /// the tiles under the region and leaves what the base holds outside it undefined (the
+    /// blur and the levels of detail read some of it). Kept to measure on the box what the
+    /// load costs and what the pixels were.
+    pub invalidated: bool,
 }
 
 #[cfg(test)]
 impl Candidate {
     /// The candidates and what each is called in `AUDIT_CANDIDATE`.
-    pub const NAMES: [&'static str; 3] = ["groups", "flat", "defined"];
+    pub const NAMES: [&'static str; 3] = ["groups", "flat", "invalidated"];
 
     /// From names joined by `+` (`groups+flat`); `shipped` or nothing: none.
     pub fn parse(names: &str) -> Result<Candidate, String> {
@@ -42,7 +45,7 @@ impl Candidate {
                 "shipped" => {}
                 "groups" => c.groups = true,
                 "flat" => c.flat = true,
-                "defined" => c.defined = true,
+                "invalidated" => c.invalidated = true,
                 other => {
                     return Err(format!(
                         "no candidate '{other}': {} (joined by +), or shipped",
@@ -56,7 +59,7 @@ impl Candidate {
 
     /// Its names joined by `+`; `shipped` for none.
     pub fn name(&self) -> String {
-        let on = [self.groups, self.flat, self.defined];
+        let on = [self.groups, self.flat, self.invalidated];
         let names: Vec<&str> = Candidate::NAMES
             .iter()
             .zip(on)
@@ -80,7 +83,7 @@ mod tests {
         assert_eq!(Candidate::parse("shipped"), Ok(Candidate::default()));
         assert_eq!(Candidate::default().name(), "shipped");
         let c = Candidate::parse("groups + flat").expect("two candidates");
-        assert!(c.groups && c.flat && !c.defined);
+        assert!(c.groups && c.flat && !c.invalidated);
         assert_eq!(c.name(), "groups+flat");
         for n in Candidate::NAMES {
             let c = Candidate::parse(n).expect("a name of its own");

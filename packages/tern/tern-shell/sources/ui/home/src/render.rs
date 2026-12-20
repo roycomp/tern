@@ -174,6 +174,16 @@ impl Target {
         let bytes = if levels > 1 { base * 4 / 3 } else { base };
         Ok(Target { tex, fbo, bytes })
     }
+
+    /// Cleared once, as it is made (opaque black, the scissor off): for a target that is
+    /// drawn into under a scissor and read beyond what was drawn (`Renderer::capture`), so
+    /// that nothing read from it is ever what the driver happened to leave in new memory.
+    fn cleared(self, gl: &Gl) -> Target {
+        self.fbo.bind();
+        gl.scissor(None);
+        gl.clear(BLACK);
+        self
+    }
 }
 
 /// The floats a vertex buffer holding `len` is uploaded at: whole pages (1024 floats are
@@ -335,8 +345,7 @@ pub struct Renderer {
     frame_no: u64,
     counts: Counts,
     /// The ways of drawing that are not shipped (`crate::candidate`): none, outside the
-    /// tests. The pixel lock draws with `defined`, so that a frame's pixels are the same in
-    /// every run (see `capture`).
+    /// tests.
     candidate: Candidate,
     /// The audit's target, kept from one measured frame to the next (`measure`).
     measured: Option<Target>,
@@ -434,8 +443,8 @@ impl Renderer {
         }
         drop(probe);
         let blur = Scratch {
-            eighth: Target::new(&gl, part(8), format)?,
-            sixteenth: Target::new(&gl, part(16), format)?,
+            eighth: Target::new(&gl, part(8), format)?.cleared(&gl),
+            sixteenth: Target::new(&gl, part(16), format)?.cleared(&gl),
         };
         let mut full = Mesh::new(&gl, &SHAPE_ATTRIBUTES);
         let mut quad = Vec::new();
@@ -613,9 +622,10 @@ impl Renderer {
     /// The captures' targets: one at half the frame's size to draw in, and one at a quarter
     /// for each capture. Those made stay if one fails.
     fn make_levels(&mut self) -> Result<(), String> {
-        self.half = Some(Target::new(&self.gl, part(2), TexFormat::Rgba8)?);
+        self.half = Some(Target::new(&self.gl, part(2), TexFormat::Rgba8)?.cleared(&self.gl));
         while self.levels.len() < MAX_CAPTURES {
-            let target = Target::with_levels(&self.gl, part(4), self.format, LEVELS)?;
+            let target =
+                Target::with_levels(&self.gl, part(4), self.format, LEVELS)?.cleared(&self.gl);
             self.levels.push(Level {
                 target,
                 sharp: None,
@@ -1268,12 +1278,17 @@ impl Renderer {
         };
         add(&self.counts.captures, 1);
         let size = (base.tex.width, base.tex.height);
-        // invalidated, and drawn into under a scissor: what the base holds outside the
-        // region is undefined from here on (the driver's to leave or to lose)
-        if self.candidate.defined {
-            base.fbo.bind();
-        } else {
+        // bound as it is, never invalidated: it is drawn into under a scissor, and what it
+        // holds outside the region is read again (the blur's taps at the region's edge, and
+        // the levels of detail, which are made from the whole target and which the glass's
+        // rim reads), so that has to stay what it was: black from when the target was made,
+        // then what earlier captures drew. Invalidated, it would be the driver's to leave or
+        // to lose. A tiler loads the tiles under the region for it, as it does for the
+        // blur's passes into these targets already; no pass more.
+        if self.candidate.invalidated {
             base.fbo.bind_invalidated();
+        } else {
+            base.fbo.bind();
         }
         self.gl.scissor(Some(region.pixels(size)));
         self.lay_sharp(scene, ground, 0, false);
@@ -1339,7 +1354,8 @@ impl Renderer {
             // one, none in a later move (with the blur on they are never made)
             for l in &mut self.levels {
                 if l.sharp.is_none() {
-                    l.sharp = Some(Target::new(&self.gl, part(2), TexFormat::Rgba8)?);
+                    l.sharp =
+                        Some(Target::new(&self.gl, part(2), TexFormat::Rgba8)?.cleared(&self.gl));
                 }
             }
         }
@@ -1547,12 +1563,6 @@ impl Renderer {
         self.draw_generated(transfer, 1.0);
         let read = Readback::load(self.display.egl(), &self.gl)?;
         read.rgba(size.0, size.1)
-    }
-
-    /// The pixel lock's switch (the field's description).
-    #[cfg(test)]
-    pub(crate) fn define_captures(&mut self, on: bool) {
-        self.candidate.defined = on;
     }
 
     /// Draws with these candidates from here on (the audit's; nothing kept is forgotten, so
