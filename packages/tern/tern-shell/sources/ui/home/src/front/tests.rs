@@ -2261,6 +2261,53 @@ fn the_painter_is_told_once_when_a_move_is_over_with_the_scene_it_drew_last() {
     );
 }
 
+/// Turns of the loop with a frame wanted and no set to draw it into, past the moment after
+/// the last frame: each waits as an idle loop does, never a millisecond.
+fn waits_without_a_set(r: &mut Rig) {
+    assert_eq!(r.front.set(), None);
+    r.display.advance(Duration::from_millis(300));
+    for _ in 0..20 {
+        r.turn();
+        assert!(!r.front.busy());
+        assert!(!r.front.owes_rest(), "a frame is wanted");
+        let wait = r.front.wait(r.now());
+        assert!(wait > FRAME_WAIT, "{wait:?}");
+        r.display.advance(wait);
+    }
+}
+
+#[test]
+fn a_display_closed_in_a_move_leaves_the_loop_waiting_for_it_not_turning() {
+    let mut r = Rig::new();
+    r.rest();
+    r.key(Key::Right);
+    r.frame();
+    assert!(r.front.busy(), "the move is on");
+    r.display.close();
+    r.turn();
+    waits_without_a_set(&mut r);
+    // back: the move is drawn on
+    let n = r.frames();
+    r.display.open();
+    r.next(Next::Plane(PlaneEvent::Ready));
+    r.rest();
+    assert!(r.frames() > n);
+}
+
+#[test]
+fn a_refused_submit_in_a_move_leaves_the_loop_waiting_not_turning() {
+    let mut r = Rig::new();
+    r.rest();
+    let n = r.frames();
+    r.key(Key::Right);
+    // the frame is drawn before the plane's revoke is read: its submit is refused
+    r.display.close();
+    let now = r.now();
+    r.front.tick(now, &mut *r.plane);
+    assert_eq!(r.frames(), n + 1, "drawn");
+    waits_without_a_set(&mut r);
+}
+
 #[test]
 fn a_file_playing_with_the_plane_off_costs_no_turns() {
     let mut r = Rig::new();

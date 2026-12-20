@@ -1039,10 +1039,13 @@ impl Front {
             return FRAME_WAIT;
         }
         let mut wait = IDLE_WAIT;
-        // the painter is told of the rest once the move has been over for a moment
+        // the painter is told of the rest once the move has been over for a moment (never
+        // while a frame is wanted: that turn draws, or with no set to draw into, waits for
+        // one, and the rest is told only after a frame)
         if self.reached
             && !self.hidden
             && !self.settled
+            && !self.wants_frame()
             && let Some(at) = self.drawn_at
         {
             wait = wait.min((at + self.rest_after).saturating_sub(now));
@@ -1414,9 +1417,11 @@ impl Front {
     }
 
     /// Whether a picture ahead of the focus is uploaded once the refresh is over (the
-    /// loop looks again then).
+    /// loop looks again then). Never while a frame is wanted: that turn goes to the draw,
+    /// which with no set to draw into does nothing, never to the upload.
     fn ahead_waits(&self) -> bool {
-        self.home.playing.is_none()
+        !self.wants_frame()
+            && self.home.playing.is_none()
             && self.in_flight.is_none()
             && self.ahead.is_none()
             && self.painter.can_draw()
