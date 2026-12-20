@@ -147,6 +147,8 @@ struct Cost {
     /// GPU's passes.
     tick_ms: f64,
     paint_ms: f64,
+    /// The painter's whole call: its CPU and the wait for the GPU's times.
+    measure_ms: f64,
     upload_ms: f64,
     gpu: Option<GpuTime>,
     /// The frame's pixels, hashed (the pixel lock only).
@@ -1146,7 +1148,8 @@ impl Painter for Counter {
             (Some(Draws::Timed), Some(gl), _) => {
                 let t0 = Instant::now();
                 let timed = gl.measure(std::slice::from_ref(scene), size)?;
-                cost.paint_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                cost.measure_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                cost.paint_ms = cost.measure_ms;
                 if let Some((gpu, _, cpu)) = timed.first() {
                     cost.gpu = Some(*gpu);
                     cost.paint_ms = *cpu;
@@ -2375,7 +2378,7 @@ fn timings_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
             mm(&|c| c.gpu.map_or(f64::NAN, |g| g.total)),
             mm(&|c| c.paint_ms),
             mm(&|c| c.upload_ms),
-            mm(&|c| (c.tick_ms - c.paint_ms - c.upload_ms).max(0.0)),
+            mm(&|c| (c.tick_ms - c.measure_ms - c.upload_ms).max(0.0)),
         );
     }
     o
