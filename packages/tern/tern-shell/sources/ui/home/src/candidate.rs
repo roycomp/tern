@@ -59,6 +59,14 @@ pub struct Candidate {
     pub parts: bool,
 }
 
+impl Candidate {
+    /// Whether one of them draws with the glass's flat inside's program
+    /// (`shaders::glass_inside_fs`): made only then.
+    pub fn inside(self) -> bool {
+        self.once || self.once_wizard || self.parts
+    }
+}
+
 #[cfg(test)]
 impl Candidate {
     /// The candidates and what each is called in `AUDIT_CANDIDATE`.

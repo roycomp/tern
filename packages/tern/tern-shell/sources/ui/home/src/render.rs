@@ -77,7 +77,7 @@ use crate::frost::blur_plan;
 use crate::glass;
 use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
-use crate::once::{self, Marks, Picture as Beneath};
+use crate::once::{self, Marks, Picture as Beneath, Sig};
 use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
     Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shape,
@@ -186,7 +186,7 @@ struct Once {
     /// What lies beneath the pane, blurred as its glass samples it: the pictures of
     /// `once::Beneath::ALL` that a turn mixes, each made when first wanted, with what it
     /// holds (`once::sigs`; none: nothing yet).
-    held: [Option<(Target, Option<u64>)>; 4],
+    held: [Option<(Target, Option<Sig>)>; 4],
     /// A frame of the turn's own vertices: the pane's glass in parts (its rim's four
     /// strips, then its inside), then the scrim's four strips round that inside.
     mesh: Mesh,
@@ -194,32 +194,34 @@ struct Once {
 }
 
 /// The programs that draw through one curve of the output (0 sRGB, 1 PQ, 2 HLG; the curve a
-/// constant in each, `shaders::with_transfer`): the shapes' by group of kinds, the glass's
-/// flat inside, the plain one and the text's.
+/// constant in each, `shaders::with_transfer`): the shapes' by group of kinds, the plain
+/// one and the text's; and the glass's flat inside where a candidate draws with it.
 struct Curve {
     /// The shapes' program for each group, by `Group::index`.
     groups: Vec<Prog>,
-    /// A box-like glass's flat inside (`shaders::glass_inside_fs`): drawn by it where the
-    /// glass's own program would draw the very same pixels ([`flat_inside`]).
-    inside: Prog,
     plain: Prog,
     text: Prog,
+    /// A box-like glass's flat inside (`shaders::glass_inside_fs`): drawn by it where the
+    /// glass's own program would draw the very same pixels ([`flat_inside`]). Made only
+    /// where a candidate draws with it (`Candidate::inside`); none in what ships.
+    inside: Option<Prog>,
 }
 
 impl Curve {
-    /// Of its programs in their order ([`CURVE_PROGS`]).
+    /// Of its programs in their order ([`CURVE_PROGS`], then the flat inside's, if made).
     fn of(mut progs: Vec<Prog>) -> Option<Curve> {
-        if progs.len() != CURVE_PROGS {
-            return None;
-        }
+        let inside = match progs.len() {
+            CURVE_PROGS => None,
+            n if n == CURVE_PROGS + 1 => progs.pop(),
+            _ => return None,
+        };
         let text = progs.pop()?;
         let plain = progs.pop()?;
-        let inside = progs.pop()?;
         Some(Curve {
             groups: progs,
-            inside,
             plain,
             text,
+            inside,
         })
     }
 
@@ -227,7 +229,8 @@ impl Curve {
     fn progs(&self) -> impl Iterator<Item = &Prog> {
         self.groups
             .iter()
-            .chain([&self.inside, &self.plain, &self.text])
+            .chain([&self.plain, &self.text])
+            .chain(self.inside.as_ref())
     }
 }
 
@@ -253,9 +256,11 @@ impl FirstDraw {
     }
 }
 
-/// The programs of a curve: its groups', then the glass's flat inside, the plain one and the
-/// text's.
-const CURVE_PROGS: usize = Group::ALL.len() + 3;
+/// The programs of a curve: its groups', then the plain one and the text's. The glass's flat
+/// inside's comes after them where a candidate draws with it ([`INSIDE`]).
+const CURVE_PROGS: usize = Group::ALL.len() + 2;
+/// The glass's flat inside's place among a curve's programs.
+const INSIDE: usize = CURVE_PROGS;
 /// The curves' names, for the log.
 const CURVES: [&str; 3] = ["sRGB", "PQ", "HLG"];
 
@@ -272,6 +277,18 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
             Ok((p, name))
         }
         None if i == Group::ALL.len() => {
+            let name = format!("{curve} plain").to_lowercase();
+            let fs = shaders::with_transfer(shaders::PLAIN_FS, transfer);
+            let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_pic"])?;
+            Ok((p, name))
+        }
+        None if i == Group::ALL.len() + 1 => {
+            let name = format!("{curve} text").to_lowercase();
+            let fs = shaders::with_transfer(shaders::TEXT_FS, transfer);
+            let p = Prog::build(gl, &name, shaders::TEXT_VS, &fs, &["u_atlas"])?;
+            Ok((p, name))
+        }
+        None if i == INSIDE => {
             let name = format!("{curve} glass inside").to_lowercase();
             let fs = shaders::glass_inside_fs(transfer);
             let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_blur", "u_pic"])?;
@@ -281,18 +298,7 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
             p.program.set_float(p.weight, 1.0);
             Ok((p, name))
         }
-        None if i == Group::ALL.len() + 1 => {
-            let name = format!("{curve} plain").to_lowercase();
-            let fs = shaders::with_transfer(shaders::PLAIN_FS, transfer);
-            let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_pic"])?;
-            Ok((p, name))
-        }
-        None => {
-            let name = format!("{curve} text").to_lowercase();
-            let fs = shaders::with_transfer(shaders::TEXT_FS, transfer);
-            let p = Prog::build(gl, &name, shaders::TEXT_VS, &fs, &["u_atlas"])?;
-            Ok((p, name))
-        }
+        None => Err(format!("no program {i} of a curve")),
     }
 }
 
@@ -854,6 +860,7 @@ impl Renderer {
             return Err(why.clone());
         }
         let i = self.making.get(t).map_or(0, Vec::len);
+        let all = self.curve_progs();
         let made =
             curve_prog(&self.gl, t, i).and_then(|made| self.prepare_first_draws().map(|()| made));
         #[cfg(test)]
@@ -867,8 +874,8 @@ impl Renderer {
             Err(why) => {
                 let curve = CURVES.get(t).copied().unwrap_or("?");
                 self.said.push(format!(
-                    "FAILED making {curve}'s program {} of {CURVE_PROGS}: {why}; nothing is \
-                     drawn through {curve}",
+                    "FAILED making {curve}'s program {} of {all}: {why}; nothing is drawn \
+                     through {curve}",
                     i + 1
                 ));
                 if let Some(slot) = self.failed.get_mut(t) {
@@ -882,13 +889,19 @@ impl Renderer {
             return Err(format!("no curve {t}"));
         };
         progs.push(p);
-        if progs.len() >= CURVE_PROGS {
+        if progs.len() >= all {
             let progs = std::mem::take(progs);
             if let Some(slot) = self.curves.get_mut(t) {
                 *slot = Curve::of(progs);
             }
         }
         Ok(name)
+    }
+
+    /// How many programs a curve has: [`CURVE_PROGS`], and the glass's flat inside's where
+    /// a candidate draws with it.
+    fn curve_progs(&self) -> usize {
+        CURVE_PROGS + usize::from(self.candidate.inside())
     }
 
     /// The first curve whose programs are not all there and can still be made.
@@ -1538,6 +1551,12 @@ impl Renderer {
         fade: (f32, f32),
         frost: f32,
     ) {
+        let Some(p) = self.curve(transfer).and_then(|c| c.inside.as_ref()) else {
+            // its program not made: the glass whole
+            self.shapes.draw_range(v, 6);
+            add(&self.counts.draws, 1);
+            return;
+        };
         for r in once::outside(px, fb) {
             if r.2 > 0 && r.3 > 0 {
                 self.gl.scissor(Some(r));
@@ -1545,16 +1564,14 @@ impl Renderer {
                 add(&self.counts.draws, 1);
             }
         }
-        if let Some(p) = self.curve(transfer).map(|c| &c.inside) {
-            p.program.bind();
-            p.set_fb(fb);
-            p.set_layer(alpha, fade);
-            p.set_frost(frost);
-            let [x0, y0, x1, y1] = px;
-            self.gl.scissor(Some((x0, y0, x1 - x0, y1 - y0)));
-            self.shapes.draw_range(v, 6);
-            add(&self.counts.draws, 1);
-        }
+        p.program.bind();
+        p.set_fb(fb);
+        p.set_layer(alpha, fade);
+        p.set_frost(frost);
+        let [x0, y0, x1, y1] = px;
+        self.gl.scissor(Some((x0, y0, x1 - x0, y1 - y0)));
+        self.shapes.draw_range(v, 6);
+        add(&self.counts.draws, 1);
         self.gl.scissor(None);
         self.shape_uniforms(fb, transfer, alpha, fade, frost, Some(Group::Glass));
     }
@@ -1673,12 +1690,39 @@ impl Renderer {
     }
 
     /// What the turn's blurred pictures hold, by `once::Picture::index`.
-    fn turn_held(&self) -> [Option<u64>; 4] {
+    fn turn_held(&self) -> [Option<Sig>; 4] {
         self.once.as_ref().map_or([None; 4], |o| {
             o.held
                 .each_ref()
                 .map(|h| h.as_ref().and_then(|(_, sig)| *sig))
         })
+    }
+
+    /// At a rest: the candidates' blurred pictures that a turn from `scene` would not mix
+    /// let go, all of them where no turn can begin from it (up to four quarter-size
+    /// pictures with their levels, 5.6 MB); made again at the rest before the next turn.
+    fn let_go_of_turn(&mut self, scene: &Scene) {
+        if self.once.is_none() {
+            return;
+        }
+        let mut wanted = [false; 4];
+        if let Some(turn) = scene.turn.as_deref() {
+            for (p, _) in self.turn_wants(scene, turn) {
+                wanted[p.index()] = true;
+            }
+        }
+        if !wanted.contains(&true) {
+            // its mesh too
+            self.once = None;
+            return;
+        }
+        if let Some(o) = self.once.as_mut() {
+            for (held, wanted) in o.held.iter_mut().zip(wanted) {
+                if !wanted {
+                    *held = None;
+                }
+            }
+        }
     }
 
     /// Whether the ground beneath `scene` is the generated background alone, black.
@@ -1689,14 +1733,14 @@ impl Renderer {
 
     /// The pictures `turn` mixes (but the ground's where it is black: it adds nothing) and
     /// what each is to hold.
-    fn turn_wants(&self, scene: &Scene, turn: &Turn) -> Vec<(Beneath, u64)> {
-        let (with, without) = once::sigs(scene, turn);
+    fn turn_wants(&self, scene: &Scene, turn: &Turn) -> Vec<(Beneath, Sig)> {
+        let sigs = once::sigs(scene, turn);
         let black = self.black_ground(scene);
         once::pictures(turn)
             .iter()
             .copied()
             .filter(|p| !(black && *p == Beneath::Ground))
-            .map(|p| (p, if p.holds().0 { with } else { without }))
+            .map(|p| (p, sigs[p.index()]))
             .collect()
     }
 
@@ -1709,12 +1753,17 @@ impl Renderer {
         }
         let turn = scene.turn.as_deref()?;
         let now = turn.now?;
+        // what the frame asks of them: all but the bars, which move as it turns (`Sig`)
         let held = self.turn_held();
         let wants = self.turn_wants(scene, turn);
-        if wants.iter().any(|(p, sig)| held[p.index()] != Some(*sig)) {
+        if wants
+            .iter()
+            .any(|(p, sig)| held[p.index()].map(|h| h.turn) != Some(sig.turn))
+        {
             return None;
         }
-        self.curves.get(transfer)?.as_ref()?;
+        // the flat inside's program made with the candidate (`set_candidate`)
+        self.curves.get(transfer)?.as_ref()?.inside.as_ref()?;
         self.generated.as_ref()?;
         let black = !wants.iter().any(|(p, _)| *p == Beneath::Ground);
         once::marks(scene, plan, now)
@@ -1863,7 +1912,7 @@ impl Renderer {
                 Some(Group::Glass),
             );
             o.mesh.draw_range(0, 24);
-            if let Some(p) = self.curve(transfer).map(|c| &c.inside) {
+            if let Some(p) = self.curve(transfer).and_then(|c| c.inside.as_ref()) {
                 self.gl.blend_under(m.under);
                 p.program.bind();
                 p.set_fb(fb);
@@ -2104,6 +2153,7 @@ impl Renderer {
     /// Nothing where the scene is not the last frame's (a capture would have to be made,
     /// or a step differs). The GPU's work for it is one pass, between frames.
     fn settle(&mut self, scene: &Scene) -> Result<(), String> {
+        self.let_go_of_turn(scene);
         let Some(fb) = self.last_fb else {
             return Ok(());
         };
@@ -2290,10 +2340,33 @@ impl Renderer {
         read.rgba(size.0, size.1)
     }
 
-    /// Draws with these candidates from here on (the audit's and the tests').
+    /// Draws with these candidates from here on (the audit's and the tests'): the glass's
+    /// flat inside's program made now, for each curve made, where one of them draws with it
+    /// (a curve made later makes it with its others).
     #[cfg(test)]
     pub(crate) fn set_candidate(&mut self, c: Candidate) {
         self.candidate = c;
+        if !c.inside() {
+            return;
+        }
+        for t in 0..self.curves.len() {
+            if !self.curves[t].as_ref().is_some_and(|c| c.inside.is_none()) {
+                continue;
+            }
+            let made = curve_prog(&self.gl, t, INSIDE)
+                .and_then(|made| self.prepare_first_draws().map(|()| made));
+            match made {
+                Ok((p, _)) => {
+                    self.first_draw(&p, FirstDraw::of(INSIDE));
+                    if let Some(c) = self.curves[t].as_mut() {
+                        c.inside = Some(p);
+                    }
+                }
+                Err(why) => self
+                    .said
+                    .push(format!("FAILED the glass's flat inside: {why}")),
+            }
+        }
     }
 
     /// How many frames were drawn from a turn's two blurred pictures (the tests').
@@ -2332,11 +2405,13 @@ impl Renderer {
     }
 
     /// The scene as it is drawn: a backdrop its background holds twice in a row held once
-    /// (`ground::merged`); none: as it is.
+    /// (`ground::merged`); none: as it is. A frame's comes held once already
+    /// (`Painter::render`, which needs no copy); the rest's, a turn's ahead and the
+    /// audit's are made here.
     fn seen<'a>(&self, scene: &'a Scene) -> std::borrow::Cow<'a, Scene> {
         let opaque = |t| self.pictures.get(&t).is_some_and(|p| p.opaque);
-        match ground::merged(scene, opaque) {
-            Some(s) => std::borrow::Cow::Owned(s),
+        match ground::merged(&scene.background, opaque) {
+            Some(b) => std::borrow::Cow::Owned(ground::with_background(scene, b)),
             None => std::borrow::Cow::Borrowed(scene),
         }
     }
@@ -2413,6 +2488,50 @@ impl Renderer {
     }
 }
 
+impl Renderer {
+    /// `Painter::render`'s frame, the scene as it is drawn.
+    fn render_seen(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String> {
+        let t0 = Instant::now();
+        self.gl.take_error();
+        let Some(index) = self.slots.iter().position(|s| s.id == buffer) else {
+            return Err("the buffer isn't imported".to_string());
+        };
+        // timed only while few frames wait for their times
+        let timed = self.pending.len() < QUERIES;
+        let by_pass = timed && self.by_pass;
+        let whole = if timed && !by_pass {
+            self.begin_query()
+        } else {
+            None
+        };
+        // the slot is taken out while it is drawn into, and put back
+        let slot = self.slots.swap_remove(index);
+        let drawn = self.draw(&slot.fbo, scene, by_pass);
+        self.slots.push(slot);
+        let inside = t0.elapsed().as_secs_f64() * 1000.0;
+        if let Some(q) = whole {
+            q.end();
+            self.pending.push_back(Timing::Total(q, inside));
+        }
+        let mut qs = drawn?;
+        if qs.len() == 3 {
+            let mut it = qs.drain(..);
+            if let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) {
+                self.pending.push_back(Timing::Passes([a, b, c], inside));
+            }
+        }
+        self.free_queries.append(&mut qs);
+        let stats = self.take_stats();
+        let fence = self.display.fence(&self.gl)?;
+        Ok(Rendered {
+            fence: Some(fence),
+            cpu_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            gl_error: self.gl.take_error(),
+            stats,
+        })
+    }
+}
+
 impl Painter for Renderer {
     fn can_draw(&self) -> bool {
         true
@@ -2478,45 +2597,17 @@ impl Painter for Renderer {
         self.slots.clear();
     }
 
-    fn render(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String> {
-        let t0 = Instant::now();
-        self.gl.take_error();
-        let Some(index) = self.slots.iter().position(|s| s.id == buffer) else {
-            return Err("the buffer isn't imported".to_string());
-        };
-        // timed only while few frames wait for their times
-        let timed = self.pending.len() < QUERIES;
-        let by_pass = timed && self.by_pass;
-        let whole = if timed && !by_pass {
-            self.begin_query()
-        } else {
-            None
-        };
-        // the slot is taken out while it is drawn into, and put back
-        let slot = self.slots.swap_remove(index);
-        let drawn = self.draw(&slot.fbo, scene, by_pass);
-        self.slots.push(slot);
-        let inside = t0.elapsed().as_secs_f64() * 1000.0;
-        if let Some(q) = whole {
-            q.end();
-            self.pending.push_back(Timing::Total(q, inside));
+    fn render(&mut self, buffer: BufferId, scene: &mut Scene) -> Result<Rendered, String> {
+        // a backdrop its background holds twice in a row held once while it is drawn
+        // (`ground::merged`): only the background made anew, and the scene's own put back
+        let opaque = |t| self.pictures.get(&t).is_some_and(|p| p.opaque);
+        let own = ground::merged(&scene.background, opaque)
+            .map(|b| std::mem::replace(&mut scene.background, b));
+        let rendered = self.render_seen(buffer, scene);
+        if let Some(own) = own {
+            scene.background = own;
         }
-        let mut qs = drawn?;
-        if qs.len() == 3 {
-            let mut it = qs.drain(..);
-            if let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) {
-                self.pending.push_back(Timing::Passes([a, b, c], inside));
-            }
-        }
-        self.free_queries.append(&mut qs);
-        let stats = self.take_stats();
-        let fence = self.display.fence(&self.gl)?;
-        Ok(Rendered {
-            fence: Some(fence),
-            cpu_ms: t0.elapsed().as_secs_f64() * 1000.0,
-            gl_error: self.gl.take_error(),
-            stats,
-        })
+        rendered
     }
 
     fn gpu_times(&mut self) -> Vec<GpuTime> {

@@ -942,15 +942,14 @@ time, so a frame that takes long never bends a curve: it only decides which flip
 
 The shapes are drawn with a program for each group of kinds (shadows, fills and progress
 bars; pictures and stand-in art; glass; ratings) and for each curve of the output (sRGB, PQ,
-HLG), the plain pictures, the glass's flat inside (the candidates' `parts` and `once`) and
-the text with one a curve: 21 small programs and three full-screen ones, where one program
-switched on the kind and the curve for every pixel. On
+HLG), the plain pictures and the text with one a curve: 18 small programs and three
+full-screen ones, where one program switched on the kind and the curve for every pixel. On
 the Pi 5 that is 6.09 ms of GPU a frame against 7.39 (2970 frames of every screen at 1080p,
 none differing by a pixel). The driver compiles a program when it is first drawn with, so
 each is drawn once, covering nothing, before a moving frame can need it: sRGB's and the
 full-screen ones before the first frame (the first frame and every capture draw with them),
 PQ's and HLG's once Home first rests after it, one each time the loop turns with nothing to
-draw (fourteen turns, one straight after the other; a key pressed meanwhile waits for one
+draw (twelve turns, one straight after the other; a key pressed meanwhile waits for one
 program). None is made while frames are drawn or while a file plays with nothing over it:
 they wait for Home's next rest, and the loop does not turn for them meanwhile. A frame that
 needs a curve's programs before that (the display in HDR from the start) makes them itself
@@ -1007,8 +1006,12 @@ order, and the blurred page fading as one picture where the shipped way fades ea
 shapes); the turn's last frame differs from the frame at rest by 2 of 255.
 
 A turn that was not made ready (a key within a few refreshes of arriving on the entry, the
-blur off, a backdrop cross-fading beneath) is drawn the shipped way, whole.
-`ui/home/src/once.rs`, `render.rs` ("a pane's turn"), `front.rs`.
+blur off, a backdrop cross-fading beneath, the bars changed since: a minute, a bar's words)
+is drawn the shipped way, whole. The pictures are made only once a move has been over for
+the moment the rest waits for (200 ms), as the still part's copy is, and let go at a rest
+where no turn can begin (up to four quarter-size pictures, 5.6 MB). The flat inside's
+program is made only where a candidate draws with it: what ships makes the 18 it draws
+with. `ui/home/src/once.rs`, `render.rs` ("a pane's turn"), `front.rs`.
 
 ### The setup wizard's turns: candidates (2026-12-20)
 

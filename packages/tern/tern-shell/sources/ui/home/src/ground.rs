@@ -121,25 +121,26 @@ impl Ground {
     }
 }
 
-/// `scene` with each opaque picture its background holds twice in a row, alike but for the
+/// `background` with each opaque picture it holds twice in a row, alike but for the
 /// opacity, held once at both's opacity together: `a` under `b` covers what is beneath as
 /// one at `a + b - a * b` does. A screen's turn lays the screen before's backdrop under the
 /// new one's, and Home's hero is under a show's backdrop too: a full-screen picture fewer in
 /// each frame of the turn (a quarter less of the Pi 5's GPU for a show's opening). The same
 /// in exact numbers; rounded to 8 bits once where it was twice, so up to 4 of 255 off in
-/// those frames. None where there is none (the scene is drawn as it is).
-/// `opaque`: whether a texture is opaque all over (one that is not shows through itself
-/// twice, which one laying cannot give).
-pub fn merged(scene: &Scene, opaque: impl Fn(u32) -> bool) -> Option<Scene> {
+/// those frames. None where there is none (it is drawn as it is).
+/// `opaque`: whether a texture is opaque all over (one that is not, or a shape whose colour
+/// is not, shows through itself twice, which one laying cannot give).
+pub fn merged(background: &[Shape], opaque: impl Fn(u32) -> bool) -> Option<Vec<Shape>> {
     let alike = |a: &Shape, b: &Shape| {
-        a.pic.is_some_and(|p| p.tex != 0 && opaque(p.tex)) && a.opacity(1.0) == b.opacity(1.0)
+        a.color[3] >= 1.0
+            && a.pic.is_some_and(|p| p.tex != 0 && opaque(p.tex))
+            && a.opacity(1.0) == b.opacity(1.0)
     };
-    let back = &scene.background;
-    if !back.windows(2).any(|w| alike(&w[0], &w[1])) {
+    if !background.windows(2).any(|w| alike(&w[0], &w[1])) {
         return None;
     }
-    let mut out: Vec<Shape> = Vec::with_capacity(back.len());
-    for s in back {
+    let mut out: Vec<Shape> = Vec::with_capacity(background.len());
+    for s in background {
         match out.last_mut() {
             Some(last) if alike(last, s) => {
                 let (a, b) = (last.opacity, s.opacity);
@@ -148,10 +149,21 @@ pub fn merged(scene: &Scene, opaque: impl Fn(u32) -> bool) -> Option<Scene> {
             Some(_) | None => out.push(*s),
         }
     }
-    Some(Scene {
-        background: out,
-        ..scene.clone()
-    })
+    Some(out)
+}
+
+/// `scene` with `background` for its own, made of its parts (its own background is not
+/// copied to be dropped).
+pub fn with_background(scene: &Scene, background: Vec<Shape>) -> Scene {
+    Scene {
+        backdrop: scene.backdrop,
+        background,
+        layers: scene.layers.clone(),
+        transfer: scene.transfer,
+        frost: scene.frost,
+        blur: scene.blur,
+        turn: scene.turn.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -301,56 +313,80 @@ mod tests {
             backdrop_of(1, 5, 0.6),
             backdrop_of(2, 6, 0.6),
         ]);
-        let m = merged(&turn, opaque).expect("merged");
-        assert_eq!(m.background.len(), 2);
-        assert!((m.background[0].opacity - 0.76).abs() < 1e-6);
+        let m = merged(&turn.background, opaque).expect("merged");
+        assert_eq!(m.len(), 2);
+        assert!((m[0].opacity - 0.76).abs() < 1e-6);
+        assert_eq!(m[0].opacity(1.0), turn.background[0].opacity(1.0));
+        assert_eq!(m[1], turn.background[2]);
+        // the scene drawn with it: but for its background, the scene
+        let drawn = with_background(&turn, m.clone());
+        assert_eq!(drawn.background, m);
         assert_eq!(
-            m.background[0].opacity(1.0),
-            turn.background[0].opacity(1.0)
+            Scene {
+                background: turn.background.clone(),
+                ..drawn
+            },
+            turn
         );
-        assert_eq!(m.background[1], turn.background[2]);
-        assert_eq!(m.layers, turn.layers);
         // three alike: all in one
         let three = scene(vec![
             backdrop_of(1, 5, 0.5),
             backdrop_of(1, 5, 0.5),
             backdrop_of(1, 5, 0.5),
         ]);
-        let m = merged(&three, opaque).expect("merged");
-        assert_eq!(m.background.len(), 1);
-        assert!((m.background[0].opacity - 0.875).abs() < 1e-6);
+        let m = merged(&three.background, opaque).expect("merged");
+        assert_eq!(m.len(), 1);
+        assert!((m[0].opacity - 0.875).abs() < 1e-6);
         // nothing to merge: other pictures, one not on the GPU yet, one not opaque, one
-        // placed otherwise, one between
+        // whose colour is not, one placed otherwise, one between
         assert!(
             merged(
-                &scene(vec![backdrop_of(1, 5, 0.4), backdrop_of(2, 6, 0.6)]),
+                &scene(vec![backdrop_of(1, 5, 0.4), backdrop_of(2, 6, 0.6)]).background,
                 opaque
             )
             .is_none()
         );
         assert!(
             merged(
-                &scene(vec![backdrop_of(1, 0, 0.4), backdrop_of(1, 0, 0.6)]),
+                &scene(vec![backdrop_of(1, 0, 0.4), backdrop_of(1, 0, 0.6)]).background,
                 opaque
             )
             .is_none()
         );
         assert!(
             merged(
-                &scene(vec![backdrop_of(1, 9, 0.4), backdrop_of(1, 9, 0.6)]),
+                &scene(vec![backdrop_of(1, 9, 0.4), backdrop_of(1, 9, 0.6)]).background,
+                opaque
+            )
+            .is_none()
+        );
+        let see_through = |opacity: f32| {
+            let mut s = backdrop_of(1, 5, opacity);
+            s.color[3] = 0.5;
+            s
+        };
+        assert!(
+            merged(
+                &scene(vec![see_through(0.4), see_through(0.6)]).background,
                 opaque
             )
             .is_none()
         );
         let mut moved = backdrop_of(1, 5, 0.6);
         moved.x = 10.0;
-        assert!(merged(&scene(vec![backdrop_of(1, 5, 0.4), moved]), opaque).is_none());
+        assert!(
+            merged(
+                &scene(vec![backdrop_of(1, 5, 0.4), moved]).background,
+                opaque
+            )
+            .is_none()
+        );
         let between = vec![
             backdrop_of(1, 5, 0.4),
             backdrop_of(2, 6, 0.5),
             backdrop_of(1, 5, 0.6),
         ];
-        assert!(merged(&scene(between), opaque).is_none());
-        assert!(merged(&scene(Vec::new()), opaque).is_none());
+        assert!(merged(&scene(between).background, opaque).is_none());
+        assert!(merged(&scene(Vec::new()).background, opaque).is_none());
     }
 }

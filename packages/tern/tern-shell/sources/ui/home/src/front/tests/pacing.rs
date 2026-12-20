@@ -84,7 +84,7 @@ impl Painter for Paced {
 
     fn drop_set(&mut self) {}
 
-    fn render(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String> {
+    fn render(&mut self, buffer: BufferId, scene: &mut Scene) -> Result<Rendered, String> {
         let now = self.display.now();
         let mut g = locked(&self.gpu);
         let before = std::mem::take(&mut g.uploading);

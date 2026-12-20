@@ -94,7 +94,7 @@ impl Painter for Recorder {
         log.to_warm > 0
     }
 
-    fn render(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String> {
+    fn render(&mut self, buffer: BufferId, scene: &mut Scene) -> Result<Rendered, String> {
         let clear = scene.backdrop == crate::scene::Backdrop::Clear;
         let mut log = self.0.borrow_mut();
         log.last = Some(scene.clone());
@@ -2467,6 +2467,51 @@ fn to_the_entry(r: &mut Rig) {
         r.front.home.focus,
         crate::home::Focus::Bar(crate::home::Item::Settings)
     );
+}
+
+#[test]
+fn a_turn_is_made_ready_only_once_the_move_has_been_over_for_a_moment() {
+    let mut r = Rig::new();
+    r.front.set_candidate(crate::candidate::Candidate {
+        once: true,
+        ..Default::default()
+    });
+    r.stock();
+    r.rest();
+    r.log.borrow_mut().ahead_parts = 3;
+    // onto the entry, turn by turn: nothing made ready between the move's frames nor as it
+    // ends, and the loop not busy for it meanwhile
+    r.key(Key::Up);
+    for _ in 0..6 {
+        if r.front.home.focus == crate::home::Focus::Bar(crate::home::Item::Settings) {
+            break;
+        }
+        r.key(Key::Right);
+    }
+    let mut drawn_at = r.now();
+    let mut turns = 0;
+    while r.log.borrow().aheads.len() < 3 {
+        let (made, drawn) = (r.log.borrow().aheads.len(), r.frames());
+        if !r.front.busy() {
+            let left = (drawn_at + REST_AFTER).saturating_sub(r.now());
+            assert!(r.front.wait(r.now()) <= left.max(Duration::from_millis(1)));
+        }
+        r.turn();
+        if r.frames() > drawn {
+            drawn_at = r.now();
+        }
+        if r.log.borrow().aheads.len() > made {
+            assert_eq!(r.frames(), drawn, "made ready in a turn that drew");
+            assert!(
+                r.now() >= drawn_at + REST_AFTER,
+                "made ready as the move ended"
+            );
+        }
+        r.display.advance(Duration::from_millis(4));
+        turns += 1;
+        assert!(turns < 2000, "never made ready");
+    }
+    assert_eq!(r.log.borrow().aheads, vec![(r.frames(), true); 3]);
 }
 
 /// The frame without what it says of a turn and without its pictures' texture names (the

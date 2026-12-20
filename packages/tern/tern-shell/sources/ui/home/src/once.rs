@@ -33,13 +33,17 @@
 //! with the page, with both. The page's pictures are wanted while the wizard hides it, so
 //! that they are there when it is blurred ahead.
 //!
+//! The pictures are made at a rest, once a move has been over for a moment (as the still
+//! part's copy), and made again at a rest where what they hold has changed, the bars
+//! included ([`Sig`]); they are let go at a rest where no turn can begin.
+//!
 //! What differs from the shipped frames, all of it inside the pane's glass: the blurred
 //! page fades as one picture (the shipped way fades each of its shapes, which shows where
-//! they overlap), the bars are blurred as they were when the turn was prepared, and values
-//! are rounded in another order. Everything outside the pane's glass is drawn as shipped,
-//! to the value; so are the pane's motion, its rim, tint, frost and shadow. A frame the two
-//! pictures do not hold (the page changed, the frost, a backdrop cross-fading) is drawn the
-//! shipped way.
+//! they overlap), the bars are blurred as they were at the rest before the turn (they move
+//! on their own as it turns), and values are rounded in another order. Everything outside
+//! the pane's glass is drawn as shipped, to the value; so are the pane's motion, its rim,
+//! tint, frost and shadow. A frame the pictures do not hold (the page changed, the frost, a
+//! backdrop cross-fading) is drawn the shipped way.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -63,9 +67,13 @@ pub fn beneath(scene: &Scene, turn: &Turn, page: bool, over: bool) -> Scene {
         layers.extend(turn.over.iter().cloned());
     }
     Scene {
+        backdrop: scene.backdrop,
+        background: scene.background.clone(),
         layers,
+        transfer: scene.transfer,
+        frost: scene.frost,
+        blur: scene.blur,
         turn: None,
-        ..scene.clone()
     }
 }
 
@@ -102,11 +110,22 @@ fn layer_into(l: &Layer, h: &mut impl Hasher) {
     }
 }
 
-/// What the two blurred pictures hold, with the page and without: the frost, the area, the
-/// ground, and the page as it shows with the pane away. Not what stays over the page (the
-/// bars move on their own while the pane turns, and reach the pane's glass only through the
-/// blur, at its top edge).
-pub fn sigs(scene: &Scene, turn: &Turn) -> (u64, u64) {
+/// What a blurred picture holds ([`sigs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Sig {
+    /// What a frame of the turn asks of it: all but what stays over the page (the bars move
+    /// on their own while the pane turns, and reach the pane's glass only through the blur,
+    /// at its top edge: they are blurred as they were at the rest before).
+    pub turn: u64,
+    /// What a rest asks of it: that too, as it is now (a minute on, a bar's words: the
+    /// picture is made again at that rest, not kept until the page changes).
+    pub rest: u64,
+}
+
+/// What each blurred picture holds, by [`Picture::index`]: the frost, the area and the
+/// ground; the page as it shows with the pane away where it holds the page; and, for a
+/// rest ([`Sig::rest`]), what stays over the page where it holds that.
+pub fn sigs(scene: &Scene, turn: &Turn) -> [Sig; 4] {
     let mut h = DefaultHasher::new();
     scene.frost.to_bits().hash(&mut h);
     scene.blur.hash(&mut h);
@@ -114,12 +133,28 @@ pub fn sigs(scene: &Scene, turn: &Turn) -> (u64, u64) {
         v.to_bits().hash(&mut h);
     }
     levels::background_into(scene, &mut h);
-    let without = h.finish();
-    turn.page.len().hash(&mut h);
-    for l in &turn.page {
-        layer_into(l, &mut h);
-    }
-    (h.finish(), without)
+    let layers = |layers: &[Layer], h: &mut DefaultHasher| {
+        layers.len().hash(h);
+        for l in layers {
+            layer_into(l, h);
+        }
+    };
+    Picture::ALL.map(|p| {
+        let (page, over) = p.holds();
+        let mut h = h.clone();
+        p.index().hash(&mut h);
+        if page {
+            layers(&turn.page, &mut h);
+        }
+        let at_turn = h.finish();
+        if over {
+            layers(&turn.over, &mut h);
+        }
+        Sig {
+            turn: at_turn,
+            rest: h.finish(),
+        }
+    })
 }
 
 /// Where a frame of the turn departs from its plan.

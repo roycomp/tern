@@ -1080,6 +1080,46 @@ fn a_picture_no_longer_near_still_counts_while_the_thread_has_it() {
 }
 
 #[test]
+fn a_picture_near_again_before_its_answer_waits_for_that_answer() {
+    let lib = FakeLibrary::new();
+    let mut p = Pictures::new();
+    let (a, b) = (backdrop_key(12), backdrop_key(22));
+    p.ahead(&[a, b]);
+    p.pump(NOW);
+    let q = asked(&mut p);
+    assert_eq!(q.len(), 2);
+    let of = |picture: u64| q.iter().find(|x| x.1.0 == picture).copied().expect("asked");
+    // the focus went on and came back to one before the answers: it is not asked again
+    p.ahead(&[]);
+    p.ahead(&[a]);
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty(), "not asked a second time");
+    // its answer is taken, the other's dropped
+    let (id, picture, w, h) = of(12);
+    let image = lib.picture(picture, w, h);
+    p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW);
+    assert!(p.has_ahead_uploads(), "the first answer, taken");
+    let (id, picture, w, h) = of(22);
+    let image = lib.picture(picture, w, h);
+    assert!(!p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW));
+    // a frame wanting one whose ask was dropped: the same
+    let mut p = Pictures::new();
+    p.ahead(&[b]);
+    p.pump(NOW);
+    let q = asked(&mut p);
+    assert_eq!(q.len(), 1);
+    p.ahead(&[]);
+    let mut s = scene_of(&[22], (1920.0, 1080.0));
+    p.resolve(&mut s);
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty(), "not asked a second time");
+    let (id, picture, w, h) = q[0];
+    let image = lib.picture(picture, w, h);
+    assert!(p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW));
+    assert!(p.has_uploads(), "the frame's, from the first answer");
+}
+
+#[test]
 fn a_picture_no_longer_near_is_not_waited_for() {
     let lib = FakeLibrary::new();
     let mut p = Pictures::new();

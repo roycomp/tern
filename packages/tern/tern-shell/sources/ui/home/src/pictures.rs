@@ -42,13 +42,14 @@
 //!   drew or one that is near the focus now: so the pictures near never push one another
 //!   out, and going back and forth between two titles uploads nothing after the first
 //!   time. A picture no longer near is no longer waited for: its answer is dropped, what
-//!   was decoded freed; but while the core or the pictures' thread still works on it, it
+//!   was decoded freed (one near again before then waits for that answer, not asked a
+//!   second time); but while the core or the pictures' thread still works on it, it
 //!   still counts among what is asked ([`Pictures::pump`]), so a focus that moves fast
 //!   never has more than [`AHEAD_ASKED_AT_ONCE`] decodes queued in front of a frame's own.
 //!   One uploaded ahead shows whole in the first frame that draws it, as one that was
 //!   drawn before does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use tern_api::Request;
@@ -166,16 +167,40 @@ pub struct Stats {
     pub ahead_drawn: u32,
 }
 
+/// The state of an entry made anew for `key`: where an ask or a job no longer waited for
+/// (`asks`, `jobs`) is still on its way with that picture, it is waited for again (its ask
+/// back among `queries`), not asked a second time with the first answer thrown away; else
+/// wanted.
+fn adopted(
+    key: PicKey,
+    queries: &mut HashMap<QueryId, PicKey>,
+    asks: &mut HashMap<QueryId, PicKey>,
+    jobs: &mut HashMap<QueryId, PicKey>,
+) -> State {
+    if let Some(id) = asks.iter().find(|(_, k)| **k == key).map(|(id, _)| *id) {
+        asks.remove(&id);
+        queries.insert(id, key);
+        return State::Asked(id);
+    }
+    if let Some(id) = jobs.iter().find(|(_, k)| **k == key).map(|(id, _)| *id) {
+        jobs.remove(&id);
+        return State::Preparing(id);
+    }
+    State::Wanted
+}
+
 /// The store: see the module's comment.
 #[derive(Debug)]
 pub struct Pictures {
     entries: HashMap<PicKey, Entry>,
     queries: HashMap<QueryId, PicKey>,
     /// The asks ahead of the focus no longer waited for whose answer has not come yet from
-    /// the core: the work goes on there, so they still count among what is asked.
-    dropped_asks: HashSet<QueryId>,
+    /// the core, with what each asked: the work goes on there, so they still count among
+    /// what is asked, and one whose picture is wanted again before its answer is waited for
+    /// again ([`adopted`]).
+    dropped_asks: HashMap<QueryId, PicKey>,
     /// The same of the pictures no longer waited for that the pictures' thread still has.
-    dropped_jobs: HashSet<QueryId>,
+    dropped_jobs: HashMap<QueryId, PicKey>,
     next_query: u64,
     next_tex: u32,
     /// The buffers' pixels per pixel of the 1080p frame.
@@ -284,8 +309,8 @@ impl Pictures {
         Pictures {
             entries: HashMap::new(),
             queries: HashMap::new(),
-            dropped_asks: HashSet::new(),
-            dropped_jobs: HashSet::new(),
+            dropped_asks: HashMap::new(),
+            dropped_jobs: HashMap::new(),
             next_query: FIRST_QUERY,
             next_tex: 1,
             scale: 1.0,
@@ -403,7 +428,12 @@ impl Pictures {
 
     fn want(&mut self, key: PicKey) {
         let frame = self.frame;
-        let stats = &mut self.stats;
+        let (stats, queries, asks, jobs) = (
+            &mut self.stats,
+            &mut self.queries,
+            &mut self.dropped_asks,
+            &mut self.dropped_jobs,
+        );
         self.entries
             .entry(key)
             .and_modify(|e| {
@@ -414,8 +444,8 @@ impl Pictures {
                 e.used = frame;
                 e.seen = frame;
             })
-            .or_insert(Entry {
-                state: State::Wanted,
+            .or_insert_with(|| Entry {
+                state: adopted(key, queries, asks, jobs),
                 used: frame,
                 seen: frame,
                 ahead: None,
@@ -426,8 +456,8 @@ impl Pictures {
     /// is asked, prepared and uploaded after everything a frame wants, as the module's
     /// description says. One listed before and no longer, that no frame wanted meanwhile, is
     /// no longer waited for: its answer is dropped when it comes (and counted as asked until
-    /// then) and what was decoded of it freed; uploaded already, it stays until its room is
-    /// needed.
+    /// then; wanted again meanwhile, that answer is waited for again) and what was decoded
+    /// of it freed; uploaded already, it stays until its room is needed.
     pub fn ahead(&mut self, keys: &[PicKey]) {
         let keys = &keys[..keys.len().min(AHEAD_MOST)];
         self.near.clear();
@@ -460,26 +490,32 @@ impl Pictures {
                 // the core, or the thread, still works on it: counted until its answer
                 State::Asked(id) => {
                     queries.remove(&id);
-                    asks.insert(id);
+                    asks.insert(id, *k);
                     false
                 }
                 State::Preparing(id) => {
-                    jobs.insert(id);
+                    jobs.insert(id, *k);
                     false
                 }
                 State::Wanted | State::Fetching | State::Retry(_) | State::Decoded(..) => false,
             }
         });
+        let (entries, queries, asks, jobs) = (
+            &mut self.entries,
+            &mut self.queries,
+            &mut self.dropped_asks,
+            &mut self.dropped_jobs,
+        );
         for (rank, key) in keys.iter().enumerate() {
             let rank = u16::try_from(rank).unwrap_or(u16::MAX);
-            self.entries
+            entries
                 .entry(*key)
                 .and_modify(|e| {
                     e.ahead = Some(rank);
                     e.seen = frame;
                 })
-                .or_insert(Entry {
-                    state: State::Wanted,
+                .or_insert_with(|| Entry {
+                    state: adopted(*key, queries, asks, jobs),
                     used: 0,
                     seen: frame,
                     ahead: Some(rank),

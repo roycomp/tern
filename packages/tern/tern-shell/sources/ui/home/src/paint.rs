@@ -79,8 +79,10 @@ pub trait Painter {
     /// Drops every import of the set (revoked, or the end).
     fn drop_set(&mut self);
 
-    /// Draws `scene` into `buffer`.
-    fn render(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String>;
+    /// Draws `scene` into `buffer`. The scene is as it came when this returns: it is lent
+    /// so that a painter that draws it with a part made anew (`crate::render`, a backdrop
+    /// held twice held once) need not copy the rest.
+    fn render(&mut self, buffer: BufferId, scene: &mut Scene) -> Result<Rendered, String>;
 
     /// The GPU times of frames finished since the last call; never waits.
     fn gpu_times(&mut self) -> Vec<GpuTime>;
@@ -146,7 +148,7 @@ impl Painter for NoGl {
 
     fn drop_set(&mut self) {}
 
-    fn render(&mut self, _: BufferId, _: &Scene) -> Result<Rendered, String> {
+    fn render(&mut self, _: BufferId, _: &mut Scene) -> Result<Rendered, String> {
         Err("no GL".to_string())
     }
 

@@ -170,7 +170,11 @@ fn a_frame_of_the_turn_is_marked_and_the_two_pictures_hold_from_rest_to_rest() {
         assert_eq!(now.s, s);
         // what was blurred at rest, before the key, is what the turn needs: coming in,
         // going, and at rest with Settings open (the page is no layer of that frame)
-        assert_eq!(sigs(&scene, turn), held, "at {s}");
+        assert_eq!(
+            sigs(&scene, turn).map(|g| g.turn),
+            held.map(|g| g.turn),
+            "at {s}"
+        );
         assert_eq!(
             region(&scene, turn),
             region(&rest, rest.turn.as_deref().expect("a turn"))
@@ -197,21 +201,48 @@ fn a_frame_of_the_turn_is_marked_and_the_two_pictures_hold_from_rest_to_rest() {
         plain.turn = None;
         assert_eq!(plain, frame(&h, &f, Some(s), false));
     }
-    // another frost: other pictures; other bars: the same (they are no part of what holds)
+    // four pictures, each its own; one without the bars asks the same of a turn and a rest
+    for (i, a) in held.iter().enumerate() {
+        assert!(
+            held[i + 1..]
+                .iter()
+                .all(|b| a.turn != b.turn && a.rest != b.rest)
+        );
+    }
+    for p in Picture::ALL {
+        let g = held[p.index()];
+        assert_eq!(g.turn == g.rest, !p.holds().1, "{p:?}");
+    }
+    // another frost: other pictures
     let mut other = rest.clone();
     other.frost = 0.25;
     let o = sigs(&other, other.turn.as_deref().expect("a turn"));
-    assert!(o.0 != held.0 && o.1 != held.1);
+    assert!(
+        o.iter()
+            .zip(&held)
+            .all(|(a, b)| a.turn != b.turn && a.rest != b.rest)
+    );
+    // other bars (a minute on, a bar's words): those with the bars are others at a rest,
+    // and the same in a turn (where the bars move on their own); the rest the same
     let mut other = rest.clone();
     let turn = other.turn.as_mut().expect("a turn");
     turn.over[0].shapes.pop();
-    assert_eq!(sigs(&other, other.turn.as_deref().expect("a turn")), held);
-    // another page: the picture with it is another, the one without the same
+    let o = sigs(&other, other.turn.as_deref().expect("a turn"));
+    for p in Picture::ALL {
+        let (a, b) = (o[p.index()], held[p.index()]);
+        assert_eq!(a.turn, b.turn, "{p:?}");
+        assert_eq!(a.rest == b.rest, !p.holds().1, "{p:?}");
+    }
+    // another page: those with it are others, the rest the same
     let mut other = rest.clone();
     let turn = other.turn.as_mut().expect("a turn");
     turn.page[0].shapes.pop();
     let o = sigs(&other, other.turn.as_deref().expect("a turn"));
-    assert!(o.0 != held.0 && o.1 == held.1);
+    for p in Picture::ALL {
+        let (a, b) = (o[p.index()], held[p.index()]);
+        assert_eq!(a.turn == b.turn, !p.holds().0, "{p:?}");
+        assert_eq!(a.rest == b.rest, !p.holds().0, "{p:?}");
+    }
 }
 
 #[test]

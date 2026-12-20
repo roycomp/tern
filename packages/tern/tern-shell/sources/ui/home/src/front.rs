@@ -1005,16 +1005,19 @@ impl Front {
             || (self.painter.can_draw() && self.set.is_some() && self.wants_frame())
     }
 
-    /// Whether the next turn, with nothing to draw, tells the painter of the rest or makes
-    /// one of its programs. Never while the plane is off for a file or there is no GPU
-    /// plane (those turns end before they come to it), and never while a frame is wanted.
+    /// Whether the next turn, with nothing to draw, tells the painter of the rest, makes
+    /// one of its programs or prepares a turn ahead (the last two once the move has been
+    /// over for a moment, as the rest is told). Never while the plane is off for a file or
+    /// there is no GPU plane (those turns end before they come to it), and never while a
+    /// frame is wanted.
     fn readies(&self) -> bool {
+        let due = self.rest_due(self.ticked);
         let rest = if self.settled {
             self.warming == Warming::AtRest
         } else {
-            self.rest_due(self.ticked)
+            due
         };
-        self.reached && !self.hidden && !self.wants_frame() && (rest || self.turn_more)
+        self.reached && !self.hidden && !self.wants_frame() && (rest || (self.turn_more && due))
     }
 
     /// Whether the move has been over long enough for the painter to be told of the rest
@@ -1283,8 +1286,9 @@ impl Front {
         self.reached = true;
         if self.wants_frame() {
             self.draw(now, gpu);
-        } else if self.turn_more {
-            // before the rest's own work: a turn may begin at the next key
+        } else if self.turn_more && self.rest_due(now) {
+            // before the rest's own work, once the move has been over for a moment (a key
+            // that follows at once does not meet it): a turn may begin at the next key
             self.turn_ahead();
         } else if !self.settled {
             // the move is over: what the painter can make ready for the next one, once,
@@ -1584,7 +1588,7 @@ impl Front {
             return;
         }
         let front_ms = laying.ms();
-        let rendered = match self.painter.render(buffer, &scene) {
+        let rendered = match self.painter.render(buffer, &mut scene) {
             Ok(r) => r,
             Err(e) => {
                 self.once("render", &format!("FAILED drawing a frame: {e}"));
