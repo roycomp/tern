@@ -20,12 +20,21 @@
 //! `core/tern-core/tests/no_writes.rs`). `check` reads the record, draws the frames again
 //! and fails on the first frame count or hash that differs, naming where. `AUDIT_ONLY` and
 //! `AUDIT_VARIANT` (substrings) narrow a run; a narrowed check compares only what it drew.
+//!
+//! `AUDIT_PIXELS=diff AUDIT_CANDIDATE=<names>` draws every frame of the same variants twice,
+//! the shipped way and the candidate's (`crate::candidate`), and prints a line for each
+//! frame that differs after the word DIFF (the variant, the scenario, the part, the frame's
+//! number, the pixels that differ, the largest difference of a channel of 255, the box round
+//! them), then the frames that differ and the largest difference by variant, scenario and
+//! part. It fails on nothing: it says what a candidate changes, frame by frame, so that a
+//! new record can be shown to differ from the old one in those frames alone.
 
 use std::fmt::Write as _;
 
 use tern_api::plane::Transfer;
 
 use super::{Draws, Setup, run};
+use crate::candidate::Candidate;
 
 /// A frame's pixels as one number: FNV-1a over 8-byte words, then mixed.
 pub fn hash(px: &[u8]) -> u64 {
@@ -117,6 +126,63 @@ fn draw() -> Result<Vec<String>, String> {
         }
         println!("{variant}: {} frames so far", lines.len());
     }
+    Ok(lines)
+}
+
+/// Every frame of every variant drawn the shipped way and `candidate`'s: a line for each
+/// that differs, and the count and the largest difference by part.
+fn draw_both(candidate: Candidate) -> Result<Vec<String>, String> {
+    let only = std::env::var("AUDIT_VARIANT").unwrap_or_default();
+    let mut lines = Vec::new();
+    let mut parts_out = Vec::new();
+    let (mut frames, mut differing, mut most) = (0usize, 0usize, 0u8);
+    for (variant, setup, which) in variants() {
+        if !variant.contains(only.as_str()) {
+            continue;
+        }
+        let setup = Setup {
+            draws: Draws::Compared,
+            candidate,
+            ..setup
+        };
+        for (scenario, parts) in run(setup, which)? {
+            for (part, costs) in parts {
+                let (mut n_diff, mut part_most) = (0usize, 0u8);
+                for (n, f) in costs.iter().enumerate() {
+                    let Some(d) = f.diff else {
+                        return Err(format!("{variant}: a frame of '{part}' was not drawn"));
+                    };
+                    frames += 1;
+                    if d.pixels == 0 {
+                        continue;
+                    }
+                    n_diff += 1;
+                    part_most = part_most.max(d.most);
+                    let area = d.area.map_or(String::new(), |a| {
+                        format!("{},{} to {},{}", a[0], a[1], a[2], a[3])
+                    });
+                    lines.push(format!(
+                        "DIFF\t{variant}\t{scenario}\t{part}\t{n}\t{}\t{}\t{area}",
+                        d.pixels, d.most
+                    ));
+                }
+                if n_diff > 0 {
+                    parts_out.push(format!(
+                        "PART\t{variant}\t{scenario}\t{part}\t{n_diff} of {}\t{part_most}",
+                        costs.len()
+                    ));
+                }
+                differing += n_diff;
+                most = most.max(part_most);
+            }
+        }
+        println!("{variant}: {frames} frames so far, {differing} differ");
+    }
+    lines.extend(parts_out);
+    lines.push(format!(
+        "pixel diff ({}): {frames} frames drawn twice, {differing} differ, by {most} of 255 at most",
+        candidate.name()
+    ));
     Ok(lines)
 }
 
@@ -237,9 +303,24 @@ fn compare(record: &[String], now: &[String]) -> (usize, String) {
 fn lock() {
     let mode = std::env::var("AUDIT_PIXELS").unwrap_or_default();
     let file = std::env::var("AUDIT_PIXELS_FILE").unwrap_or_default();
+    if mode == "diff" {
+        let names = std::env::var("AUDIT_CANDIDATE").unwrap_or_default();
+        let candidate = Candidate::parse(&names).expect("AUDIT_CANDIDATE");
+        assert_ne!(
+            candidate,
+            Candidate::default(),
+            "AUDIT_CANDIDATE names none"
+        );
+        let lines = draw_both(candidate).expect("the frames drawn (this needs the machine's GL)");
+        for line in &lines {
+            println!("{line}");
+        }
+        return;
+    }
     assert!(
         mode == "record" || (mode == "check" && !file.is_empty()),
-        "set AUDIT_PIXELS=record, or AUDIT_PIXELS=check and AUDIT_PIXELS_FILE=<absolute path>"
+        "set AUDIT_PIXELS=record, or AUDIT_PIXELS=check and AUDIT_PIXELS_FILE=<absolute path>, \
+         or AUDIT_PIXELS=diff and AUDIT_CANDIDATE=<names>"
     );
     let now = draw().expect("the frames drawn (this needs the machine's GL)");
     if mode == "record" {

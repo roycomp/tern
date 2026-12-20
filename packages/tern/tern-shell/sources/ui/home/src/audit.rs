@@ -1152,7 +1152,9 @@ impl Painter for Counter {
 
     fn render(&mut self, _: BufferId, scene: &Scene) -> Result<Rendered, String> {
         let mut log = self.0.borrow_mut();
-        let mut cost = log.model.frame(scene);
+        // counted as it is drawn: a backdrop held twice in a row laid once
+        let held_once = ground::merged(scene, |t| log.model.pics.get(&t).is_some_and(|p| p.2));
+        let mut cost = log.model.frame(held_once.as_ref().unwrap_or(scene));
         log.last = Some(scene.clone());
         cost.upload_ms = std::mem::take(&mut log.upload_ms);
         let size = log.size;
@@ -1488,11 +1490,8 @@ impl Rig {
             if setup.draws == Draws::Compared {
                 // the shipped way, and the candidate's beside it on the same context
                 let mut twin = r.twin(&fonts)?;
-                twin.set_candidate(setup.candidate)?;
                 twin.make_frame_spares(size);
                 log.borrow_mut().twin = Some(twin);
-            } else {
-                r.set_candidate(setup.candidate)?;
             }
             // as the buffers' import does
             r.make_frame_spares(size);

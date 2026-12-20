@@ -953,6 +953,17 @@ and says so in the journal (`home-ui: frame N made ...`). A program the driver r
 said once and its curve not tried again; a frame through one curve leaves what is made of
 another. `ui/home/src/render.rs`.
 
+### A backdrop under itself (2026-12-20)
+
+A screen's turn lays the backdrop of the screen before under the new screen's, and Home's
+hero stays under a show's backdrop: where the ground holds the same opaque picture twice in
+a row, alike but for the opacity, it is laid once at the two's opacity together (`a` under
+`b` is one at `a + b - a*b`), a full-screen picture fewer in each of those frames. On the
+Pi 5 a show opens at 12.8 ms of GPU a frame (13.8 at worst) where it took 16.8 (18.0), and
+closes at 12.2 (12.7) for 16.5 (17.2). The numbers are the same; they are rounded to 8 bits
+once where they were twice, so those frames differ from before by up to 4 of 255 (86 of
+2970 frames on the box, 87 on the build machine). `ui/home/src/ground.rs` (`merged`).
+
 ## Open, for the user
 
 - **A show's information** (2026-12-18): a film's screen shows its people and file under its buttons; a show's screen is its seasons and episodes list and has no place for its

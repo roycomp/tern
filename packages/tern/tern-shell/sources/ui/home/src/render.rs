@@ -72,7 +72,6 @@ use crate::prepare::Prepared;
 use tern_api::plane::Transfer;
 use tern_api::plane::gpu::{BufferId, BufferSet};
 
-use crate::candidate::Candidate;
 use crate::frost::blur_plan;
 use crate::glass;
 use crate::ground::{self, Ground, Sheet, sheet_key};
@@ -239,13 +238,13 @@ const CURVE_PROGS: usize = Group::ALL.len() + 2;
 const CURVES: [&str; 3] = ["sRGB", "PQ", "HLG"];
 
 /// Program `i` of a curve's ([`CURVE_PROGS`]) for curve `t`, and what it is called.
-fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize, interior: bool) -> Result<(Prog, String), String> {
+fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String> {
     let curve = CURVES.get(t).copied().unwrap_or("?");
     let transfer = i32::try_from(t).unwrap_or(0);
     match Group::ALL.get(i) {
         Some(g) => {
             let name = format!("{curve} {g:?}").to_lowercase();
-            let fs = shaders::group_fs(*g, transfer, interior)
+            let fs = shaders::group_fs(*g, transfer)
                 .ok_or("the shape shader's text has changed under its groups")?;
             let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_blur", "u_pic"])?;
             Ok((p, name))
@@ -496,9 +495,6 @@ pub struct Renderer {
     by_pass: bool,
     frame_no: u64,
     counts: Counts,
-    /// The ways of drawing that are not shipped (`crate::candidate`): none, outside the
-    /// tests.
-    candidate: Candidate,
     /// The audit's target, kept from one measured frame to the next (`measure`).
     measured: Option<Target>,
 }
@@ -542,7 +538,7 @@ impl Renderer {
         let background = build("background", glass::FULL_VS, shaders::BACKGROUND_FS, &[])?;
         let mut srgb = Vec::with_capacity(CURVE_PROGS);
         for i in 0..CURVE_PROGS {
-            srgb.push(curve_prog(&gl, 0, i, false)?.0);
+            srgb.push(curve_prog(&gl, 0, i)?.0);
         }
         let srgb = Curve::of(srgb).ok_or("a curve's programs")?;
         let down = build("blur down", glass::FULL_VS, glass::DOWN_FS, &["u_src"])?;
@@ -657,7 +653,6 @@ impl Renderer {
             by_pass: false,
             frame_no: 0,
             counts: Counts::default(),
-            candidate: Candidate::default(),
             measured: None,
             display,
             gl,
@@ -803,8 +798,8 @@ impl Renderer {
             return Err(why.clone());
         }
         let i = self.making.get(t).map_or(0, Vec::len);
-        let made = curve_prog(&self.gl, t, i, self.candidate.interior)
-            .and_then(|made| self.prepare_first_draws().map(|()| made));
+        let made =
+            curve_prog(&self.gl, t, i).and_then(|made| self.prepare_first_draws().map(|()| made));
         #[cfg(test)]
         let made = if self.refuse == Some((t, i)) {
             Err("refused (the test's)".to_string())
@@ -1801,25 +1796,6 @@ impl Renderer {
         read.rgba(size.0, size.1)
     }
 
-    /// Draws with these candidates from here on (the audit's; nothing kept is forgotten, so
-    /// it is called before the first frame). The shapes' programs are made again where a
-    /// candidate changes their text: sRGB's now, as with the renderer; the other curves'
-    /// at rest.
-    #[cfg(test)]
-    pub(crate) fn set_candidate(&mut self, c: Candidate) -> Result<(), String> {
-        let text = c.interior != self.candidate.interior;
-        self.candidate = c;
-        if text {
-            self.curves = [None, None, None];
-            self.making = [Vec::new(), Vec::new(), Vec::new()];
-            self.failed = [None, None, None];
-            while self.curves.first().is_some_and(Option::is_none) {
-                self.make_next(0)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Waits until the GPU has drawn the still part's copy (a pixel of it read back): the
     /// audit's, so that a copy made at rest is in no measured frame's time. The program
     /// never waits for it.
@@ -1833,12 +1809,11 @@ impl Renderer {
         read.rgba(1, 1).map(|_| ())
     }
 
-    /// The scene as the candidates draw it (`candidate::merged`); none: as it is.
+    /// The scene as it is drawn: a backdrop its background holds twice in a row held once
+    /// (`ground::merged`); none: as it is.
     fn seen<'a>(&self, scene: &'a Scene) -> std::borrow::Cow<'a, Scene> {
-        let merged = self.candidate.merged.then(|| {
-            crate::candidate::merged(scene, |t| self.pictures.get(&t).is_some_and(|p| p.opaque))
-        });
-        match merged.flatten() {
+        let opaque = |t| self.pictures.get(&t).is_some_and(|p| p.opaque);
+        match ground::merged(scene, opaque) {
             Some(s) => std::borrow::Cow::Owned(s),
             None => std::borrow::Cow::Borrowed(scene),
         }

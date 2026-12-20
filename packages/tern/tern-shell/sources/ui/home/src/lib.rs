@@ -45,6 +45,7 @@ mod arrivals;
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 mod audit;
 mod browser;
+#[cfg(test)]
 mod candidate;
 mod clock;
 mod collection;
