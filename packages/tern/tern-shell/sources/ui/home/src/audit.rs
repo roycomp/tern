@@ -1534,6 +1534,19 @@ impl Rig {
         self.display.now()
     }
 
+    /// The programs a frame had to make (`Renderer::made_late`), each with its frame's
+    /// number, from the renderer's frame `from` on (1: its first).
+    fn late(&self, from: u64) -> Vec<String> {
+        let log = self.log.borrow();
+        [log.gl.as_ref(), log.twin.as_ref()]
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r.made_late())
+            .filter(|(_, frame)| *frame >= from)
+            .map(|(name, frame)| format!("{name} (frame {frame})"))
+            .collect()
+    }
+
     /// The run's memory said (stdout), and whether it stopped at a bound in scenario
     /// `name`: the scenarios after it are then not run.
     fn note_bounds(&self, name: &str) -> bool {
@@ -1542,6 +1555,18 @@ impl Rig {
             println!(
                 "{name}: textures and targets {} MB at most",
                 log.peak / (1024 * 1024)
+            );
+            // a program a frame had to make is compiled inside that frame: on the box a
+            // tenth of a second. The first frame's are no move's (the output in HDR from
+            // the start); any other is a program the warming missed
+            let late = self.late(1);
+            println!(
+                "{name}: programs made by a frame: {}",
+                if late.is_empty() {
+                    "none".to_string()
+                } else {
+                    late.join(", ")
+                }
             );
         }
         match &log.stopped {
@@ -2407,15 +2432,29 @@ fn captures_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
     o
 }
 
+/// A 60 Hz period, and what a frame's GPU time is aimed under so the pacing has room, ms.
+const PERIOD_MS: f64 = 16.7;
+const AIM_MS: f64 = 13.0;
+
+/// How many of the GPU times (ms a frame) are over the period, and over the aim.
+fn over(gpu: impl Iterator<Item = f64>) -> (usize, usize) {
+    gpu.fold((0, 0), |(period, aim), ms| {
+        (
+            period + usize::from(ms > PERIOD_MS),
+            aim + usize::from(ms > AIM_MS),
+        )
+    })
+}
+
 fn timings_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
     use std::fmt::Write;
     let mut o = String::new();
     let _ = writeln!(o, "\n### {name}\n");
     let _ = writeln!(
         o,
-        "| part | frames | gpu ground | gpu captures | gpu frame | gpu all | cpu paint | cpu uploads | cpu front (scene, springs, compare) |"
+        "| part | frames | gpu ground | gpu captures | gpu frame | gpu all | cpu paint | cpu uploads | cpu front (scene, springs, compare) | frames over 16.7 ms gpu | frames over 13 ms gpu |"
     );
-    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|");
     for (label, f) in parts {
         if f.is_empty() {
             continue;
@@ -2434,9 +2473,10 @@ fn timings_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
                 _ => p.frame,
             })
         };
+        let (over_period, over_aim) = over(f.iter().filter_map(|c| c.gpu).map(|g| g.total));
         let _ = writeln!(
             o,
-            "| {label} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {label} | {} | {} | {} | {} | {} | {} | {} | {} | {over_period} | {over_aim} |",
             f.len(),
             mm(&|c| p(c, 0)),
             mm(&|c| p(c, 1)),
@@ -2491,6 +2531,7 @@ fn run(setup: Setup, which: &[&str]) -> Result<Vec<(&'static str, Parts)>, Strin
         if r.note_bounds(name) {
             return Ok(out);
         }
+        warmed(&r, name)?;
     }
     if wanted(WIZARD) {
         let mut r = Rig::new(Setup {
@@ -2499,9 +2540,134 @@ fn run(setup: Setup, which: &[&str]) -> Result<Vec<(&'static str, Parts)>, Strin
         })?;
         wizard(&mut r);
         out.push((WIZARD, std::mem::take(&mut r.parts)));
-        r.note_bounds(WIZARD);
+        if !r.note_bounds(WIZARD) {
+            warmed(&r, WIZARD)?;
+        }
     }
     Ok(out)
+}
+
+/// No frame after a renderer's first made a program: each was made with the renderer or at
+/// rest (`Painter::warm_more`), before a moving frame needed it.
+fn warmed(r: &Rig, name: &str) -> Result<(), String> {
+    let late = r.late(2);
+    if late.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name}: programs made by a frame after the first: {}",
+            late.join(", ")
+        ))
+    }
+}
+
+/// The parts drawn while the UI starts (the rows answered, the pictures uploaded, the
+/// wizard's first frames): what they cost is no move's, so they are kept out of the row for
+/// every frame.
+const START_UP: [&str; 2] = ["the first frames", "the wizard's first frames"];
+
+fn start_up(label: &str) -> bool {
+    START_UP.iter().any(|s| label.starts_with(s))
+}
+
+/// Every scenario's frames in two: those of its moves, and those of its start.
+fn every(all: &[(&'static str, Parts)]) -> (Vec<Cost>, Vec<Cost>) {
+    let (mut moves, mut start) = (Vec::new(), Vec::new());
+    for (label, frames) in all.iter().flat_map(|(_, parts)| parts.iter()) {
+        if start_up(label) {
+            start.extend(frames.iter().cloned());
+        } else {
+            moves.extend(frames.iter().cloned());
+        }
+    }
+    (moves, start)
+}
+
+/// The rows of "All scenarios".
+fn every_rows(all: &[(&'static str, Parts)]) -> Parts {
+    let (moves, start) = every(all);
+    vec![
+        ("every frame but the start's".to_string(), moves),
+        (
+            "the start's frames (not in the row above)".to_string(),
+            start,
+        ),
+    ]
+}
+
+#[test]
+fn the_timings_count_the_frames_over_the_period_and_keep_the_start_apart() {
+    let frame = |ms: f64| Cost {
+        gpu: Some(GpuTime {
+            total: ms,
+            cpu: 0.0,
+            passes: None,
+        }),
+        ..Cost::default()
+    };
+    let part = |label: &str, ms: &[f64]| -> (String, Vec<Cost>) {
+        (label.to_string(), ms.iter().map(|m| frame(*m)).collect())
+    };
+    // over 16.7 and over 13, each frame once; one without a time counts in neither
+    assert_eq!(
+        over([10.0, 13.0, 13.1, 16.7, 16.8, 30.0].into_iter()),
+        (2, 4)
+    );
+    let mut moves = part("Settings opens (Select)", &[12.0, 14.0, 17.0, 20.0]);
+    moves.1.push(Cost::default());
+    let table = timings_table("Settings", std::slice::from_ref(&moves));
+    let row = table
+        .lines()
+        .find(|l| l.starts_with("| Settings opens"))
+        .expect("the part's row");
+    assert!(row.ends_with("| 2 | 3 |"), "{row}");
+    assert!(table.contains("| frames over 16.7 ms gpu | frames over 13 ms gpu |"));
+    // the columns there were are still there, in their order
+    assert!(table.contains(
+        "| part | frames | gpu ground | gpu captures | gpu frame | gpu all | cpu paint | cpu \
+         uploads | cpu front (scene, springs, compare) |"
+    ));
+    // the start's frames are not among every frame's
+    let all = vec![
+        (
+            "Home",
+            vec![
+                part(
+                    "the first frames (rows answered, pictures uploaded)",
+                    &[90.0, 40.0],
+                ),
+                moves.clone(),
+            ],
+        ),
+        (
+            WIZARD,
+            vec![
+                part("the wizard's first frames", &[120.0]),
+                part("wizard: Select", &[5.0]),
+            ],
+        ),
+    ];
+    let rows = every_rows(&all);
+    assert_eq!(rows[0].1.len(), 6);
+    assert_eq!(rows[1].1.len(), 3);
+    assert!(
+        rows[0]
+            .1
+            .iter()
+            .all(|c| c.gpu.is_none_or(|g| g.total < 30.0))
+    );
+    let table = timings_table("All scenarios", &rows);
+    assert!(
+        table.contains("| every frame but the start's | 6 |"),
+        "{table}"
+    );
+    assert!(table.contains("| the start's frames (not in the row above) | 3 |"));
+    // every scenario's first part is one of the start's
+    assert!(start_up(
+        "the first frames (rows answered, pictures uploaded)"
+    ));
+    assert!(start_up("the wizard's first frames"));
+    assert!(!start_up("hero to the first row (Down)"));
 }
 
 /// The deterministic counts: `tools/tern/cargo.sh test -q -p tern-home-ui audit::counts --
@@ -2590,15 +2756,10 @@ fn timings() {
         Ok(a) => a,
         Err(e) => failed("the timings", &e),
     };
-    let mut every: Vec<Cost> = Vec::new();
     for (name, parts) in &all {
         println!("{}", timings_table(name, parts));
-        every.extend(parts.iter().flat_map(|p| p.1.iter().cloned()));
     }
-    println!(
-        "{}",
-        timings_table("All scenarios", &[("every frame".to_string(), every)])
-    );
+    println!("{}", timings_table("All scenarios", &every_rows(&all)));
     footer(began);
 }
 
@@ -2675,18 +2836,12 @@ fn compare() {
         Ok(a) => a,
         Err(e) => failed("the comparison", &e),
     };
-    let mut every: Vec<Cost> = Vec::new();
     for (name, parts) in &all {
         println!("{}", compare_table(name, parts, setup.size));
-        every.extend(parts.iter().flat_map(|p| p.1.iter().cloned()));
     }
     println!(
         "{}",
-        compare_table(
-            "All scenarios",
-            &[("every frame".to_string(), every)],
-            setup.size
-        )
+        compare_table("All scenarios", &every_rows(&all), setup.size)
     );
     footer(began);
 }
