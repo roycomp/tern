@@ -32,6 +32,10 @@ struct Log {
     uploads: Vec<(u32, u32, u32)>,
     freed: Vec<u32>,
     scene: Option<Scene>,
+    /// The programs the painter still has to make at rest, and after how many frames each
+    /// call for one came.
+    to_warm: usize,
+    warmed_after: Vec<usize>,
 }
 
 struct Recorder(Rc<RefCell<Log>>);
@@ -49,6 +53,14 @@ impl Painter for Recorder {
 
     fn drop_set(&mut self) {
         self.0.borrow_mut().drops += 1;
+    }
+
+    fn warm_more(&mut self) -> bool {
+        let mut log = self.0.borrow_mut();
+        let frames = log.frames.len();
+        log.warmed_after.push(frames);
+        log.to_warm = log.to_warm.saturating_sub(1);
+        log.to_warm > 0
     }
 
     fn render(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String> {
@@ -2140,3 +2152,45 @@ fn pictures_with_their_thread_are_looked_for_shortly_and_drawn_once_back() {
 mod ahead;
 mod pacing;
 mod wizard;
+
+#[test]
+fn the_painter_s_other_programs_are_made_after_the_first_frame_while_nothing_moves() {
+    let mut r = Rig::new();
+    r.log.borrow_mut().to_warm = 5;
+    // up to the first frame: none is asked for, the first picture is not kept waiting
+    let mut turns = 0;
+    while r.frames() == 0 {
+        r.turn();
+        r.display.advance(Duration::from_millis(1));
+        turns += 1;
+        assert!(turns < 500, "no first frame");
+    }
+    assert_eq!(
+        r.log.borrow().warmed_after,
+        [],
+        "before or with the first frame"
+    );
+    // then one a turn, only in turns that draw nothing, the loop turning again at once
+    let mut drew_and_warmed = false;
+    let mut turns = 0;
+    while r.log.borrow().to_warm > 0 {
+        let (frames, calls) = (r.frames(), r.log.borrow().warmed_after.len());
+        assert!(r.front.busy());
+        assert_eq!(r.front.wait(r.now()), Duration::ZERO);
+        r.turn();
+        let warmed = r.log.borrow().warmed_after.len() - calls;
+        assert!(warmed <= 1, "one program a turn");
+        drew_and_warmed |= warmed == 1 && r.frames() > frames;
+        r.display.advance(Duration::from_millis(4));
+        turns += 1;
+        assert!(turns < 500, "the programs were never made");
+    }
+    assert!(!drew_and_warmed, "a program was made in a turn that drew");
+    assert_eq!(r.log.borrow().warmed_after.len(), 5);
+    // none left: the painter is not asked again, moving or at rest
+    r.rest();
+    r.key(Key::Right);
+    r.rest();
+    assert_eq!(r.log.borrow().warmed_after.len(), 5);
+    assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
+}

@@ -205,6 +205,19 @@ pub struct Front {
     /// Nothing is prepared ahead of the focus (the tests' and the audit's switch: in the
     /// program it always is).
     nothing_ahead: bool,
+    /// The painter has programs no frame has needed yet, to make while nothing moves
+    /// (`Painter::warm_more`): from the first frame drawn until it says there are none.
+    warming: Warming,
+}
+
+/// Where the painter's programs made ahead are (`Front::warming`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Warming {
+    /// No frame drawn yet: the first picture is not kept waiting for them.
+    BeforeTheFirstFrame,
+    /// One more each time the loop turns with nothing to draw.
+    AtRest,
+    Done,
 }
 
 /// A line for the journal: Home's own (`home-ui: `).
@@ -289,6 +302,7 @@ impl Front {
             near_next: Vec::new(),
             ahead_at: None,
             nothing_ahead: false,
+            warming: Warming::BeforeTheFirstFrame,
         }
     }
 
@@ -948,6 +962,7 @@ impl Front {
     pub fn busy(&self) -> bool {
         self.in_flight.is_some()
             || self.ahead.is_some()
+            || self.warming == Warming::AtRest
             || (self.painter.can_draw() && self.set.is_some() && self.wants_frame())
     }
 
@@ -959,6 +974,10 @@ impl Front {
 
     /// How long the loop may wait before it must look again.
     pub fn wait(&self, now: Duration) -> Duration {
+        if self.warming == Warming::AtRest {
+            // the next program at once
+            return Duration::ZERO;
+        }
         if self.busy() {
             return FRAME_WAIT;
         }
@@ -1190,6 +1209,11 @@ impl Front {
         }
         if self.wants_frame() {
             self.draw(now, gpu);
+        } else if self.warming == Warming::AtRest {
+            // one program a turn, before anything else that waits for a rest
+            if !self.painter.warm_more() {
+                self.warming = Warming::Done;
+            }
         } else {
             self.upload_ahead_at_rest(now, gpu);
         }
@@ -1203,6 +1227,13 @@ impl Front {
     }
 
     /// The tests' and the audit's: nothing is prepared ahead of the focus from here on.
+    /// Whether the next turn makes one of the painter's programs (nothing to draw, some
+    /// left): the audit gives those turns no time of its scenarios'.
+    #[cfg(test)]
+    pub(crate) fn warming(&self) -> bool {
+        self.warming == Warming::AtRest && !self.wants_frame()
+    }
+
     #[cfg(test)]
     pub(crate) fn nothing_ahead(&mut self) {
         self.nothing_ahead = true;
@@ -1397,6 +1428,9 @@ impl Front {
                 return;
             }
         };
+        if self.warming == Warming::BeforeTheFirstFrame {
+            self.warming = Warming::AtRest;
+        }
         if let Some(e) = rendered.gl_error {
             self.once("gl error", &format!("GL error {e:#06x} drawing a frame"));
         }

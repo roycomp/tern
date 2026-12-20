@@ -85,6 +85,14 @@ pub trait Painter {
     /// The GPU times of frames finished since the last call; never waits.
     fn gpu_times(&mut self) -> Vec<GpuTime>;
 
+    /// With nothing to draw: one more program made ready that no frame has needed yet (the
+    /// other curves' of the output, `crate::render`), so that the first frame through it
+    /// compiles nothing. True while more remain; a key pressed meanwhile waits for the one
+    /// being made.
+    fn warm_more(&mut self) -> bool {
+        false
+    }
+
     /// Whether to time each frame by pass (the overlay's breakdown: a little more for the
     /// GPU to do, so only while it shows).
     fn time_passes(&mut self, on: bool) {

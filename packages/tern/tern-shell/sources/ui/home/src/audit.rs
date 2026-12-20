@@ -107,11 +107,6 @@ struct Cost {
     /// neither sample one another nor overlap put through the blur's targets together.
     made: u32,
     together_saved: u32,
-    /// Screens of shadow, among the fill, that are a shadow's interior (one colour), and
-    /// the shadows drawn that have one: what the `flat` candidate takes off the shadow's
-    /// shader, at four quads more each.
-    flat: f64,
-    flat_shadows: u32,
     vbos: u32,
     vertex_bytes: u64,
     uniform_bytes: u64,
@@ -745,12 +740,6 @@ impl Model {
                 for s in shapes {
                     let a = cut(rect(s), region) / SCREEN * scale;
                     let (kind, flat) = shape_kind(s, plain);
-                    if let Some(i) = crate::scene::shadow_interior(s) {
-                        // what the `flat` candidate would draw as one colour
-                        let inner = Rect::new(i[0], i[1], i[2] - i[0], i[3] - i[1]);
-                        c.flat += cut(inner, region) / SCREEN * scale;
-                        c.flat_shadows += 1;
-                    }
                     if kind == "glass-rim" {
                         c.add(pass, "glass-flat", a * flat);
                         c.add(pass, "glass-rim", a * (1.0 - flat));
@@ -1513,6 +1502,14 @@ impl Rig {
         self.front.tick(now, &mut *self.plane);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let h1 = heap();
+        // the programs the painter makes at rest: on the box they take the first rest's
+        // time, here none of a scenario's (its frames are the same with or without them)
+        for _ in 0..32 {
+            if !self.front.warming() {
+                break;
+            }
+            self.front.tick(now, &mut *self.plane);
+        }
         {
             let mut log = self.log.borrow_mut();
             if log.frames.len() > before
@@ -2463,14 +2460,6 @@ fn counts() {
         sum(&|c| c.made),
         frames.iter().filter(|c| c.made >= 2).count(),
         sum(&|c| c.together_saved),
-    );
-    let n = frames.len().max(1) as f64;
-    println!(
-        "flat shadows: {:.3} screens of shadow a frame, {:.3} of them interiors of one colour; \
-         {:.1} shadows a frame with one (four quads more each)",
-        frames.iter().map(|c| c.kind("shadow")).sum::<f64>() / n,
-        frames.iter().map(|c| c.flat).sum::<f64>() / n,
-        sum(&|c| c.flat_shadows) as f64 / n,
     );
 }
 

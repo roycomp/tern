@@ -226,9 +226,11 @@ fn the_targets_a_move_first_needs_are_made_before_it() {
             return;
         }
     };
-    // every program was drawn before the first frame
+    // every program of the first frame's was drawn before it
     assert!(
-        lines.iter().any(|l| l.contains("each program drawn once")),
+        lines
+            .iter()
+            .any(|l| l.contains("each sRGB program drawn once")),
         "{lines:?}"
     );
     // as the buffers' import does
@@ -244,4 +246,76 @@ fn the_targets_a_move_first_needs_are_made_before_it() {
     }
     assert!(laid > 0, "no frame laid its copy");
     assert_eq!(r.held_bytes(), held, "a target was made inside a frame");
+}
+
+#[test]
+fn no_program_is_made_by_a_frame_once_the_painter_was_given_its_rests() {
+    use crate::paint::Painter;
+    let fonts = Fonts::load().expect("the baked fonts");
+    let through = |scenes: &[Scene], t: Transfer| -> Vec<Scene> {
+        scenes
+            .iter()
+            .map(|s| {
+                let mut s = s.clone();
+                s.transfer = t;
+                s
+            })
+            .collect()
+    };
+    let (scenes, _) = scenes(&INTO_ROWS, &[Key::Down]);
+    let mut frames = scenes[..4].to_vec();
+    frames.extend(through(&scenes[..4], Transfer::Pq));
+    frames.extend(through(&scenes[..4], Transfer::Hlg));
+    // a renderer that never came to rest: sRGB's programs came with it; the first frame
+    // through PQ makes PQ's, every one of them, the first through HLG likewise, and no
+    // other frame makes any
+    let made = {
+        let Ok((mut r, _)) = crate::render::Renderer::new(&fonts) else {
+            eprintln!("no GL on this machine, the programs unchecked");
+            return;
+        };
+        r.make_frame_spares(FB);
+        let mut out = Vec::new();
+        for (i, s) in frames.iter().enumerate() {
+            out.push(r.offscreen(s, FB).expect("drawn"));
+            let late = r.made_late();
+            assert_eq!(late.len(), [0, 6, 12][i / 4], "after frame {i}: {late:?}");
+        }
+        let late = r.made_late();
+        assert!(
+            late[..6].iter().all(|(n, _)| n.starts_with("pq ")),
+            "{late:?}"
+        );
+        assert!(
+            late[6..].iter().all(|(n, _)| n.starts_with("hlg ")),
+            "{late:?}"
+        );
+        assert!(late[..6].iter().all(|(_, f)| *f == late[0].1), "{late:?}");
+        assert!(late[6..].iter().all(|(_, f)| *f == late[6].1), "{late:?}");
+        out
+    };
+    // one given its rests after the first frame: a program a call, twelve for the two other
+    // curves, then none; no frame through any curve makes one after that, and none makes a
+    // target
+    let (mut r, _) = crate::render::Renderer::new(&fonts).expect("a second renderer");
+    r.make_frame_spares(FB);
+    let mut warmed = vec![r.offscreen(&frames[0], FB).expect("the first frame")];
+    let mut calls = 1;
+    while r.warm_more() {
+        calls += 1;
+        assert!(calls <= 12, "more programs than two curves have");
+    }
+    assert_eq!(calls, 12);
+    assert!(!r.warm_more(), "none left");
+    let held = r.held_bytes();
+    for s in &frames[1..] {
+        warmed.push(r.offscreen(s, FB).expect("drawn"));
+    }
+    assert_eq!(r.made_late(), [], "a frame made a program after the rests");
+    assert_eq!(r.held_bytes(), held, "a target was made inside a frame");
+    // the frames are the same whichever way the programs came
+    for (i, (a, b)) in made.iter().zip(&warmed).enumerate() {
+        let differ = a.iter().zip(b).filter(|(x, y)| x != y).count();
+        assert_eq!(differ, 0, "frame {i}: {differ} bytes differ");
+    }
 }

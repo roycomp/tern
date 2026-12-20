@@ -125,11 +125,11 @@ pub fn shape_fs() -> String {
     [SHAPE_FS_HEAD, &crate::lens::glsl(), SHAPE_FS_BODY].concat()
 }
 
-/// The groups of shape kinds the `groups` candidate has a program for (`crate::candidate`):
-/// by what a kind reads and how long its part of the shader is.
+/// The groups of shape kinds, each with a program of its own ([`group_fs`]): by what a kind
+/// reads and how long its part of the shader is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
-    /// No texture: shadows, fills, progress bars, and a quad of one colour.
+    /// No texture: shadows, fills, progress bars.
     Flat,
     /// A picture, or a tile's stand-in art.
     Picture,
@@ -140,11 +140,11 @@ pub enum Group {
 impl Group {
     pub const ALL: [Group; 4] = [Group::Flat, Group::Picture, Group::Glass, Group::Rating];
 
-    /// The group of a kind's number (`scene::Kind::code`, `scene::SOLID_CODE`).
+    /// The group of a kind's number (`scene::Kind::code`).
     pub fn of(code: f32) -> Group {
         match code.round() as i32 {
             0 => Group::Glass,
-            1 | 2 | 4 | 7 => Group::Flat,
+            1 | 2 | 4 => Group::Flat,
             6 => Group::Rating,
             _ => Group::Picture,
         }
@@ -175,42 +175,33 @@ pub fn with_transfer(fs: &str, transfer: i32) -> String {
     )
 }
 
-/// The shapes' fragment shader as a candidate draws with it (`crate::candidate`), made of
-/// the shipped one's text ([`shape_fs`], which is left as it is):
-/// - `solid`: a branch for a quad of one colour (kind 7: a shadow's interior);
-/// - `group`: only that group's kinds keep their branch, the others' conditions are
-///   `false`, so the compiler drops them and what only they use;
-/// - `transfer`: the curve a constant ([`with_transfer`]).
+/// The shapes' fragment shader for one group of kinds and one curve of the output, made
+/// of the whole text ([`shape_fs`]): only that group's kinds keep their branch (the others'
+/// conditions are `false`, so the compiler drops them and what only they use), and the
+/// curve is a constant ([`with_transfer`]). The whole text is no program any more: one
+/// program that switched on the kind and the curve for every pixel was a fifth slower on
+/// the Pi 5's V3D than these (2026-12-20, 2970 frames, none differing).
 ///
-/// None where the shipped text no longer has the places this edits (a test says so).
-pub fn candidate_fs(group: Option<Group>, transfer: Option<i32>, solid: bool) -> Option<String> {
+/// None where the text no longer has the places this edits (a test says so).
+pub fn group_fs(group: Group, transfer: i32) -> Option<String> {
     const RATING: &str = "    } else if (kind == 6) {";
     const PICTURE: &str = "    } else {\n        // a picture (premultiplied";
     let mut fs = shape_fs();
     if fs.matches(RATING).count() != 1 || fs.matches(PICTURE).count() != 1 {
         return None;
     }
-    if solid {
-        let with = format!("    }} else if (kind == 7) {{\n        c = v_color;\n{RATING}");
-        fs = fs.replace(RATING, &with);
-    }
-    if let Some(g) = group {
-        for kind in [0, 1, 2, 3, 4, 6, 7] {
-            if !g.keeps(kind) {
-                fs = fs.replace(&format!("kind == {kind}"), "false");
-            }
-        }
-        if !g.keeps(5) {
-            fs = fs.replace(
-                PICTURE,
-                "    } else if (false) {\n        // a picture (premultiplied",
-            );
+    for kind in [0, 1, 2, 3, 4, 6] {
+        if !group.keeps(kind) {
+            fs = fs.replace(&format!("kind == {kind}"), "false");
         }
     }
-    if let Some(t) = transfer {
-        fs = with_transfer(&fs, t);
+    if !group.keeps(5) {
+        fs = fs.replace(
+            PICTURE,
+            "    } else if (false) {\n        // a picture (premultiplied",
+        );
     }
-    Some(fs)
+    Some(with_transfer(&fs, transfer))
 }
 
 /// The shapes' body, after the lens's constants.
@@ -672,32 +663,38 @@ mod tests {
             assert_eq!(fs.matches('{').count(), fs.matches('}').count());
             assert_eq!(fs.matches('(').count(), fs.matches(')').count());
         }
-        // the candidates' shaders are made of the shipped text
-        let solid = candidate_fs(None, None, true).expect("the places to edit");
-        assert!(solid.contains("kind == 7") && solid.contains("uniform int u_transfer;"));
-        assert_eq!(
-            candidate_fs(None, None, false).as_deref(),
-            Some(shape_fs.as_str())
-        );
+        // a group's shader is made of the whole text
         for g in Group::ALL {
-            let fs = candidate_fs(Some(g), Some(1), true).expect("the places to edit");
+            let fs = group_fs(g, 1).expect("the places to edit");
             assert!(fs.contains("const int u_transfer = 1;") && !fs.contains("uniform int"));
             assert_eq!(fs.matches('{').count(), fs.matches('}').count());
             // its own kinds' branches kept, the others' gone
-            let kept: Vec<i32> = [0, 1, 2, 3, 4, 6, 7]
+            let kept: Vec<i32> = [0, 1, 2, 3, 4, 6]
                 .into_iter()
                 .filter(|k| fs.contains(&format!("kind == {k}")))
                 .collect();
             let picture = fs.contains("    } else {\n        // a picture (premultiplied");
             match g {
-                Group::Flat => assert_eq!((kept, picture), (vec![1, 2, 4, 7], false)),
+                Group::Flat => assert_eq!((kept, picture), (vec![1, 2, 4], false)),
                 Group::Picture => assert_eq!((kept, picture), (vec![3], true)),
                 Group::Glass => assert_eq!((kept, picture), (vec![0], false)),
                 Group::Rating => assert_eq!((kept, picture), (vec![6], false)),
             }
             assert_eq!(Group::ALL[g.index()], g);
         }
-        assert_eq!(Group::of(crate::scene::SOLID_CODE), Group::Flat);
+        // every kind is in one group
+        for k in [
+            crate::scene::Kind::Glass,
+            crate::scene::Kind::Shadow,
+            crate::scene::Kind::Fill,
+            crate::scene::Kind::Art,
+            crate::scene::Kind::Progress,
+            crate::scene::Kind::Picture,
+            crate::scene::Kind::Rating,
+        ] {
+            let g = Group::of(k.code());
+            assert_eq!(Group::ALL.iter().filter(|x| **x == g).count(), 1);
+        }
         assert_eq!(
             Group::of(crate::scene::Kind::Picture.code()),
             Group::Picture

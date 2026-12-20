@@ -920,6 +920,20 @@ time, so a frame that takes long never bends a curve: it only decides which flip
   call had its own, and a program, texture or vertex array that is bound already is not
   bound again.
 
+### The programs a frame is drawn with (2026-12-20)
+
+The shapes are drawn with a program for each group of kinds (shadows, fills and progress
+bars; pictures and stand-in art; glass; ratings) and for each curve of the output (sRGB, PQ,
+HLG), the plain pictures and the text with one a curve: 18 small programs and three
+full-screen ones, where one program switched on the kind and the curve for every pixel. On
+the Pi 5 that is 6.09 ms of GPU a frame against 7.39 (2970 frames of every screen at 1080p,
+none differing by a pixel). The driver compiles a program when it is first drawn with, so
+each is drawn once, covering nothing, before a moving frame can need it: sRGB's and the
+full-screen ones before the first frame (the first frame and every capture draw with them),
+PQ's and HLG's right after it, one each time the loop turns with nothing to draw (twelve
+turns; a key pressed meanwhile waits for one program). A frame that needs a curve's programs
+before that (the display in HDR from the start) makes them itself. `ui/home/src/render.rs`.
+
 ## Open, for the user
 
 - **A show's information** (2026-12-18): a film's screen shows its people and file under its buttons; a show's screen is its seasons and episodes list and has no place for its

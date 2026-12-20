@@ -33,6 +33,21 @@
 //!    each level sampling its texture, a picture its own (a square picture through a small
 //!    program of its own, `shaders::PLAIN_FS`).
 //!
+//! **The programs.** The shapes have a program for each group of kinds (flat ones, pictures,
+//! glass, ratings: `shaders::Group`) and each curve of the output, the curve a constant in
+//! it; the plain pictures and the text one a curve. A draw call is drawn in runs, one for
+//! each run of one group's shapes. One program that switched on the kind and the curve for
+//! every pixel took a fifth more of the Pi 5's GPU (7.39 ms a frame against 6.09 over 2970
+//! frames, none differing; 2026-12-20). A program is compiled by the driver when it is first
+//! drawn with, a tenth of a second for a handful on the Pi, so none is first drawn with by
+//! a moving frame: sRGB's (every capture's, and an SDR frame's) and the three full-screen
+//! ones are made and drawn once with the renderer, before the first frame, fewer and
+//! smaller than the six there were; PQ's and HLG's after the first frame, one a turn of the
+//! loop while nothing moves (`Painter::warm_more`: a key pressed meanwhile waits for one
+//! program). A frame through a curve whose programs are not all there yet (the output in
+//! HDR from the start) makes them itself and they are noted (`made_late`). Each program
+//! keeps its uniforms: one that has not changed is not sent again.
+//!
 //! The library's pictures are textures of their own (`crate::pictures` decides which, and
 //! when: at most two uploaded a frame, the rest let go past their budget), uploaded from the
 //! core's premultiplied RGBA as they are and sampled with plain linear filtering: each is
@@ -63,9 +78,8 @@ use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
 use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
-    Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, SOLID_CODE,
-    Scene, Shape, VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices,
-    round_hole, shadow_interior, shape_vertices,
+    Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shape,
+    VIEW_H, VIEW_W, add_glyph_vertices, add_shape_vertices, shape_vertices,
 };
 use crate::shaders::{self, Group};
 use crate::still::{self, Still, Use};
@@ -89,7 +103,6 @@ const PLATES: usize = 6;
 /// A program and the uniforms Home sets.
 struct Prog {
     program: Program,
-    view: Uniform,
     fb: Uniform,
     transfer: Uniform,
     alpha: Uniform,
@@ -97,6 +110,19 @@ struct Prog {
     step: Uniform,
     weight: Uniform,
     frost: Uniform,
+    /// What its uniforms were last given, by their bits: a program keeps a uniform's value,
+    /// so one that is the same is not sent again (a frame's draws change programs 38 times
+    /// and four of five would send what the program has already).
+    sent: Sent,
+}
+
+/// A program's uniforms as last sent (`Prog::sent`).
+#[derive(Default)]
+struct Sent {
+    fb: Cell<Option<(u32, u32)>>,
+    alpha: Cell<Option<u32>>,
+    fade: Cell<Option<(u32, u32)>>,
+    frost: Cell<Option<u32>>,
 }
 
 impl Prog {
@@ -109,8 +135,11 @@ impl Prog {
     ) -> Result<Prog, String> {
         let program =
             Program::build(gl, vs, fs, samplers).map_err(|e| format!("{name} shader: {e}"))?;
+        // the design's size never changes: sent once (a program without it takes none)
+        let view = program.uniform("u_view");
+        program.bind();
+        program.set_vec2(view, VIEW_W, VIEW_H);
         Ok(Prog {
-            view: program.uniform("u_view"),
             fb: program.uniform("u_fb"),
             transfer: program.uniform("u_transfer"),
             alpha: program.uniform("u_alpha"),
@@ -119,20 +148,124 @@ impl Prog {
             weight: program.uniform("u_weight"),
             frost: program.uniform("u_frost"),
             program,
+            sent: Sent::default(),
         })
+    }
+
+    /// For a draw into a target `fb` pixels in size (bound: so for the three below).
+    fn set_fb(&self, fb: (u32, u32)) {
+        if self.sent.fb.replace(Some(fb)) != Some(fb) {
+            self.program.set_vec2(self.fb, fb.0 as f32, fb.1 as f32);
+        }
+    }
+
+    /// A layer's opacity and fade.
+    fn set_layer(&self, alpha: f32, fade: (f32, f32)) {
+        let a = alpha.to_bits();
+        if self.sent.alpha.replace(Some(a)) != Some(a) {
+            self.program.set_float(self.alpha, alpha);
+        }
+        let f = (fade.0.to_bits(), fade.1.to_bits());
+        if self.sent.fade.replace(Some(f)) != Some(f) {
+            self.program.set_vec2(self.fade, fade.0, fade.1);
+        }
+    }
+
+    fn set_frost(&self, frost: f32) {
+        let f = frost.to_bits();
+        if self.sent.frost.replace(Some(f)) != Some(f) {
+            self.program.set_float(self.frost, frost);
+        }
     }
 }
 
-/// The `groups` candidate's programs for one curve of the output (`crate::candidate`).
-struct Variant {
+/// The programs that draw through one curve of the output (0 sRGB, 1 PQ, 2 HLG; the curve a
+/// constant in each, `shaders::with_transfer`): the shapes' by group of kinds, the plain
+/// one and the text's.
+struct Curve {
     /// The shapes' program for each group, by `Group::index`.
     groups: Vec<Prog>,
     plain: Prog,
     text: Prog,
 }
 
-/// A run of a draw call's vertices drawn with one program: the whole call, or with the
-/// `groups` candidate a run of shapes of one group.
+impl Curve {
+    /// Of its programs in their order ([`CURVE_PROGS`]).
+    fn of(mut progs: Vec<Prog>) -> Option<Curve> {
+        if progs.len() != CURVE_PROGS {
+            return None;
+        }
+        let text = progs.pop()?;
+        let plain = progs.pop()?;
+        Some(Curve {
+            groups: progs,
+            plain,
+            text,
+        })
+    }
+
+    /// Its programs in their order.
+    fn progs(&self) -> impl Iterator<Item = &Prog> {
+        self.groups.iter().chain([&self.plain, &self.text])
+    }
+}
+
+/// What a program's first draw is made of ([`Renderer::first_draw`]).
+#[derive(Clone, Copy, PartialEq)]
+enum FirstDraw {
+    /// A full-screen program's own triangle.
+    Full,
+    /// Three shape vertices at one point.
+    Shape,
+    /// Three glyph vertices at one point.
+    Glyph,
+}
+
+impl FirstDraw {
+    /// For program `i` of a curve.
+    fn of(i: usize) -> FirstDraw {
+        if i + 1 == CURVE_PROGS {
+            FirstDraw::Glyph
+        } else {
+            FirstDraw::Shape
+        }
+    }
+}
+
+/// The programs of a curve: its groups', then the plain one, then the text's.
+const CURVE_PROGS: usize = Group::ALL.len() + 2;
+/// The curves' names, for the log.
+const CURVES: [&str; 3] = ["sRGB", "PQ", "HLG"];
+
+/// Program `i` of a curve's ([`CURVE_PROGS`]) for curve `t`, and what it is called.
+fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String> {
+    let curve = CURVES.get(t).copied().unwrap_or("?");
+    let transfer = i32::try_from(t).unwrap_or(0);
+    match Group::ALL.get(i) {
+        Some(g) => {
+            let name = format!("{curve} {g:?}").to_lowercase();
+            let fs = shaders::group_fs(*g, transfer)
+                .ok_or("the shape shader's text has changed under its groups")?;
+            let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_blur", "u_pic"])?;
+            Ok((p, name))
+        }
+        None if i == Group::ALL.len() => {
+            let name = format!("{curve} plain").to_lowercase();
+            let fs = shaders::with_transfer(shaders::PLAIN_FS, transfer);
+            let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_pic"])?;
+            Ok((p, name))
+        }
+        None => {
+            let name = format!("{curve} text").to_lowercase();
+            let fs = shaders::with_transfer(shaders::TEXT_FS, transfer);
+            let p = Prog::build(gl, &name, shaders::TEXT_VS, &fs, &["u_atlas"])?;
+            Ok((p, name))
+        }
+    }
+}
+
+/// A run of a draw call's vertices drawn with one program: a run of shapes of one group, or
+/// a call's glyphs.
 #[derive(Clone, Copy, Debug)]
 struct Seg {
     group: Option<Group>,
@@ -276,11 +409,21 @@ pub struct Renderer {
     display: Rc<Display>,
     gl: Rc<Gl>,
     background: Prog,
-    shape: Prog,
-    plain: Prog,
-    text: Prog,
     down: Prog,
     up: Prog,
+    /// The programs by curve of the output (0 sRGB, 1 PQ, 2 HLG). sRGB's are made with the
+    /// renderer (the captures and an SDR frame draw with them), the others at rest after
+    /// the first frame, one program a call (`warm_more`), or by the first frame that needs
+    /// them where the output has that curve before then.
+    curves: [Option<Curve>; 3],
+    /// A curve's programs so far, while `warm_more` makes them one a call.
+    making: Option<(usize, Vec<Prog>)>,
+    /// The programs a frame had to make (its number), for want of time at rest before it:
+    /// the audit prints them, and none is made after the first frame where the loop came to
+    /// rest once.
+    late: Vec<(String, u64)>,
+    /// Small targets of each format Home draws into, to draw a new program into once.
+    warm_targets: Vec<Target>,
     /// What the glass reads its texture with: through its levels of detail (the rim's soft
     /// taps); none where the levels can't be made (the rim then reads level 0).
     trilinear: Option<Sampler>,
@@ -293,14 +436,10 @@ pub struct Renderer {
     /// Every glyph of the frame in one buffer, likewise.
     glyphs: Mesh,
     /// Each draw call's runs (`levels::Plan::draws`, by index): from which of `segs` to
-    /// which. One run a call, as shipped.
+    /// which.
     draw_at: Vec<(usize, usize)>,
     /// The frame's runs: where each one's vertices are in its buffer.
     segs: Vec<Seg>,
-    /// The candidates' programs (`crate::candidate`): by curve for `groups`; the shape
-    /// program with a branch for one colour for `flat` alone. None as shipped.
-    variants: [Option<Variant>; 3],
-    solid: Option<Prog>,
     /// Where each picture over the background has its vertices in `shapes`, as the scene
     /// has them.
     back_at: Vec<(usize, usize)>,
@@ -346,6 +485,7 @@ pub struct Renderer {
     counts: Counts,
     /// The ways of drawing that are not shipped (`crate::candidate`): none, outside the
     /// tests.
+    #[allow(dead_code)] // none is read while there is no candidate
     candidate: Candidate,
     /// The audit's target, kept from one measured frame to the next (`measure`).
     measured: Option<Target>,
@@ -388,14 +528,11 @@ impl Renderer {
             Prog::build(&gl, name, vs, fs, samplers)
         };
         let background = build("background", glass::FULL_VS, shaders::BACKGROUND_FS, &[])?;
-        let shape = build(
-            "shape",
-            shaders::SHAPE_VS,
-            &shaders::shape_fs(),
-            &["u_blur", "u_pic"],
-        )?;
-        let plain = build("plain", shaders::SHAPE_VS, shaders::PLAIN_FS, &["u_pic"])?;
-        let text = build("text", shaders::TEXT_VS, shaders::TEXT_FS, &["u_atlas"])?;
+        let mut srgb = Vec::with_capacity(CURVE_PROGS);
+        for i in 0..CURVE_PROGS {
+            srgb.push(curve_prog(&gl, 0, i)?.0);
+        }
+        let srgb = Curve::of(srgb).ok_or("a curve's programs")?;
         let down = build("blur down", glass::FULL_VS, glass::DOWN_FS, &["u_src"])?;
         let up = build("blur up", glass::FULL_VS, shaders::UP_FS, &["u_src"])?;
         let compiled = t0.elapsed().as_secs_f64() * 1000.0;
@@ -406,12 +543,13 @@ impl Renderer {
         )
         .map_err(|e| format!("the text's atlas: {e}"))?;
         let mut lines = vec![format!(
-            "gl: EGL {}.{} surfaceless, {}, renderer {}; 6 programs in {compiled:.1} ms; \
+            "gl: EGL {}.{} surfaceless, {}, renderer {}; {} programs in {compiled:.1} ms; \
              timer queries {}; native fences {}",
             display.version.0,
             display.version.1,
             gl.string(gl::VERSION),
             gl.string(gl::RENDERER),
+            CURVE_PROGS + 3,
             if gl.has_timer() { "yes" } else { "no" },
             if display.has("EGL_ANDROID_native_fence_sync") {
                 "yes"
@@ -463,11 +601,12 @@ impl Renderer {
         ));
         let mut r = Renderer {
             background,
-            shape,
-            plain,
-            text,
             down,
             up,
+            curves: [Some(srgb), None, None],
+            making: None,
+            late: Vec::new(),
+            warm_targets: Vec::new(),
             trilinear,
             atlas,
             format,
@@ -475,8 +614,6 @@ impl Renderer {
             glyphs,
             draw_at: Vec::new(),
             segs: Vec::new(),
-            variants: [None, None, None],
-            solid: None,
             back_at: Vec::new(),
             full,
             one,
@@ -514,8 +651,8 @@ impl Renderer {
         }
         match r.warm() {
             Ok(ms) => lines.push(format!(
-                "each program drawn once into each kind of target, blended and not, in \
-                 {ms:.1} ms: no shader is compiled in the middle of a move"
+                "each sRGB program drawn once into each kind of target, blended and not, in \
+                 {ms:.1} ms; PQ's and HLG's are made at rest after the first frame"
             )),
             Err(e) => lines.push(format!(
                 "the programs' first draws: {e}; each is compiled when first drawn"
@@ -567,56 +704,121 @@ impl Renderer {
         }
     }
 
-    /// Each program drawn once, a triangle of no area, into a small target of each format
-    /// Home draws into, blended and not: the driver compiles a program when it is first
-    /// drawn with (V3D: `v3d_update_compiled_shaders`, from the draw), which was in the
-    /// frame that first showed a picture or made a capture. Milliseconds it took.
-    ///
-    /// By V3D's key for a fragment shader (Mesa 26.3.1, `v3d_program.c`, the key filled in
-    /// `v3d_update_compiled_fs`) one compile serves every target Home has: the key holds no
-    /// format for 8-bit and 16-bit float targets and no blend state unless the blend is done
-    /// in the shader (dual-source only). The formats and both blend states are drawn all the
-    /// same, so that a driver that keys on them is covered too.
+    /// The programs made with the renderer (the full-screen ones and sRGB's) drawn once
+    /// each ([`Self::first_draw`]). Milliseconds it took.
     fn warm(&mut self) -> Result<f64, String> {
         let t0 = Instant::now();
         self.gl.take_error();
-        let mut formats = vec![TexFormat::Rgba8];
-        if self.format != TexFormat::Rgba8 {
-            formats.push(self.format);
+        self.prepare_first_draws()?;
+        for p in [&self.background, &self.down, &self.up] {
+            self.first_draw(p, FirstDraw::Full);
         }
-        // three vertices at one point: drawn, nothing covered
+        if let Some(c) = &self.curves[0] {
+            for (i, p) in c.progs().enumerate() {
+                self.first_draw(p, FirstDraw::of(i));
+            }
+        }
+        match self.gl.take_error() {
+            None => Ok(t0.elapsed().as_secs_f64() * 1000.0),
+            Some(e) => Err(format!("GL error {e:#06x}")),
+        }
+    }
+
+    /// What a first draw needs: a small target of each format Home draws into, and three
+    /// vertices at one point in the shapes' spare buffer and in the glyphs' (drawn, nothing
+    /// covered; a frame uploads its own glyphs before it draws any).
+    fn prepare_first_draws(&mut self) -> Result<(), String> {
+        if self.warm_targets.is_empty() {
+            let mut formats = vec![TexFormat::Rgba8];
+            if self.format != TexFormat::Rgba8 {
+                formats.push(self.format);
+            }
+            for format in formats {
+                self.warm_targets
+                    .push(Target::new(&self.gl, (8, 8), format)?);
+            }
+        }
         self.scratch.clear();
         self.scratch.resize(3 * SHAPE_FLOATS, 0.0);
         self.one.upload(&self.scratch);
         self.glyph_scratch.clear();
         self.glyph_scratch.resize(3 * GLYPH_FLOATS, 0.0);
         self.glyphs.upload(&self.glyph_scratch);
+        Ok(())
+    }
+
+    /// `p` drawn once, a triangle of no area, into a small target of each format Home draws
+    /// into, blended and not: the driver compiles a program when it is first drawn with
+    /// (V3D: `v3d_update_compiled_shaders`, from the draw; nothing at the link, Mesa 26.3.1
+    /// `v3d_program.c:425`), which would otherwise be in the frame that first needs it.
+    ///
+    /// By V3D's key for a fragment shader (`v3d_program.c`, the key filled in
+    /// `v3d_update_compiled_fs`) one compile serves every target Home has: the key holds no
+    /// format for 8-bit and 16-bit float targets (`v3d_formats.c:148`: both blend in the
+    /// tile buffer; the lent buffers are ARGB8888) and no blend state unless the blend is
+    /// done in the shader. The formats and both blend states are drawn all the same, so that
+    /// a driver that keys on them is covered too.
+    fn first_draw(&self, p: &Prog, how: FirstDraw) {
         self.gl.scissor(None);
-        for format in formats {
-            let t = Target::new(&self.gl, (8, 8), format)?;
+        self.atlas.bind();
+        for t in &self.warm_targets {
             t.fbo.bind_invalidated();
-            self.atlas.bind();
             for blend in [false, true] {
                 self.gl.blend(blend);
-                for p in [&self.background, &self.down, &self.up] {
-                    p.program.bind();
-                    self.gl.draw_fullscreen();
+                p.program.bind();
+                match how {
+                    FirstDraw::Full => self.gl.draw_fullscreen(),
+                    FirstDraw::Shape => self.one.draw(),
+                    FirstDraw::Glyph => self.glyphs.draw(),
                 }
-                for p in [&self.shape, &self.plain] {
-                    p.program.bind();
-                    self.one.draw();
-                }
-                self.text.program.bind();
-                self.glyphs.draw();
             }
             self.gl.blend(false);
-            // the draws sent before the target goes
-            self.gl.flush();
         }
-        match self.gl.take_error() {
-            None => Ok(t0.elapsed().as_secs_f64() * 1000.0),
-            Some(e) => Err(format!("GL error {e:#06x}")),
+        // the draws sent, so that the compile is now and not in the next frame
+        self.gl.flush();
+    }
+
+    /// The next program of curve `t` made and drawn once; the curve is there once its last
+    /// is. The program's name.
+    fn make_next(&mut self, t: usize) -> Result<String, String> {
+        let mut progs = match self.making.take() {
+            Some((of, progs)) if of == t => progs,
+            Some(_) | None => Vec::new(),
+        };
+        let i = progs.len();
+        let (p, name) = curve_prog(&self.gl, t, i)?;
+        self.prepare_first_draws()?;
+        self.first_draw(&p, FirstDraw::of(i));
+        progs.push(p);
+        if progs.len() >= CURVE_PROGS {
+            if let Some(slot) = self.curves.get_mut(t) {
+                *slot = Curve::of(progs);
+            }
+        } else {
+            self.making = Some((t, progs));
         }
+        Ok(name)
+    }
+
+    /// The first curve whose programs are not all there.
+    fn curve_to_make(&self) -> Option<usize> {
+        self.curves.iter().position(Option::is_none)
+    }
+
+    /// Curve `t`'s programs there for a frame that draws through it now: what `warm_more`
+    /// has not made yet is made at once, and noted (`late`).
+    fn ensure_curve(&mut self, t: usize) -> Result<(), String> {
+        while self.curves.get(t).is_some_and(Option::is_none) {
+            let name = self.make_next(t)?;
+            self.late.push((name, self.frame_no));
+        }
+        Ok(())
+    }
+
+    /// The programs frames had to make (`late`).
+    #[cfg(test)]
+    pub(crate) fn made_late(&self) -> &[(String, u64)] {
+        &self.late
     }
 
     /// The captures' targets: one at half the frame's size to draw in, and one at a quarter
@@ -743,88 +945,21 @@ impl Renderer {
     }
 
     /// The plain program bound with a draw's uniforms.
-    /// The candidates' programs for `transfer` and for sRGB (the captures'), made where a
-    /// candidate asks for them and they are not there yet. Nothing as shipped.
-    fn ensure_candidates(&mut self, transfer: i32) -> Result<(), String> {
-        let c = self.candidate;
-        if c.groups {
-            for t in [0, transfer] {
-                let Some(slot) = usize::try_from(t).ok().filter(|t| *t < self.variants.len())
-                else {
-                    continue;
-                };
-                if self.variants[slot].is_some() {
-                    continue;
-                }
-                let mut groups = Vec::new();
-                for g in Group::ALL {
-                    let fs = shaders::candidate_fs(Some(g), Some(t), c.flat)
-                        .ok_or("the shape shader's text has changed under the candidates")?;
-                    groups.push(Prog::build(
-                        &self.gl,
-                        "a group's",
-                        shaders::SHAPE_VS,
-                        &fs,
-                        &["u_blur", "u_pic"],
-                    )?);
-                }
-                let plain = Prog::build(
-                    &self.gl,
-                    "plain, one curve",
-                    shaders::SHAPE_VS,
-                    &shaders::with_transfer(shaders::PLAIN_FS, t),
-                    &["u_pic"],
-                )?;
-                let text = Prog::build(
-                    &self.gl,
-                    "text, one curve",
-                    shaders::TEXT_VS,
-                    &shaders::with_transfer(shaders::TEXT_FS, t),
-                    &["u_atlas"],
-                )?;
-                self.variants[slot] = Some(Variant {
-                    groups,
-                    plain,
-                    text,
-                });
-            }
-        } else if c.flat && self.solid.is_none() {
-            let fs = shaders::candidate_fs(None, None, true)
-                .ok_or("the shape shader's text has changed under the candidates")?;
-            self.solid = Some(Prog::build(
-                &self.gl,
-                "shape, with one colour",
-                shaders::SHAPE_VS,
-                &fs,
-                &["u_blur", "u_pic"],
-            )?);
-        }
-        Ok(())
-    }
-
-    /// The candidates' programs for a curve, where `groups` has made them.
-    fn variant(&self, transfer: i32) -> Option<&Variant> {
+    /// The programs for a curve.
+    fn curve(&self, transfer: i32) -> Option<&Curve> {
         usize::try_from(transfer)
             .ok()
-            .and_then(|t| self.variants.get(t))
+            .and_then(|t| self.curves.get(t))
             .and_then(Option::as_ref)
     }
 
-    /// The program a run of shapes is drawn with.
-    fn shape_prog(&self, transfer: i32, group: Option<Group>) -> &Prog {
-        match (self.variant(transfer), group) {
-            (Some(v), Some(g)) => v.groups.get(g.index()).unwrap_or(&self.shape),
-            (Some(_), None) | (None, _) => self.solid.as_ref().unwrap_or(&self.shape),
-        }
-    }
-
+    /// The plain program bound with a draw's uniforms (a frame's curves are there before
+    /// it draws: `ensure_curve`).
     fn plain_uniforms(&self, transfer: i32, alpha: f32, fade: (f32, f32)) {
-        let p = self.variant(transfer).map_or(&self.plain, |v| &v.plain);
-        p.program.bind();
-        p.program.set_vec2(p.view, VIEW_W, VIEW_H);
-        p.program.set_int(p.transfer, transfer);
-        p.program.set_float(p.alpha, alpha);
-        p.program.set_vec2(p.fade, fade.0, fade.1);
+        if let Some(c) = self.curve(transfer) {
+            c.plain.program.bind();
+            c.plain.set_layer(alpha, fade);
+        }
     }
 
     /// The generated background's texture drawn over the bound target at opacity `o`,
@@ -1034,7 +1169,7 @@ impl Renderer {
         made.or_else(|| self.plates.first().map(|p| &p.target.tex))
     }
 
-    /// The shape program bound with a draw's uniforms.
+    /// A group's program bound with a draw's uniforms.
     fn shape_uniforms(
         &self,
         fb: (u32, u32),
@@ -1044,14 +1179,16 @@ impl Renderer {
         frost: f32,
         group: Option<Group>,
     ) {
-        let p = self.shape_prog(transfer, group);
-        p.program.bind();
-        p.program.set_vec2(p.view, VIEW_W, VIEW_H);
-        p.program.set_vec2(p.fb, fb.0 as f32, fb.1 as f32);
-        p.program.set_int(p.transfer, transfer);
-        p.program.set_float(p.alpha, alpha);
-        p.program.set_vec2(p.fade, fade.0, fade.1);
-        p.program.set_float(p.frost, frost);
+        let p = self
+            .curve(transfer)
+            .zip(group)
+            .and_then(|(c, g)| c.groups.get(g.index()));
+        if let Some(p) = p {
+            p.program.bind();
+            p.set_fb(fb);
+            p.set_layer(alpha, fade);
+            p.set_frost(frost);
+        }
     }
 
     /// The frame's vertices into the two buffers, one upload each: every shape (each
@@ -1075,52 +1212,25 @@ impl Renderer {
                 .push((first, self.scratch.len() / SHAPE_FLOATS - first));
         }
         self.segs.clear();
-        let cand = self.candidate;
         for draw in &plan.draws {
             let layer = &scene.layers[draw.layer];
             let from = self.segs.len();
             match draw.what {
-                What::Shapes { start, end } if !(cand.groups || cand.flat) => {
-                    let first = self.scratch.len() / SHAPE_FLOATS;
-                    add_shape_vertices(&layer.shapes[start..end], &mut self.scratch);
-                    self.segs.push(Seg {
-                        group: None,
-                        first,
-                        count: self.scratch.len() / SHAPE_FLOATS - first,
-                    });
-                }
                 What::Shapes { start, end } => {
-                    // the candidates': a shadow as its ring and its interior, and a run for
-                    // each run of one group
+                    // a run for each run of one group's kinds: a program a group
+                    let mut first = self.scratch.len() / SHAPE_FLOATS;
+                    add_shape_vertices(&layer.shapes[start..end], &mut self.scratch);
                     for s in &layer.shapes[start..end] {
-                        let hole = if cand.flat { shadow_interior(s) } else { None };
-                        let mut parts: Vec<([f32; 4], Option<f32>)> = Vec::new();
-                        match hole {
-                            Some(h) => {
-                                parts.extend(round_hole(s, h).into_iter().map(|r| (r, None)));
-                                parts.push((h, Some(SOLID_CODE)));
-                            }
-                            None => parts.push(([s.x, s.y, s.x + s.w, s.y + s.h], None)),
+                        let group = Some(Group::of(s.kind.code()));
+                        match self.segs[from..].last_mut() {
+                            Some(seg) if seg.group == group => seg.count += 6,
+                            Some(_) | None => self.segs.push(Seg {
+                                group,
+                                first,
+                                count: 6,
+                            }),
                         }
-                        for (part, code) in parts {
-                            let group = cand
-                                .groups
-                                .then(|| Group::of(code.unwrap_or_else(|| s.kind.code())));
-                            let first = self.scratch.len() / SHAPE_FLOATS;
-                            if hole.is_some() {
-                                add_shape_part(s, part, code, &mut self.scratch);
-                            } else {
-                                add_shape_vertices(std::slice::from_ref(s), &mut self.scratch);
-                            }
-                            match self.segs[from..].last_mut() {
-                                Some(seg) if seg.group == group => seg.count += 6,
-                                _ => self.segs.push(Seg {
-                                    group,
-                                    first,
-                                    count: 6,
-                                }),
-                            }
-                        }
+                        first += 6;
                     }
                 }
                 What::Glyphs => {
@@ -1244,18 +1354,16 @@ impl Renderer {
             }
             What::Glyphs => {
                 self.atlas.bind();
-                let p = self.variant(transfer).map_or(&self.text, |v| &v.text);
-                p.program.bind();
-                p.program.set_vec2(p.view, VIEW_W, VIEW_H);
-                p.program.set_int(p.transfer, transfer);
-                p.program.set_float(p.alpha, layer.alpha);
-                p.program.set_vec2(p.fade, fade.0, fade.1);
+                if let Some(c) = self.curve(transfer) {
+                    c.text.program.bind();
+                    c.text.set_layer(layer.alpha, fade);
+                }
                 for seg in segs {
                     self.glyphs.draw_range(seg.first, seg.count);
                 }
             }
         }
-        // a run is a draw call: one a call, as shipped
+        // a run is a draw call
         add(&self.counts.draws, segs.len().max(1) as u32);
     }
 
@@ -1284,12 +1392,9 @@ impl Renderer {
         // rim reads), so that has to stay what it was: black from when the target was made,
         // then what earlier captures drew. Invalidated, it would be the driver's to leave or
         // to lose. A tiler loads the tiles under the region for it, as it does for the
-        // blur's passes into these targets already; no pass more.
-        if self.candidate.invalidated {
-            base.fbo.bind_invalidated();
-        } else {
-            base.fbo.bind();
-        }
+        // blur's passes into these targets already; no pass more (on the Pi 5 the load costs
+        // nothing that shows: 7.39 ms a frame either way, 2026-12-20).
+        base.fbo.bind();
         self.gl.scissor(Some(region.pixels(size)));
         self.lay_sharp(scene, ground, 0, false);
         self.gl.blend(true);
@@ -1332,7 +1437,8 @@ impl Renderer {
         let mut plan = levels::plan(scene);
         plan.truncate(self.levels.len());
         let fb = (target.width, target.height);
-        self.ensure_candidates(match scene.transfer {
+        // the frame's curve; sRGB's (the captures') came with the renderer
+        self.ensure_curve(match scene.transfer {
             Transfer::Sdr => 0,
             Transfer::Pq => 1,
             Transfer::Hlg => 2,
@@ -1647,6 +1753,15 @@ impl Renderer {
 impl Painter for Renderer {
     fn can_draw(&self) -> bool {
         true
+    }
+
+    fn warm_more(&mut self) -> bool {
+        let Some(t) = self.curve_to_make() else {
+            return false;
+        };
+        // one that can't be made is not tried again at rest: the frame that needs it says
+        // why
+        self.make_next(t).is_ok() && self.curve_to_make().is_some()
     }
 
     fn import_set(&mut self, set: BufferSet) -> Result<(), String> {
