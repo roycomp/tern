@@ -238,13 +238,13 @@ const CURVE_PROGS: usize = Group::ALL.len() + 2;
 const CURVES: [&str; 3] = ["sRGB", "PQ", "HLG"];
 
 /// Program `i` of a curve's ([`CURVE_PROGS`]) for curve `t`, and what it is called.
-fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String> {
+fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize, interior: bool) -> Result<(Prog, String), String> {
     let curve = CURVES.get(t).copied().unwrap_or("?");
     let transfer = i32::try_from(t).unwrap_or(0);
     match Group::ALL.get(i) {
         Some(g) => {
             let name = format!("{curve} {g:?}").to_lowercase();
-            let fs = shaders::group_fs(*g, transfer)
+            let fs = shaders::group_fs(*g, transfer, interior)
                 .ok_or("the shape shader's text has changed under its groups")?;
             let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_blur", "u_pic"])?;
             Ok((p, name))
@@ -488,7 +488,6 @@ pub struct Renderer {
     counts: Counts,
     /// The ways of drawing that are not shipped (`crate::candidate`): none, outside the
     /// tests.
-    #[allow(dead_code)] // none is read while there is no candidate
     candidate: Candidate,
     /// The audit's target, kept from one measured frame to the next (`measure`).
     measured: Option<Target>,
@@ -533,7 +532,7 @@ impl Renderer {
         let background = build("background", glass::FULL_VS, shaders::BACKGROUND_FS, &[])?;
         let mut srgb = Vec::with_capacity(CURVE_PROGS);
         for i in 0..CURVE_PROGS {
-            srgb.push(curve_prog(&gl, 0, i)?.0);
+            srgb.push(curve_prog(&gl, 0, i, false)?.0);
         }
         let srgb = Curve::of(srgb).ok_or("a curve's programs")?;
         let down = build("blur down", glass::FULL_VS, glass::DOWN_FS, &["u_src"])?;
@@ -790,7 +789,7 @@ impl Renderer {
             Some(_) | None => Vec::new(),
         };
         let i = progs.len();
-        let (p, name) = curve_prog(&self.gl, t, i)?;
+        let (p, name) = curve_prog(&self.gl, t, i, self.candidate.interior)?;
         self.prepare_first_draws()?;
         self.first_draw(&p, FirstDraw::of(i));
         progs.push(p);
@@ -1458,6 +1457,7 @@ impl Renderer {
         scene: &Scene,
         by_pass: bool,
     ) -> Result<Vec<Query>, String> {
+        let scene = &*self.seen(scene);
         self.frame_no += 1;
         let mut timed = Vec::new();
         let mut plan = levels::plan(scene);
@@ -1565,6 +1565,7 @@ impl Renderer {
         let Some(fb) = self.last_fb else {
             return Ok(());
         };
+        let scene = &*self.seen(scene);
         let mut plan = levels::plan(scene);
         plan.truncate(self.levels.len());
         let mut sigs: Vec<u64> = Vec::with_capacity(plan.captures.len());
@@ -1744,10 +1745,32 @@ impl Renderer {
     }
 
     /// Draws with these candidates from here on (the audit's; nothing kept is forgotten, so
-    /// it is called before the first frame).
+    /// it is called before the first frame). The shapes' programs are made again where a
+    /// candidate changes their text: sRGB's now, as with the renderer; the other curves'
+    /// at rest.
     #[cfg(test)]
-    pub(crate) fn set_candidate(&mut self, c: Candidate) {
+    pub(crate) fn set_candidate(&mut self, c: Candidate) -> Result<(), String> {
+        let text = c.interior != self.candidate.interior;
         self.candidate = c;
+        if text {
+            self.curves = [None, None, None];
+            self.making = None;
+            while self.curves.first().is_some_and(Option::is_none) {
+                self.make_next(0)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The scene as the candidates draw it (`candidate::merged`); none: as it is.
+    fn seen<'a>(&self, scene: &'a Scene) -> std::borrow::Cow<'a, Scene> {
+        let merged = self.candidate.merged.then(|| {
+            crate::candidate::merged(scene, |t| self.pictures.get(&t).is_some_and(|p| p.opaque))
+        });
+        match merged.flatten() {
+            Some(s) => std::borrow::Cow::Owned(s),
+            None => std::borrow::Cow::Borrowed(scene),
+        }
     }
 
     /// The scene drawn into a texture of its own and read back: RGBA8, rows top first. For

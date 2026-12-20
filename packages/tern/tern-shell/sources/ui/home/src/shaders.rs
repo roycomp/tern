@@ -182,13 +182,18 @@ pub fn with_transfer(fs: &str, transfer: i32) -> String {
 /// program that switched on the kind and the curve for every pixel was a fifth slower on
 /// the Pi 5's V3D than these (2026-12-20, 2970 frames, none differing).
 ///
+/// `interior`: with the candidate of that name ([`interior`]).
+///
 /// None where the text no longer has the places this edits (a test says so).
-pub fn group_fs(group: Group, transfer: i32) -> Option<String> {
+pub fn group_fs(group: Group, transfer: i32, interior: bool) -> Option<String> {
     const RATING: &str = "    } else if (kind == 6) {";
     const PICTURE: &str = "    } else {\n        // a picture (premultiplied";
     let mut fs = shape_fs();
     if fs.matches(RATING).count() != 1 || fs.matches(PICTURE).count() != 1 {
         return None;
+    }
+    if interior {
+        fs = self::interior(&fs)?;
     }
     for kind in [0, 1, 2, 3, 4, 6] {
         if !group.keeps(kind) {
@@ -202,6 +207,122 @@ pub fn group_fs(group: Group, transfer: i32) -> Option<String> {
         );
     }
     Some(with_transfer(&fs, transfer))
+}
+
+/// The places [`interior`] edits, each with what it puts there.
+///
+/// What a pixel deep inside a box-like shape (no capsule) gets is known without the work
+/// that finds it. `ir` is how far the pixel is inside the box's sides; `texel` how many of
+/// the frame's pixels a pixel of the target is (4 in a capture's target).
+/// - From `deep_t` in (the corner's radius, two texels and a half), the shape's coverage is
+///   1.0: `cover` is `clamp(0.5 - d / fwidth(d))`, the distance there is `-ir` to within a
+///   float's rounding, and it changes by at most a texel a pixel each way. The coverage is
+///   then not computed where it is known (and a pixel whose neighbour in its 2x2 took the
+///   short way does not depend on a derivative its neighbour never fed).
+/// - Two texels further in, every pixel of a 2x2 is at least `deep_t` in: there a fill is
+///   its colour, and that is all the short way does.
+/// - Glass, from the same depth and past the lens's soft zone (1.6 bevels, more than one):
+///   the bevel's slope, the bend, the softness and what the rim gathers are all exactly 0
+///   there, so its distance and normal are the box's own (the same expressions `g2box`
+///   ends with), one sample is taken where the four would meet, and the light and the
+///   material are computed by the same lines as on the long way, from the same values.
+///   Nothing is left out whose value is not exactly known: the rim light's `exp` and the
+///   normal's `normalize` stay, because what a GPU makes of them is its own.
+const INTERIOR: [(&str, &str); 4] = [
+    (
+        "        float d = g2box(p, size * 0.5, v_params.x, n);
+        float k = cover(d);
+        float inside = max(-d, 0.0);
+        float bevel = lens_bevel(size);
+        float slope = lens_slope(inside, bevel);
+",
+        "        vec2 hs = size * 0.5;
+        float least = min(hs.x, hs.y);
+        float r = min(v_params.x, least);
+        float bevel = lens_bevel(size);
+        float texel = u_view.x / u_fb.x;
+        float ir = min(hs.x - abs(p.x), hs.y - abs(p.y));
+        float deep_t = r + 2.0 * texel + 0.5;
+        bool boxy = r <= 0.95 * least;
+        bool deep = boxy && ir >= deep_t;
+        bool flat_in = boxy && ir >= max(deep_t + 2.0 * texel,
+            LENS_SOFT_ZONE * max(bevel, 1e-3) + 0.5);
+        float d;
+        float k;
+        float slope;
+        if (flat_in) {
+            vec2 s0 = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+            vec2 q0 = abs(p) - (hs - vec2(r));
+            n = q0.x > q0.y ? vec2(s0.x, 0.0) : vec2(0.0, s0.y);
+            d = max(q0.x, q0.y) - r;
+            k = 1.0;
+            slope = 0.0;
+        } else {
+            d = g2box(p, hs, v_params.x, n);
+            k = deep ? 1.0 : cover(d);
+            slope = lens_slope(max(-d, 0.0), bevel);
+        }
+        float inside = max(-d, 0.0);
+",
+    ),
+    (
+        "            float shift = min(LENS_DEPTH * bevel * slope, LENS_REACH * min(size.x, size.y));
+",
+        "            if (flat_in) {
+                vec2 lim0 = max(size * 0.5 - vec2(LENS_INSET), vec2(0.0));
+                vec2 o0 = gl_FragCoord.xy - p * scale;
+                col = textureLod(u_blur,
+                    (o0 + clamp(p * (1.0 - LENS_MAGNIFY), -lim0, lim0) * scale) / u_fb, 0.0).rgb;
+            } else {
+            float shift = min(LENS_DEPTH * bevel * slope, LENS_REACH * min(size.x, size.y));
+",
+    ),
+    (
+        "            } else {
+                col = textureLod(u_blur, (o + clamp(q, -lim, lim) * scale) / u_fb, 0.0).rgb;
+            }
+",
+        "            } else {
+                col = textureLod(u_blur, (o + clamp(q, -lim, lim) * scale) / u_fb, 0.0).rgb;
+            }
+            }
+",
+    ),
+    (
+        "    } else if (kind == 2) {
+        float d = g2box(p, size * 0.5, v_params.x, n);
+        c = v_color * cover(d);
+",
+        "    } else if (kind == 2) {
+        vec2 hs = size * 0.5;
+        float least = min(hs.x, hs.y);
+        float r = min(v_params.x, least);
+        float texel = u_view.x / u_fb.x;
+        float ir = min(hs.x - abs(p.x), hs.y - abs(p.y));
+        float deep_t = r + 2.0 * texel + 0.5;
+        bool boxy = r <= 0.95 * least;
+        if (boxy && ir >= deep_t + 2.0 * texel) {
+            c = v_color;
+        } else {
+            float d = g2box(p, hs, v_params.x, n);
+            c = v_color * (boxy && ir >= deep_t ? 1.0 : cover(d));
+        }
+",
+    ),
+];
+
+/// The shapes' text (`fs`) with the candidate `interior` (`crate::candidate`): the glass's
+/// and the fills' pixels deep inside a box-like shape take a short way ([`INTERIOR`]). None
+/// where the text no longer has the places it edits.
+pub fn interior(fs: &str) -> Option<String> {
+    let mut fs = fs.to_string();
+    for (from, to) in INTERIOR {
+        if fs.matches(from).count() != 1 {
+            return None;
+        }
+        fs = fs.replace(from, to);
+    }
+    Some(fs)
 }
 
 /// The shapes' body, after the lens's constants.
@@ -665,8 +786,14 @@ mod tests {
         }
         // a group's shader is made of the whole text
         for g in Group::ALL {
-            let fs = group_fs(g, 1).expect("the places to edit");
+            let fs = group_fs(g, 1, false).expect("the places to edit");
             assert!(fs.contains("const int u_transfer = 1;") && !fs.contains("uniform int"));
+            // the candidate's text: the same but for its places, and whole
+            let short = group_fs(g, 1, true).expect("the interior's places to edit");
+            assert_ne!(short, fs);
+            assert_eq!(short.matches('{').count(), short.matches('}').count());
+            assert_eq!(short.matches('(').count(), short.matches(')').count());
+            assert!(short.contains("bool flat_in = ") && !fs.contains("flat_in"));
             assert_eq!(fs.matches('{').count(), fs.matches('}').count());
             // its own kinds' branches kept, the others' gone
             let kept: Vec<i32> = [0, 1, 2, 3, 4, 6]
@@ -682,6 +809,14 @@ mod tests {
             }
             assert_eq!(Group::ALL[g.index()], g);
         }
+        // what the interior's short way rests on: the soft zone is wider than the bevel (so
+        // past it the slope is 0), and the box's own distance is what `g2box` ends with
+        const { assert!(crate::lens::SOFT_ZONE >= 1.0) };
+        assert!(shape_fs.contains(
+            "    n = q.x > q.y ? vec2(s.x, 0.0) : vec2(0.0, s.y);\n    return max(q.x, q.y) - r;"
+        ));
+        assert!(shape_fs.contains("    vec2 q = abs(p) - (half_size - vec2(r));"));
+        assert!(shape_fs.contains("    if (r > 0.95 * least) {"));
         // every kind is in one group
         for k in [
             crate::scene::Kind::Glass,

@@ -1477,11 +1477,11 @@ impl Rig {
             if setup.draws == Draws::Compared {
                 // the shipped way, and the candidate's beside it on the same context
                 let mut twin = r.twin(&fonts)?;
-                twin.set_candidate(setup.candidate);
+                twin.set_candidate(setup.candidate)?;
                 twin.make_frame_spares(size);
                 log.borrow_mut().twin = Some(twin);
             } else {
-                r.set_candidate(setup.candidate);
+                r.set_candidate(setup.candidate)?;
             }
             // as the buffers' import does
             r.make_frame_spares(size);
