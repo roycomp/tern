@@ -3298,3 +3298,22 @@ for a new session now says `CLAUDE.md` is already loaded.
   is not measured yet: it needs an image.
 - Logs: 2026-12-20-ui-perf-round2.md (with the Pi's checklist), -ui-ab-old-new.txt,
   -ui-timings-after-round2.txt.
+
+## 2026-12-20 — The UI measured on the Pi: 10 % less GPU, the split shader 18 % more
+
+- Image 96388c5-home-audit (`TERN_AUDIT=yes`, and `TERN_AUDIT_BEFORE` with b95f308's tool) installed
+  on the Tern box, gate 17 passed, one reboot. Both tools ran there in turn over SSH, offscreen,
+  Mesa's shader cache off so that nothing was written.
+- 1080p, five runs each, start-up frames apart: GPU 8.20 to 7.39 ms a frame (-10 %), captures 1.02 to
+  0.81 (-21 %), the renderer's CPU 0.74 to 0.64 (-13 %); the kernel's gpu_stats agree (-11 %). The
+  longest stall at start without a shader cache 355 to 24 ms. The process's CPU 3.28 to 3.13 ms (-4 %).
+- `groups` (a program per kind of shape): 7.40 to 6.09 ms (-18 %), 0 of 2970 frames differ on V3D;
+  its programs compile at first use (110 ms), so they must be made at start. To ship. `flat`: no
+  gain (+1 %), 1 of 255: dropped. 514208e (no undefined texels) costs nothing; on V3D the old way
+  differed by 1 of 255 in 43 frames at a frost of 30 %, not at all at 40 and 100 %.
+- Over 16.7 ms still, now and with `groups`: Settings opens 28.2, 22.3; closes 27.7, 22.0; a show
+  opens 21.3, 16.8; closes 20.9, 16.5; into Settings' rows 19.3, 15.8; a row's choice 18.6, 15.1.
+  Round 3 is about these. At 2160p nearly every frame is over (26.5 ms); the UI is drawn at 1080p.
+- Correction: "the front's -51 %" in round 2's entry held the wait for the GPU. Measured again on the
+  PC (1fc523a): 0.215 to 0.126 ms, -41 %. The tool on the box still has the old figure.
+- Logs: 2026-12-20-pi-ui-results.md, -pi-ui-ab-1080.txt, -pi-ui-rest.txt, -pi-ui-measure.sh.
