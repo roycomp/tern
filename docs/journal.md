@@ -3238,3 +3238,25 @@ for a new session now says `CLAUDE.md` is already loaded.
   work in 10 ms does, in 10 to 20 ms, held 0.5 s. Not run on the Pi; no power figure. Open, only
   if stutter is left on the box: a lower threshold, or the `performance` governor.
   Log: 2026-12-20-os-clocks.md.
+
+## 2026-12-20 — The UI's smoothness, round 1 of fixes: pacing, passes, uploads
+
+- ui-dev's audit (log 2026-12-20-ui-perf-audit.md): the hero's two glass buttons have what is
+  beneath them captured and blurred again on 255 of 276 frames along a row (4 jobs and a mipmap
+  each); turns (a tab, a show, Settings) draw 4 to 6.7 screens a frame for 21 frames; the pacing
+  let one slow frame hold four at 30 fps and counted the CPU twice.
+- The bar: a pixel lock, every frame of every scenario hashed (b95f308, c557977; 15387 frames).
+  After each fix, and in the main session's own run at the end, 0 differ from before the round.
+- 80de515 no clear under a scissor in a capture's blur passes (v3d draws it as a quad that loads
+  the target). 2169567 the black ground is a clear (fill 1.94 to 1.58 screens a frame). 3120bb2
+  pacing (`ui/home/src/pace.rs`): one slow frame costs its own flip only; uploads before the
+  frame is aimed; where layout and GPU together miss a period but the GPU alone fits, frames are
+  drawn one ahead (a key shows one flip later while it lasts). 7c9b9d0 a picture's opacity and a
+  logo's shadow on the UI's own thread. fba63d1 one vertex upload a frame (15.8 to 2.0), targets
+  and programs ready at start. d9d43dc the `gpu-home:` line says frames drawn ahead and layout ms.
+- 1892 tests pass. On the host the GPU's time a frame fell 0.196 to 0.171 ms, the renderer's CPU
+  0.162 to 0.146; nothing is measured on the Pi yet.
+- Found, open: `Renderer::capture` reads texels outside its scissor that are undefined after the
+  invalidate, a possible faint flicker at a glass's rim on the Pi.
+- b95f308 to fba63d1 each fail one workspace test (`no_writes`), fixed in c557977.
+- Logs: 2026-12-20-ui-perf-round1.md, -ui-timings-before.txt, -ui-timings-after-round1.txt.
