@@ -325,6 +325,34 @@ wins over the environment; unset, it is `text`. Any other value stops the build
   (`cargo build --package …`), so a UI crate that links Mesa is never built for a text
   image.
 
+## The audit tool (TERN_AUDIT)
+
+`TERN_AUDIT=yes` (environment or `build-options`; unset or `no` by default) adds Home's
+measuring tool to a `home` image, to measure the UI's speed and pixel identity on the Pi 5's own
+GPU (V3D). Only with `TERN_UI=home`: with another front end, or a value other than `yes` or
+`no`, every command stops with a message (`write_options` in `tools/tern/libreelec.sh`, and
+the package's `die`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
+
+```
+TERN_UI=home TERN_AUDIT=yes make image
+```
+
+- **What it adds:** `tern-shell` is built once more, `cargo test --release --no-run --lib
+  --package tern-home-ui` for the target (same `RUSTFLAGS`: target CPU and path remapping,
+  same release profile, `--locked`, same libraries), and the test binary of
+  `sources/ui/home/src/audit.rs` (the fake core is its dev-dependency, so it exists only
+  there) is installed stripped as `/usr/bin/tern-home-audit` (0755). Nothing starts it: no unit,
+  no link; run it by hand over SSH, by test name with `--ignored --nocapture` (the audit's
+  own doc, `audit.rs`: `counts`, `timings`, `pixels::lock`). Without the option the package and
+  image are as before.
+- **Recognising such an image:** `-home-audit` at the end of the image's and the update's
+  names, and `TERN_AUDIT=yes` as a second line of `/usr/share/tern-shell/tern-ui` (`/etc/os-release`
+  is the same as for any Tern image). Such an image is for measuring, not for daily use.
+- **Checks:** its `NEEDED` libraries are a subset of `tern-shell`'s (only libc, libgcc_s, libm;
+  it links no FFmpeg, libdrm or ALSA); no path of the build machine (the same `--remap-path-prefix`); the update gate
+  accepts the extra file (it checks the permissions of every file and the libraries of its
+  list of programs; the audit tool is not on it).
+
 ## Cargo for development
 
 One command for the developers, whatever the layout of LibreELEC's scripts:

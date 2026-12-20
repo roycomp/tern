@@ -384,12 +384,27 @@ case \"\${TERN_UI:-text}\" in
   text | spike | probe | home) ;;
   *) die \"TERN_UI: text, spike, probe or home (docs/workflows/build.md, The front end)\" ;;
 esac
+# TERN_AUDIT=yes (the home UI's measuring tool, /usr/bin/tern-home-audit): only with home
+case \"\${TERN_AUDIT:-no}\" in
+  no) ;;
+  yes)
+    [ \"\${TERN_UI:-text}\" = \"home\" ] ||
+      die \"TERN_AUDIT=yes needs TERN_UI=home (docs/workflows/build.md, The audit tool)\"
+    ;;
+  *) die \"TERN_AUDIT: yes or no (docs/workflows/build.md, The audit tool)\" ;;
+esac
 # an image with another front end than text is named after it: Tern-…-spike.img.gz,
-# Tern-…-probe.img.gz, Tern-…-home.img.gz
+# Tern-…-probe.img.gz, Tern-…-home.img.gz; with the audit tool, …-home-audit.img.gz
 if [ \"\${TERN_UI:-text}\" != \"text\" ]; then
   case \"-\${IMAGE_SUFFIX}-\" in
     *\"-\${TERN_UI}-\"*) ;;
     *) IMAGE_SUFFIX=\"\${IMAGE_SUFFIX:+\${IMAGE_SUFFIX}-}\${TERN_UI}\" ;;
+  esac
+fi
+if [ \"\${TERN_AUDIT:-no}\" = \"yes\" ]; then
+  case \"-\${IMAGE_SUFFIX}-\" in
+    *\"-audit-\"*) ;;
+    *) IMAGE_SUFFIX=\"\${IMAGE_SUFFIX:+\${IMAGE_SUFFIX}-}audit\" ;;
   esac
 fi"
   if [ -L "${checkout}/.libreelec" ]; then

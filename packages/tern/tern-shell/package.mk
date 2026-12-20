@@ -36,7 +36,13 @@ PKG_TOOLCHAIN="manual"
 # home: tern-shell built with Home (sources/ui/home) as its only front end, no text UI; mesa
 # as for spike; a drop-in for tern-shell.service that keeps Mesa's shader cache in
 # /storage/.cache/tern-shell.
+# TERN_AUDIT=yes (only with home): also Home's measuring tool, /usr/bin/tern-home-audit, the
+# crate's test binary (sources/ui/home/src/audit.rs, which draws every UI scenario offscreen
+# and prints times and pixel hashes), cross-built and stripped, never started by anything:
+# run by hand over SSH, to measure the UI on the Pi's own GPU (docs/workflows/build.md,
+# "The audit tool"). Unset or no, the package is as without the option.
 PKG_TERN_UI="${TERN_UI:-text}"
+PKG_TERN_AUDIT="${TERN_AUDIT:-no}"
 PKG_TERN_BINS="tern-shell"
 # cargo's feature arguments, for a front end other than the default (text)
 PKG_TERN_FEATURES=""
@@ -57,8 +63,21 @@ case "${PKG_TERN_UI}" in
     die "TERN_UI: text, spike, probe or home (docs/workflows/build.md, \"The front end\")"
     ;;
 esac
-# a change of TERN_UI rebuilds the package
+case "${PKG_TERN_AUDIT}" in
+  no) ;;
+  yes)
+    [ "${PKG_TERN_UI}" = "home" ] ||
+      die "TERN_AUDIT=yes needs TERN_UI=home (docs/workflows/build.md, \"The audit tool\")"
+    ;;
+  *)
+    die "TERN_AUDIT: yes or no (docs/workflows/build.md, \"The audit tool\")"
+    ;;
+esac
+# a change of TERN_UI or TERN_AUDIT rebuilds the package
 PKG_STAMP="TERN_UI=${PKG_TERN_UI}"
+if [ "${PKG_TERN_AUDIT}" = "yes" ]; then
+  PKG_STAMP+=" TERN_AUDIT=yes"
+fi
 
 # docs/decisions/0008-tern-shell-no-kodi.md, docs/workflows/build.md
 #
@@ -118,6 +137,28 @@ make_target() {
     --locked \
     ${args} \
     ${PKG_TERN_FEATURES}
+
+  # TERN_AUDIT: the home crate's test binary (its lib tests, with the audit), built for the
+  # target with the same RUSTFLAGS (target CPU, path remapping), profile and libraries as the
+  # program; the fake core is its dev-dependency, so it is in this binary only. cargo names the
+  # executable in its JSON messages (the file's name carries a hash); the diagnostics stay
+  # rendered on stderr.
+  if [ "${PKG_TERN_AUDIT}" = "yes" ]; then
+    cargo test \
+      --target ${TARGET_NAME} \
+      --release \
+      --locked \
+      --no-run \
+      --lib \
+      --package tern-home-ui \
+      --message-format json-render-diagnostics \
+      >${PKG_BUILD}/.${TARGET_NAME}/audit-messages.json
+    sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' \
+      ${PKG_BUILD}/.${TARGET_NAME}/audit-messages.json \
+      >${PKG_BUILD}/.${TARGET_NAME}/audit-executable
+    [ "$(wc -l <${PKG_BUILD}/.${TARGET_NAME}/audit-executable)" = "1" ] ||
+      die "TERN_AUDIT: cargo test named no single test executable for tern-home-ui"
+  fi
 }
 
 makeinstall_target() {
@@ -132,6 +173,14 @@ makeinstall_target() {
       cp ${PKG_BUILD}/.${TARGET_NAME}/target/${TARGET_NAME}/release/tern-shell-probe \
          ${INSTALL}/usr/bin
     fi
+
+  # TERN_AUDIT: the measuring tool, stripped (the test binary carries the debug info of
+  # a release build), no unit and no link: run by hand
+  if [ "${PKG_TERN_AUDIT}" = "yes" ]; then
+    install -m 0755 "$(cat ${PKG_BUILD}/.${TARGET_NAME}/audit-executable)" \
+      ${INSTALL}/usr/bin/tern-home-audit
+    ${STRIP} ${INSTALL}/usr/bin/tern-home-audit
+  fi
 
   # Anything but text: the unit of the program it adds (home: a drop-in for tern-shell.service),
   # and a file naming the front end, which tells the image apart from a text one
@@ -152,6 +201,9 @@ makeinstall_target() {
   if [ "${PKG_TERN_UI}" != "text" ]; then
     mkdir -p ${INSTALL}/usr/share/tern-shell
       echo "TERN_UI=${PKG_TERN_UI}" >${INSTALL}/usr/share/tern-shell/tern-ui
+      if [ "${PKG_TERN_AUDIT}" = "yes" ]; then
+        echo "TERN_AUDIT=yes" >>${INSTALL}/usr/share/tern-shell/tern-ui
+      fi
   fi
 
   # copied to /storage/.config/ at each boot by LibreELEC's userconfig-setup
