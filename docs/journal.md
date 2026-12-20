@@ -3260,3 +3260,16 @@ for a new session now says `CLAUDE.md` is already loaded.
   invalidate, a possible faint flicker at a glass's rim on the Pi.
 - b95f308 to fba63d1 each fail one workspace test (`no_writes`), fixed in c557977.
 - Logs: 2026-12-20-ui-perf-round1.md, -ui-timings-before.txt, -ui-timings-after-round1.txt.
+
+## 2026-12-20 — Batched review of 2075e5c..d2845aa; the UI's measuring tool in an image
+
+- tern-reviewer: 0 must, 5 should, 13 nits (log 2026-12-20-review-batch-ui-perf.md). Sound: the
+  fence and buffer of a frame drawn ahead, the pictures' thread, the GL bind cache, the threads'
+  priorities and wake-ups, tern-clocks, the audit being test-only. Last reviewed commit: d2845aa.
+- Fixed here: tern-clocks no longer copies its udev rule itself (`scripts/install` does), long
+  lines, a missing header. With ui-dev, with round 2: pictures uploaded for a frame ahead that is
+  then given up, "the GPU alone" measured with the renderer's CPU in it, tests for each end of a
+  frame ahead, one `Gl` to a context enforced, a stale description.
+- os-dev 7611257: `TERN_UI=home TERN_AUDIT=yes make image` also installs the audit's test binary
+  as `/usr/bin/tern-home-audit` (run by hand over SSH, nothing starts it; the image is named
+  `-home-audit`); without it the package is as before. Not run on the Pi yet.
