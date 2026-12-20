@@ -92,6 +92,15 @@ struct Cost {
     /// wherever the group changes inside it.
     split_draws: u32,
     split_switches: u32,
+    /// Captures made in this frame, and the jobs there would be fewer were those that
+    /// neither sample one another nor overlap put through the blur's targets together.
+    made: u32,
+    together_saved: u32,
+    /// Screens of shadow, among the fill, that are a shadow's interior (one colour), and
+    /// the shadows drawn that have one: what the `flat` candidate takes off the shadow's
+    /// shader, at four quads more each.
+    flat: f64,
+    flat_shadows: u32,
     vbos: u32,
     vertex_bytes: u64,
     uniform_bytes: u64,
@@ -723,6 +732,12 @@ impl Model {
                 for s in shapes {
                     let a = cut(rect(s), region) / SCREEN * scale;
                     let (kind, flat) = shape_kind(s, plain);
+                    if let Some(i) = crate::scene::shadow_interior(s) {
+                        // what the `flat` candidate would draw as one colour
+                        let inner = Rect::new(i[0], i[1], i[2] - i[0], i[3] - i[1]);
+                        c.flat += cut(inner, region) / SCREEN * scale;
+                        c.flat_shadows += 1;
+                    }
                     if kind == "glass-rim" {
                         c.add(pass, "glass-flat", a * flat);
                         c.add(pass, "glass-rim", a * (1.0 - flat));
@@ -920,6 +935,14 @@ impl Model {
             h.finish()
         };
         let mut held: Vec<Option<Beneath>> = Vec::new();
+        // the captures made in this frame that could share their blur passes: each neither
+        // samples another of the batch nor overlaps it
+        let mut batch: Vec<usize> = Vec::new();
+        let shared = match (scene.blur, blur_plan(scene.frost).levels) {
+            (false, _) | (true, 0) => 0,
+            (true, 1) => 1,
+            (true, _) => 3,
+        };
         for k in 0..plan.captures.len() {
             let region = plan.captures[k].region;
             let now = beneath(scene, &plan, k, &region, ground_sig, &sigs);
@@ -927,6 +950,22 @@ impl Model {
                 Fresh::Keep(sig) => sigs.push(sig),
                 Fresh::Capture(kept) => {
                     self.capture(&mut c, k, &plan, scene, &ground, &kept.region);
+                    c.made += 1;
+                    let apart = batch.iter().all(|j| {
+                        let samples = plan
+                            .draws
+                            .iter()
+                            .take(plan.captures[k].draws)
+                            .any(|d| d.level == j + 1);
+                        let other = self.levels[*j].map_or(Rect::EMPTY, |l| l.region);
+                        !samples && cut(other, &kept.region) <= 0.0
+                    });
+                    if apart && !batch.is_empty() {
+                        c.together_saved += shared;
+                    } else {
+                        batch.clear();
+                    }
+                    batch.push(k);
                     self.levels[k] = Some(kept);
                     sigs.push(kept.sig);
                     let was = self.beneath.get(k).and_then(Option::as_ref);
@@ -2364,6 +2403,30 @@ fn counts() {
         println!("{}", counts_table(name, parts));
         println!("{}", captures_table(name, parts));
     }
+    // what putting independent captures through the blur's targets together would save
+    let frames: Vec<&Cost> = all
+        .iter()
+        .flat_map(|(_, parts)| parts.iter().flat_map(|p| p.1.iter()))
+        .collect();
+    let sum = |g: &dyn Fn(&Cost) -> u32| frames.iter().map(|c| u64::from(g(c))).sum::<u64>();
+    println!(
+        "\ncaptures together: {} frames, {} jobs, {} captures made, {} frames with two or more; \
+         {} jobs fewer were captures that neither sample nor overlap one another put through \
+         the blur's targets together",
+        frames.len(),
+        sum(&|c| c.jobs),
+        sum(&|c| c.made),
+        frames.iter().filter(|c| c.made >= 2).count(),
+        sum(&|c| c.together_saved),
+    );
+    let n = frames.len().max(1) as f64;
+    println!(
+        "flat shadows: {:.3} screens of shadow a frame, {:.3} of them interiors of one colour; \
+         {:.1} shadows a frame with one (four quads more each)",
+        frames.iter().map(|c| c.kind("shadow")).sum::<f64>() / n,
+        frames.iter().map(|c| c.flat).sum::<f64>() / n,
+        sum(&|c| c.flat_shadows) as f64 / n,
+    );
 }
 
 /// A run that could not be made: said on stdout, and the test fails.

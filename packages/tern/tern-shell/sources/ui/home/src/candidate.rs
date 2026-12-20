@@ -6,6 +6,12 @@
 //! against the shipped way, by the audit (`crate::audit`, `AUDIT_CANDIDATE`), which also
 //! counts the pixels that come out different. One that the box's numbers favour is then
 //! made the shipped way in a change of its own.
+//!
+//! Two that were looked at are not here, by the audit's counts (`audit::counts`): captures
+//! put through the blur's targets together (in every frame with two captures the later one
+//! redraws glass that samples the earlier, so none can share), and shapes cut round what
+//! covers them (0.2 screens a frame hidden of 1.6, most of it the ground's one-read sheet,
+//! and it could not apply to a capture or to the still part's copy).
 
 /// Which candidates a renderer draws with. The default, none, is the shipped way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -14,15 +20,10 @@ pub struct Candidate {
     /// one shape program that switches on both for every pixel; a draw call is split where
     /// the group changes inside it.
     pub groups: bool,
-    /// A shadow's interior, where its shader's result is its colour alone, drawn as a quad
-    /// of its own by the flat program.
+    /// A shadow's interior, where its shader's result is its colour alone
+    /// (`scene::shadow_interior`), drawn as a quad of its own that takes the shader's
+    /// shortest way; the rest of the shadow as four quads round it.
     pub flat: bool,
-    /// What lies wholly under an opaque shape drawn later is not drawn there: the shapes
-    /// beneath are cut round its interior.
-    pub rings: bool,
-    /// Captures that do not sample one another share their passes through the blur's
-    /// targets.
-    pub together: bool,
     /// A capture's base is not invalidated before it is drawn into under a scissor, so no
     /// texel the blur reads is undefined.
     pub defined: bool,
@@ -31,7 +32,7 @@ pub struct Candidate {
 #[cfg(test)]
 impl Candidate {
     /// The candidates and what each is called in `AUDIT_CANDIDATE`.
-    pub const NAMES: [&'static str; 5] = ["groups", "flat", "rings", "together", "defined"];
+    pub const NAMES: [&'static str; 3] = ["groups", "flat", "defined"];
 
     /// From names joined by `+` (`groups+flat`); `shipped` or nothing: none.
     pub fn parse(names: &str) -> Result<Candidate, String> {
@@ -41,8 +42,6 @@ impl Candidate {
                 "shipped" => {}
                 "groups" => c.groups = true,
                 "flat" => c.flat = true,
-                "rings" => c.rings = true,
-                "together" => c.together = true,
                 "defined" => c.defined = true,
                 other => {
                     return Err(format!(
@@ -57,13 +56,7 @@ impl Candidate {
 
     /// Its names joined by `+`; `shipped` for none.
     pub fn name(&self) -> String {
-        let on = [
-            self.groups,
-            self.flat,
-            self.rings,
-            self.together,
-            self.defined,
-        ];
+        let on = [self.groups, self.flat, self.defined];
         let names: Vec<&str> = Candidate::NAMES
             .iter()
             .zip(on)
@@ -87,7 +80,7 @@ mod tests {
         assert_eq!(Candidate::parse("shipped"), Ok(Candidate::default()));
         assert_eq!(Candidate::default().name(), "shipped");
         let c = Candidate::parse("groups + flat").expect("two candidates");
-        assert!(c.groups && c.flat && !c.rings && !c.together && !c.defined);
+        assert!(c.groups && c.flat && !c.defined);
         assert_eq!(c.name(), "groups+flat");
         for n in Candidate::NAMES {
             let c = Candidate::parse(n).expect("a name of its own");

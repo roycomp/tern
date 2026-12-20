@@ -125,6 +125,94 @@ pub fn shape_fs() -> String {
     [SHAPE_FS_HEAD, &crate::lens::glsl(), SHAPE_FS_BODY].concat()
 }
 
+/// The groups of shape kinds the `groups` candidate has a program for (`crate::candidate`):
+/// by what a kind reads and how long its part of the shader is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// No texture: shadows, fills, progress bars, and a quad of one colour.
+    Flat,
+    /// A picture, or a tile's stand-in art.
+    Picture,
+    Glass,
+    Rating,
+}
+
+impl Group {
+    pub const ALL: [Group; 4] = [Group::Flat, Group::Picture, Group::Glass, Group::Rating];
+
+    /// The group of a kind's number (`scene::Kind::code`, `scene::SOLID_CODE`).
+    pub fn of(code: f32) -> Group {
+        match code.round() as i32 {
+            0 => Group::Glass,
+            1 | 2 | 4 | 7 => Group::Flat,
+            6 => Group::Rating,
+            _ => Group::Picture,
+        }
+    }
+
+    /// Its place in [`Group::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Group::Flat => 0,
+            Group::Picture => 1,
+            Group::Glass => 2,
+            Group::Rating => 3,
+        }
+    }
+
+    /// The kinds' numbers its program keeps a branch for (the picture's is the last `else`).
+    fn keeps(self, kind: i32) -> bool {
+        Group::of(kind as f32) == self
+    }
+}
+
+/// `fs` with the output's curve a constant in place of the uniform: the compiler keeps
+/// that curve's arithmetic alone.
+pub fn with_transfer(fs: &str, transfer: i32) -> String {
+    fs.replace(
+        "uniform int u_transfer;",
+        &format!("const int u_transfer = {transfer};"),
+    )
+}
+
+/// The shapes' fragment shader as a candidate draws with it (`crate::candidate`), made of
+/// the shipped one's text ([`shape_fs`], which is left as it is):
+/// - `solid`: a branch for a quad of one colour (kind 7: a shadow's interior);
+/// - `group`: only that group's kinds keep their branch, the others' conditions are
+///   `false`, so the compiler drops them and what only they use;
+/// - `transfer`: the curve a constant ([`with_transfer`]).
+///
+/// None where the shipped text no longer has the places this edits (a test says so).
+pub fn candidate_fs(group: Option<Group>, transfer: Option<i32>, solid: bool) -> Option<String> {
+    const RATING: &str = "    } else if (kind == 6) {";
+    const PICTURE: &str = "    } else {\n        // a picture (premultiplied";
+    let mut fs = shape_fs();
+    if fs.matches(RATING).count() != 1 || fs.matches(PICTURE).count() != 1 {
+        return None;
+    }
+    if solid {
+        let with = format!("    }} else if (kind == 7) {{\n        c = v_color;\n{RATING}");
+        fs = fs.replace(RATING, &with);
+    }
+    if let Some(g) = group {
+        for kind in [0, 1, 2, 3, 4, 6, 7] {
+            if !g.keeps(kind) {
+                fs = fs.replace(&format!("kind == {kind}"), "false");
+            }
+        }
+        if !g.keeps(5) {
+            fs = fs.replace(
+                PICTURE,
+                "    } else if (false) {\n        // a picture (premultiplied",
+            );
+        }
+    }
+    if let Some(t) = transfer {
+        fs = with_transfer(&fs, t);
+    }
+    Some(fs)
+}
+
 /// The shapes' body, after the lens's constants.
 const SHAPE_FS_BODY: &str =
     "// a rounded box with superellipse (L4) corners centred at the origin: its signed distance
@@ -584,6 +672,39 @@ mod tests {
             assert_eq!(fs.matches('{').count(), fs.matches('}').count());
             assert_eq!(fs.matches('(').count(), fs.matches(')').count());
         }
+        // the candidates' shaders are made of the shipped text
+        let solid = candidate_fs(None, None, true).expect("the places to edit");
+        assert!(solid.contains("kind == 7") && solid.contains("uniform int u_transfer;"));
+        assert_eq!(
+            candidate_fs(None, None, false).as_deref(),
+            Some(shape_fs.as_str())
+        );
+        for g in Group::ALL {
+            let fs = candidate_fs(Some(g), Some(1), true).expect("the places to edit");
+            assert!(fs.contains("const int u_transfer = 1;") && !fs.contains("uniform int"));
+            assert_eq!(fs.matches('{').count(), fs.matches('}').count());
+            // its own kinds' branches kept, the others' gone
+            let kept: Vec<i32> = [0, 1, 2, 3, 4, 6, 7]
+                .into_iter()
+                .filter(|k| fs.contains(&format!("kind == {k}")))
+                .collect();
+            let picture = fs.contains("    } else {\n        // a picture (premultiplied");
+            match g {
+                Group::Flat => assert_eq!((kept, picture), (vec![1, 2, 4, 7], false)),
+                Group::Picture => assert_eq!((kept, picture), (vec![3], true)),
+                Group::Glass => assert_eq!((kept, picture), (vec![0], false)),
+                Group::Rating => assert_eq!((kept, picture), (vec![6], false)),
+            }
+            assert_eq!(Group::ALL[g.index()], g);
+        }
+        assert_eq!(Group::of(crate::scene::SOLID_CODE), Group::Flat);
+        assert_eq!(
+            Group::of(crate::scene::Kind::Picture.code()),
+            Group::Picture
+        );
+        assert_eq!(Group::of(crate::scene::Kind::Art.code()), Group::Picture);
+        assert!(with_transfer(PLAIN_FS, 2).contains("const int u_transfer = 2;"));
+        assert!(with_transfer(TEXT_FS, 0).contains("const int u_transfer = 0;"));
         // every kind of shape has its branch
         for k in [
             "kind == 0",

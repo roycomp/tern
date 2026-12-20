@@ -63,10 +63,11 @@ use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
 use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
-    Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shape,
-    VIEW_H, VIEW_W, add_glyph_vertices, add_shape_vertices, shape_vertices,
+    Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, SOLID_CODE,
+    Scene, Shape, VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices,
+    round_hole, shadow_interior, shape_vertices,
 };
-use crate::shaders;
+use crate::shaders::{self, Group};
 use crate::still::{self, Still, Use};
 use crate::sys::egl::{Context, Display, DmaPlane, Egl};
 use crate::sys::gl::{
@@ -120,6 +121,23 @@ impl Prog {
             program,
         })
     }
+}
+
+/// The `groups` candidate's programs for one curve of the output (`crate::candidate`).
+struct Variant {
+    /// The shapes' program for each group, by `Group::index`.
+    groups: Vec<Prog>,
+    plain: Prog,
+    text: Prog,
+}
+
+/// A run of a draw call's vertices drawn with one program: the whole call, or with the
+/// `groups` candidate a run of shapes of one group.
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    group: Option<Group>,
+    first: usize,
+    count: usize,
 }
 
 /// A texture and the framebuffer drawing into it.
@@ -263,9 +281,15 @@ pub struct Renderer {
     shapes: Mesh,
     /// Every glyph of the frame in one buffer, likewise.
     glyphs: Mesh,
-    /// Where each draw call's vertices are in its buffer (`levels::Plan::draws`, by index):
-    /// the first and how many.
+    /// Each draw call's runs (`levels::Plan::draws`, by index): from which of `segs` to
+    /// which. One run a call, as shipped.
     draw_at: Vec<(usize, usize)>,
+    /// The frame's runs: where each one's vertices are in its buffer.
+    segs: Vec<Seg>,
+    /// The candidates' programs (`crate::candidate`): by curve for `groups`; the shape
+    /// program with a branch for one colour for `flat` alone. None as shipped.
+    variants: [Option<Variant>; 3],
+    solid: Option<Prog>,
     /// Where each picture over the background has its vertices in `shapes`, as the scene
     /// has them.
     back_at: Vec<(usize, usize)>,
@@ -435,6 +459,9 @@ impl Renderer {
             shapes,
             glyphs,
             draw_at: Vec::new(),
+            segs: Vec::new(),
+            variants: [None, None, None],
+            solid: None,
             back_at: Vec::new(),
             full,
             one,
@@ -700,8 +727,83 @@ impl Renderer {
     }
 
     /// The plain program bound with a draw's uniforms.
+    /// The candidates' programs for `transfer` and for sRGB (the captures'), made where a
+    /// candidate asks for them and they are not there yet. Nothing as shipped.
+    fn ensure_candidates(&mut self, transfer: i32) -> Result<(), String> {
+        let c = self.candidate;
+        if c.groups {
+            for t in [0, transfer] {
+                let Some(slot) = usize::try_from(t).ok().filter(|t| *t < self.variants.len())
+                else {
+                    continue;
+                };
+                if self.variants[slot].is_some() {
+                    continue;
+                }
+                let mut groups = Vec::new();
+                for g in Group::ALL {
+                    let fs = shaders::candidate_fs(Some(g), Some(t), c.flat)
+                        .ok_or("the shape shader's text has changed under the candidates")?;
+                    groups.push(Prog::build(
+                        &self.gl,
+                        "a group's",
+                        shaders::SHAPE_VS,
+                        &fs,
+                        &["u_blur", "u_pic"],
+                    )?);
+                }
+                let plain = Prog::build(
+                    &self.gl,
+                    "plain, one curve",
+                    shaders::SHAPE_VS,
+                    &shaders::with_transfer(shaders::PLAIN_FS, t),
+                    &["u_pic"],
+                )?;
+                let text = Prog::build(
+                    &self.gl,
+                    "text, one curve",
+                    shaders::TEXT_VS,
+                    &shaders::with_transfer(shaders::TEXT_FS, t),
+                    &["u_atlas"],
+                )?;
+                self.variants[slot] = Some(Variant {
+                    groups,
+                    plain,
+                    text,
+                });
+            }
+        } else if c.flat && self.solid.is_none() {
+            let fs = shaders::candidate_fs(None, None, true)
+                .ok_or("the shape shader's text has changed under the candidates")?;
+            self.solid = Some(Prog::build(
+                &self.gl,
+                "shape, with one colour",
+                shaders::SHAPE_VS,
+                &fs,
+                &["u_blur", "u_pic"],
+            )?);
+        }
+        Ok(())
+    }
+
+    /// The candidates' programs for a curve, where `groups` has made them.
+    fn variant(&self, transfer: i32) -> Option<&Variant> {
+        usize::try_from(transfer)
+            .ok()
+            .and_then(|t| self.variants.get(t))
+            .and_then(Option::as_ref)
+    }
+
+    /// The program a run of shapes is drawn with.
+    fn shape_prog(&self, transfer: i32, group: Option<Group>) -> &Prog {
+        match (self.variant(transfer), group) {
+            (Some(v), Some(g)) => v.groups.get(g.index()).unwrap_or(&self.shape),
+            (Some(_), None) | (None, _) => self.solid.as_ref().unwrap_or(&self.shape),
+        }
+    }
+
     fn plain_uniforms(&self, transfer: i32, alpha: f32, fade: (f32, f32)) {
-        let p = &self.plain;
+        let p = self.variant(transfer).map_or(&self.plain, |v| &v.plain);
         p.program.bind();
         p.program.set_vec2(p.view, VIEW_W, VIEW_H);
         p.program.set_int(p.transfer, transfer);
@@ -924,8 +1026,9 @@ impl Renderer {
         alpha: f32,
         fade: (f32, f32),
         frost: f32,
+        group: Option<Group>,
     ) {
-        let p = &self.shape;
+        let p = self.shape_prog(transfer, group);
         p.program.bind();
         p.program.set_vec2(p.view, VIEW_W, VIEW_H);
         p.program.set_vec2(p.fb, fb.0 as f32, fb.1 as f32);
@@ -955,13 +1058,54 @@ impl Renderer {
             self.back_at
                 .push((first, self.scratch.len() / SHAPE_FLOATS - first));
         }
+        self.segs.clear();
+        let cand = self.candidate;
         for draw in &plan.draws {
             let layer = &scene.layers[draw.layer];
-            let at = match draw.what {
-                What::Shapes { start, end } => {
+            let from = self.segs.len();
+            match draw.what {
+                What::Shapes { start, end } if !(cand.groups || cand.flat) => {
                     let first = self.scratch.len() / SHAPE_FLOATS;
                     add_shape_vertices(&layer.shapes[start..end], &mut self.scratch);
-                    (first, self.scratch.len() / SHAPE_FLOATS - first)
+                    self.segs.push(Seg {
+                        group: None,
+                        first,
+                        count: self.scratch.len() / SHAPE_FLOATS - first,
+                    });
+                }
+                What::Shapes { start, end } => {
+                    // the candidates': a shadow as its ring and its interior, and a run for
+                    // each run of one group
+                    for s in &layer.shapes[start..end] {
+                        let hole = if cand.flat { shadow_interior(s) } else { None };
+                        let mut parts: Vec<([f32; 4], Option<f32>)> = Vec::new();
+                        match hole {
+                            Some(h) => {
+                                parts.extend(round_hole(s, h).into_iter().map(|r| (r, None)));
+                                parts.push((h, Some(SOLID_CODE)));
+                            }
+                            None => parts.push(([s.x, s.y, s.x + s.w, s.y + s.h], None)),
+                        }
+                        for (part, code) in parts {
+                            let group = cand
+                                .groups
+                                .then(|| Group::of(code.unwrap_or_else(|| s.kind.code())));
+                            let first = self.scratch.len() / SHAPE_FLOATS;
+                            if hole.is_some() {
+                                add_shape_part(s, part, code, &mut self.scratch);
+                            } else {
+                                add_shape_vertices(std::slice::from_ref(s), &mut self.scratch);
+                            }
+                            match self.segs[from..].last_mut() {
+                                Some(seg) if seg.group == group => seg.count += 6,
+                                _ => self.segs.push(Seg {
+                                    group,
+                                    first,
+                                    count: 6,
+                                }),
+                            }
+                        }
+                    }
                 }
                 What::Glyphs => {
                     let first = self.glyph_scratch.len() / GLYPH_FLOATS;
@@ -970,10 +1114,14 @@ impl Renderer {
                         (self.atlas.width, self.atlas.height),
                         &mut self.glyph_scratch,
                     );
-                    (first, self.glyph_scratch.len() / GLYPH_FLOATS - first)
+                    self.segs.push(Seg {
+                        group: None,
+                        first,
+                        count: self.glyph_scratch.len() / GLYPH_FLOATS - first,
+                    });
                 }
-            };
-            self.draw_at.push(at);
+            }
+            self.draw_at.push((from, self.segs.len()));
         }
         if !self.scratch.is_empty() {
             self.scratch.resize(paged(self.scratch.len()), 0.0);
@@ -1000,12 +1148,12 @@ impl Renderer {
     ) {
         let layer = &scene.layers[draw.layer];
         let fade = layer.fade.unwrap_or((0.0, 0.0));
-        let Some(&(first, count)) = self.draw_at.get(d) else {
+        let Some(segs) = self
+            .draw_at
+            .get(d)
+            .and_then(|&(from, to)| self.segs.get(from..to))
+        else {
             return;
-        };
-        let mesh = match draw.what {
-            What::Shapes { .. } => &self.shapes,
-            What::Glyphs => &self.glyphs,
         };
         match draw.what {
             What::Shapes { start, end } if draw.tex != 0 => {
@@ -1028,12 +1176,21 @@ impl Renderer {
                     p.tex.bind();
                 }
                 let square = layer.shapes[start..end].iter().all(|s| s.radius <= 0.0);
-                if square {
-                    self.plain_uniforms(transfer, layer.alpha, fade);
-                } else {
-                    self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost);
+                for seg in segs {
+                    if square {
+                        self.plain_uniforms(transfer, layer.alpha, fade);
+                    } else {
+                        self.shape_uniforms(
+                            fb,
+                            transfer,
+                            layer.alpha,
+                            fade,
+                            scene.frost,
+                            seg.group,
+                        );
+                    }
+                    self.shapes.draw_range(seg.first, seg.count);
                 }
-                mesh.draw_range(first, count);
                 if frame {
                     add(&self.counts.shapes, (end - start) as u32);
                 }
@@ -1052,11 +1209,13 @@ impl Renderer {
                 if let Some(t) = beneath {
                     t.bind();
                 }
-                self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost);
                 if let Some(s) = &self.trilinear {
                     s.bind(true);
                 }
-                mesh.draw_range(first, count);
+                for seg in segs {
+                    self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost, seg.group);
+                    self.shapes.draw_range(seg.first, seg.count);
+                }
                 if let Some(s) = &self.trilinear {
                     s.bind(false);
                 }
@@ -1069,16 +1228,19 @@ impl Renderer {
             }
             What::Glyphs => {
                 self.atlas.bind();
-                let p = &self.text;
+                let p = self.variant(transfer).map_or(&self.text, |v| &v.text);
                 p.program.bind();
                 p.program.set_vec2(p.view, VIEW_W, VIEW_H);
                 p.program.set_int(p.transfer, transfer);
                 p.program.set_float(p.alpha, layer.alpha);
                 p.program.set_vec2(p.fade, fade.0, fade.1);
-                mesh.draw_range(first, count);
+                for seg in segs {
+                    self.glyphs.draw_range(seg.first, seg.count);
+                }
             }
         }
-        add(&self.counts.draws, 1);
+        // a run is a draw call: one a call, as shipped
+        add(&self.counts.draws, segs.len().max(1) as u32);
     }
 
     /// Capture `k` of `plan` made over `region`: the ground and the draws beneath it drawn
@@ -1149,6 +1311,11 @@ impl Renderer {
         let mut plan = levels::plan(scene);
         plan.truncate(self.levels.len());
         let fb = (target.width, target.height);
+        self.ensure_candidates(match scene.transfer {
+            Transfer::Sdr => 0,
+            Transfer::Pq => 1,
+            Transfer::Hlg => 2,
+        })?;
         let q = if by_pass { self.begin_query() } else { None };
         self.upload(scene, &plan);
         let ground = ground::ground(scene, |t| self.pictures.get(&t).is_some_and(|p| p.opaque));

@@ -333,6 +333,102 @@ pub fn add_shape_vertices(shapes: &[Shape], out: &mut Vec<f32>) {
     }
 }
 
+/// The number the candidates' shader takes for a quad of one colour (a shadow's interior):
+/// no [`Kind`] of the scene's, only a part of one (`crate::candidate`).
+pub const SOLID_CODE: f32 = 7.0;
+
+/// The part of a shadow where its shader gives its colour alone, as a rectangle (x0, y0, x1,
+/// y1, in the frame's pixels): inside the shadow's own outline by 0.4 of its spread, clear of
+/// its corners, and a pixel further in for the arithmetic. None where there is none worth a
+/// quad of its own (under 64 pixels a side), or for a shape that is no shadow.
+///
+/// The shader (`shaders.rs`, kind 1): `s = 1 - smoothstep(-0.4 spread, spread, d)` with `d`
+/// the distance to the outline of half size `size / 2 - spread`, so `s` is exactly 1 where
+/// `d <= -0.4 spread`. Clear of the corners `d` is the larger of the two distances to the
+/// sides (a capsule: the distance across it, short of its ends).
+pub fn shadow_interior(s: &Shape) -> Option<[f32; 4]> {
+    if s.kind != Kind::Shadow {
+        return None;
+    }
+    let spread = s.a.max(1.0);
+    let (hx, hy) = ((s.w * 0.5 - spread).max(1.0), (s.h * 0.5 - spread).max(1.0));
+    let least = hx.min(hy);
+    let r = s.radius.min(least);
+    let inset = 0.4 * spread + 1.0;
+    let (x, y) = if r > 0.95 * least {
+        // a capsule: short of each end's curve along it, 0.4 spread inside across it
+        let len = hx.max(hy);
+        let along = len - (1.18 * r).min(len) - 1.0;
+        let across = r - inset;
+        if hx >= hy {
+            (along, across)
+        } else {
+            (across, along)
+        }
+    } else {
+        // clear of the corners along the longer side, 0.4 spread inside along the other
+        let clear = inset.max(r + 1.0);
+        if hx >= hy {
+            (hx - clear, hy - inset)
+        } else {
+            (hx - inset, hy - clear)
+        }
+    };
+    if !(x >= 32.0 && y >= 32.0) {
+        return None;
+    }
+    let (cx, cy) = (s.x + s.w * 0.5, s.y + s.h * 0.5);
+    Some([cx - x, cy - y, cx + x, cy + y])
+}
+
+/// The rectangles a shape's quad is made of round `hole` (inside it): above, left, right,
+/// below, each with something to it.
+pub fn round_hole(s: &Shape, hole: [f32; 4]) -> Vec<[f32; 4]> {
+    let (x0, y0, x1, y1) = (s.x, s.y, s.x + s.w, s.y + s.h);
+    [
+        [x0, y0, x1, hole[1]],
+        [x0, hole[1], hole[0], hole[3]],
+        [hole[2], hole[1], x1, hole[3]],
+        [x0, hole[3], x1, y1],
+    ]
+    .into_iter()
+    .filter(|r| r[2] > r[0] && r[3] > r[1])
+    .collect()
+}
+
+/// Two triangles for the part `part` (x0, y0, x1, y1) of a shape's quad, after what `out`
+/// holds: every attribute as the whole quad would have it there (its place in the quad, the
+/// picture's coordinates), so the shader works out the same shape; `code` in place of the
+/// kind's number where one is given.
+pub fn add_shape_part(s: &Shape, part: [f32; 4], code: Option<f32>, out: &mut Vec<f32>) {
+    let [u0, v0, u1, v1] = s.pic.map_or([0.0, 0.0, 1.0, 1.0], |p| p.uv);
+    let local = |v: f32, from: f32, size: f32| if size != 0.0 { (v - from) / size } else { 0.0 };
+    for (cx, cy) in CORNERS {
+        let x = part[0] + cx * (part[2] - part[0]);
+        let y = part[1] + cy * (part[3] - part[1]);
+        let (lx, ly) = (local(x, s.x, s.w), local(y, s.y, s.h));
+        out.extend_from_slice(&[
+            x,
+            y,
+            lx,
+            ly,
+            s.w,
+            s.h,
+            s.radius,
+            code.unwrap_or_else(|| s.kind.code()),
+            s.a,
+            s.b,
+            s.color[0],
+            s.color[1],
+            s.color[2],
+            s.color[3],
+            s.opacity,
+            u0 + lx * (u1 - u0),
+            v0 + ly * (v1 - v0),
+        ]);
+    }
+}
+
 /// The glyphs' two triangles each, the atlas coordinates normalised by its size.
 #[cfg(test)]
 pub fn glyph_vertices(glyphs: &[GlyphQuad], atlas: (u32, u32), out: &mut Vec<f32>) {
@@ -366,6 +462,64 @@ pub fn add_glyph_vertices(glyphs: &[GlyphQuad], atlas: (u32, u32), out: &mut Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shadow_s_interior_is_inside_its_outline_and_the_ring_and_it_make_the_quad() {
+        // a pane's shadow: 1000 x 600, 40 of spread, corners of 30
+        let s = Shape::new(Kind::Shadow, 100.0, 50.0, 1000.0, 600.0, 30.0).params(40.0, 0.0);
+        let i = shadow_interior(&s).expect("an interior");
+        // 0.4 spread inside the outline (itself a spread inside the quad), clear of the
+        // corners along the longer side
+        assert!(
+            i[1] >= 50.0 + 40.0 + 16.0 && i[3] <= 650.0 - 40.0 - 16.0,
+            "{i:?}"
+        );
+        assert!(
+            i[0] >= 100.0 + 40.0 + 30.0 && i[2] <= 1100.0 - 40.0 - 30.0,
+            "{i:?}"
+        );
+        // most of the quad
+        let share = (i[2] - i[0]) * (i[3] - i[1]) / (1000.0 * 600.0);
+        assert!(share > 0.6, "{share}");
+        // the ring and the interior tile the quad: no gap, no overlap
+        let ring = round_hole(&s, i);
+        assert_eq!(ring.len(), 4);
+        let area: f32 = ring.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
+        let whole = area + (i[2] - i[0]) * (i[3] - i[1]);
+        assert!((whole - 600_000.0).abs() < 1.0, "{whole}");
+        // a capsule keeps clear of its ends; a small shadow and another kind have none
+        let c = Shape::new(Kind::Shadow, 0.0, 0.0, 900.0, 200.0, 100.0).params(10.0, 0.0);
+        let i = shadow_interior(&c).expect("a capsule's");
+        assert!(
+            i[0] > 100.0 && i[2] < 800.0 && i[1] > 10.0 && i[3] < 190.0,
+            "{i:?}"
+        );
+        let small = Shape::new(Kind::Shadow, 0.0, 0.0, 120.0, 120.0, 8.0).params(30.0, 0.0);
+        assert_eq!(shadow_interior(&small), None);
+        let fill = Shape::new(Kind::Fill, 0.0, 0.0, 900.0, 600.0, 8.0);
+        assert_eq!(shadow_interior(&fill), None);
+    }
+
+    #[test]
+    fn a_part_of_a_quad_carries_the_whole_quad_s_attributes_at_its_corners() {
+        let s = Shape::new(Kind::Shadow, 10.0, 20.0, 100.0, 50.0, 12.0)
+            .params(8.0, 0.0)
+            .color([0.1, 0.2, 0.3, 0.4])
+            .opacity(0.5);
+        let (mut whole, mut part) = (Vec::new(), Vec::new());
+        shape_vertices(&[s], &mut whole);
+        // the whole quad as a part: the same vertices
+        add_shape_part(&s, [10.0, 20.0, 110.0, 70.0], None, &mut part);
+        assert_eq!(whole, part);
+        // its right half, as one colour: half way across at its left corners
+        part.clear();
+        add_shape_part(&s, [60.0, 20.0, 110.0, 70.0], Some(SOLID_CODE), &mut part);
+        assert_eq!(part.len(), 6 * SHAPE_FLOATS);
+        assert_eq!(&part[0..4], &[60.0, 20.0, 0.5, 0.0]);
+        assert_eq!(part[7], SOLID_CODE);
+        assert_eq!(&part[4..7], &whole[4..7]);
+        assert_eq!(&part[8..15], &whole[8..15]);
+    }
 
     #[test]
     fn a_shape_is_two_triangles_of_whole_vertices() {
