@@ -3231,3 +3231,10 @@ for a new session now says `CLAUDE.md` is already loaded.
   is work (78 and 40 wake-ups in 2 s to 0). 1868 tests pass. Their effect on the Pi is unmeasured.
 - Logs: 2026-12-20-pi-ui-perf-facts.md, -v3d-shaderdb.md, -v3d-performance-reference.md,
   -core-background-threads.md.
+- os-dev e031dd3, new package `tern-clocks`: v3d stays powered 5 s after its last job (was 50 ms;
+  a udev rule, when the driver binds); `ondemand` samples every 10 ms with threshold 25 (100 ms
+  and 50). Checked against the box's counts: the ui thread's CPU is about 1.5 ms a frame (29.6 s
+  over 20279 frames), so an ordinary frame doesn't raise the clock, one with 2.5 ms or more of
+  work in 10 ms does, in 10 to 20 ms, held 0.5 s. Not run on the Pi; no power figure. Open, only
+  if stutter is left on the box: a lower threshold, or the `performance` governor.
+  Log: 2026-12-20-os-clocks.md.
