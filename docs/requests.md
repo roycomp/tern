@@ -916,3 +916,8 @@ After trying image `bac9910-home`:
   render once and maybe just use the glass elements to reveal the blurred version. Also do point 1:
   merged backdrops." (Ship `merged`; build Settings' turn with one blurred background, off until the
   user has seen before/after pictures.)
+
+## 2026-12-20 — Work that needs no testing in person
+
+- "Let's focus on things we can do without needing me to test in person" (the wizard's page turn from the box's figures, the flaky Explore test, the
+  batched review).
