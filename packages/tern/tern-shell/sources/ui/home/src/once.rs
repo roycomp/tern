@@ -26,6 +26,13 @@
 //! - the pane's glass is drawn in parts ([`parts`]): its rim by the glass's program, its
 //!   flat inside by a small one (`shaders::glass_inside_fs`).
 //!
+//! The setup wizard's turns onto Settings' pane and off it (`once-wizard`) fade Home's bars
+//! too, at a share of their own ([`Turning::over`]): what is beneath is then one layer over
+//! another at two opacities, which is four pictures mixed bilinearly ([`Picture::share`]):
+//! the ground alone (not made where it is the generated background, black), with the bars,
+//! with the page, with both. The page's pictures are wanted while the wizard hides it, so
+//! that they are there when it is blurred ahead.
+//!
 //! What differs from the shipped frames, all of it inside the pane's glass: the blurred
 //! page fades as one picture (the shipped way fades each of its shapes, which shows where
 //! they overlap), the bars are blurred as they were when the turn was prepared, and values
@@ -49,10 +56,12 @@ pub fn region(scene: &Scene, turn: &Turn) -> Rect {
 }
 
 /// What lies beneath the pane, as a frame of its own: the ground, the page (or not) and
-/// what stays over it.
-pub fn beneath(scene: &Scene, turn: &Turn, page: bool) -> Scene {
+/// what stays over it (or not).
+pub fn beneath(scene: &Scene, turn: &Turn, page: bool, over: bool) -> Scene {
     let mut layers = if page { turn.page.clone() } else { Vec::new() };
-    layers.extend(turn.over.iter().cloned());
+    if over {
+        layers.extend(turn.over.iter().cloned());
+    }
     Scene {
         layers,
         turn: None,
@@ -136,6 +145,71 @@ pub struct Marks {
     pub folded: bool,
     /// How far the turn is.
     pub s: f32,
+    /// The shares the page and what is over it show at ([`Turning`]), and whether what is
+    /// over the page fades too ([`Turn::over_fades`]: four pictures, else two).
+    pub page: f32,
+    pub over: f32,
+    pub fades: bool,
+    /// The ground is the generated background alone, black: its picture is not made, and
+    /// adds nothing to the mix.
+    pub black: bool,
+}
+
+/// The four pictures of what is beneath the pane, by what each holds over the ground: the
+/// ground alone, with what is over the page, with the page, with both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Ground,
+    Over,
+    Page,
+    Both,
+}
+
+impl Picture {
+    pub const ALL: [Picture; 4] = [Picture::Ground, Picture::Over, Picture::Page, Picture::Both];
+
+    /// Its place in [`Picture::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Picture::Ground => 0,
+            Picture::Over => 1,
+            Picture::Page => 2,
+            Picture::Both => 3,
+        }
+    }
+
+    /// Whether it holds the page, and what is over it.
+    pub fn holds(self) -> (bool, bool) {
+        match self {
+            Picture::Ground => (false, false),
+            Picture::Over => (false, true),
+            Picture::Page => (true, false),
+            Picture::Both => (true, true),
+        }
+    }
+
+    /// Its share of what is beneath the pane when the page shows at `page` of its opacity
+    /// and what is over it at `over`: one layer over another at those opacities is the four
+    /// pictures mixed bilinearly (each layer's colour and coverage enter once, times its
+    /// opacity), and the blur is linear, so their blurred pictures mix the same way.
+    pub fn share(self, page: f32, over: f32) -> f32 {
+        let (p, o) = (page.clamp(0.0, 1.0), over.clamp(0.0, 1.0));
+        match self {
+            Picture::Ground => (1.0 - p) * (1.0 - o),
+            Picture::Over => (1.0 - p) * o,
+            Picture::Page => p * (1.0 - o),
+            Picture::Both => p * o,
+        }
+    }
+}
+
+/// The pictures a turn mixes: where what is over the page stays, the two that hold it.
+pub fn pictures(turn: &Turn) -> &'static [Picture] {
+    if turn.over_fades {
+        &Picture::ALL
+    } else {
+        &[Picture::Over, Picture::Both]
+    }
 }
 
 /// The marks of a frame of the turn; none where the frame is not what a turn's is (it is
@@ -230,6 +304,10 @@ pub fn marks(scene: &Scene, plan: &Plan, now: Turning) -> Option<Marks> {
         under: (1.0 - cover) * dim * shade,
         folded,
         s: now.s,
+        page: now.page,
+        over: now.over,
+        fades: false,
+        black: false,
     })
 }
 

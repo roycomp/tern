@@ -34,17 +34,35 @@
 //!   scrim is folded into what it darkens, and the pane's glass is drawn in two parts, its
 //!   rim by the glass's program and its flat inside by a small one. The frames of the turn
 //!   differ a little from the shipped ones; the frame at rest is drawn the shipped way.
+//! - `once-wizard` (2026-12-20, round 5): the same for the setup wizard's turns onto
+//!   Settings' pane and off it (Continue on the TV, Back from its first part, on to SSH
+//!   from its last), where Home's page and its bars fade beneath the pane at shares of
+//!   their own: up to four pictures blurred ahead (with and without the page, with and
+//!   without the bars) mixed bilinearly. On the build machine 21 of 15399 frames differ,
+//!   all of the turn onto Settings' pane, inside the pane's glass, by 2 of 255 at most.
+//! - `parts` (2026-12-20, round 5): a box-like glass's flat inside drawn by the small
+//!   program in every frame, its rim by the glass's, under scissors, from the shape's own
+//!   vertices: the same arithmetic, but on the build machine 783 of 15387 frames differ by
+//!   1 of 255 (1567 pixels in all, at most 14 in a frame). What it saves on V3D is the
+//!   question: `interior` (a short way in the same program) saved 0.7 ms of 17.8.
 
 /// Which candidates a renderer draws with. The default, none, is the shipped way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Candidate {
     pub once: bool,
+    /// `once` for the setup wizard's turns between its own pane and Settings' (Home's page
+    /// and bars fading beneath at shares of their own): `crate::once`.
+    pub once_wizard: bool,
+    /// A box-like glass's flat inside drawn by a small program of its own in every frame
+    /// (`render::flat_inside`), its rim by the glass's: the same arithmetic, but not the
+    /// same pixels on every driver.
+    pub parts: bool,
 }
 
 #[cfg(test)]
 impl Candidate {
     /// The candidates and what each is called in `AUDIT_CANDIDATE`.
-    pub const NAMES: [&'static str; 1] = ["once"];
+    pub const NAMES: [&'static str; 3] = ["once", "once-wizard", "parts"];
 
     /// From names joined by `+`; `shipped` or nothing: none.
     pub fn parse(names: &str) -> Result<Candidate, String> {
@@ -52,6 +70,8 @@ impl Candidate {
         for name in names.split('+').map(str::trim).filter(|n| !n.is_empty()) {
             match name {
                 "once" => c.once = true,
+                "once-wizard" => c.once_wizard = true,
+                "parts" => c.parts = true,
                 "shipped" => {}
                 other => {
                     return Err(format!(
@@ -66,10 +86,14 @@ impl Candidate {
 
     /// Its names joined by `+`; `shipped` for none.
     pub fn name(&self) -> String {
-        let names: Vec<&str> = [(self.once, "once")]
-            .into_iter()
-            .filter_map(|(on, name)| on.then_some(name))
-            .collect();
+        let names: Vec<&str> = [
+            (self.once, "once"),
+            (self.once_wizard, "once-wizard"),
+            (self.parts, "parts"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
         if names.is_empty() {
             "shipped".to_string()
         } else {

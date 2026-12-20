@@ -77,11 +77,11 @@ use crate::frost::blur_plan;
 use crate::glass;
 use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
-use crate::once::{self, Marks};
+use crate::once::{self, Marks, Picture as Beneath};
 use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
     Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shape,
-    VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices, shape_vertices,
+    Turn, VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices, shape_vertices,
 };
 use crate::shaders::{self, Group};
 use crate::still::{self, Still, Use};
@@ -183,13 +183,10 @@ impl Prog {
 
 /// What the candidate `once` keeps for a pane's turn (`crate::once`).
 struct Once {
-    /// What lies beneath the pane, blurred as its glass samples it, with the page there and
-    /// with it gone, each with what it holds (`once::sigs`; none: nothing yet).
-    with: (Target, Option<u64>),
-    without: (Target, Option<u64>),
-    /// The glass's flat inside, a program a curve of the output
-    /// (`shaders::glass_inside_fs`), made when a turn is first prepared through it.
-    inside: [Option<Prog>; 3],
+    /// What lies beneath the pane, blurred as its glass samples it: the pictures of
+    /// `once::Beneath::ALL` that a turn mixes, each made when first wanted, with what it
+    /// holds (`once::sigs`; none: nothing yet).
+    held: [Option<(Target, Option<u64>)>; 4],
     /// A frame of the turn's own vertices: the pane's glass in parts (its rim's four
     /// strips, then its inside), then the scrim's four strips round that inside.
     mesh: Mesh,
@@ -197,11 +194,14 @@ struct Once {
 }
 
 /// The programs that draw through one curve of the output (0 sRGB, 1 PQ, 2 HLG; the curve a
-/// constant in each, `shaders::with_transfer`): the shapes' by group of kinds, the plain
-/// one and the text's.
+/// constant in each, `shaders::with_transfer`): the shapes' by group of kinds, the glass's
+/// flat inside, the plain one and the text's.
 struct Curve {
     /// The shapes' program for each group, by `Group::index`.
     groups: Vec<Prog>,
+    /// A box-like glass's flat inside (`shaders::glass_inside_fs`): drawn by it where the
+    /// glass's own program would draw the very same pixels ([`flat_inside`]).
+    inside: Prog,
     plain: Prog,
     text: Prog,
 }
@@ -214,8 +214,10 @@ impl Curve {
         }
         let text = progs.pop()?;
         let plain = progs.pop()?;
+        let inside = progs.pop()?;
         Some(Curve {
             groups: progs,
+            inside,
             plain,
             text,
         })
@@ -223,7 +225,9 @@ impl Curve {
 
     /// Its programs in their order.
     fn progs(&self) -> impl Iterator<Item = &Prog> {
-        self.groups.iter().chain([&self.plain, &self.text])
+        self.groups
+            .iter()
+            .chain([&self.inside, &self.plain, &self.text])
     }
 }
 
@@ -249,8 +253,9 @@ impl FirstDraw {
     }
 }
 
-/// The programs of a curve: its groups', then the plain one, then the text's.
-const CURVE_PROGS: usize = Group::ALL.len() + 2;
+/// The programs of a curve: its groups', then the glass's flat inside, the plain one and the
+/// text's.
+const CURVE_PROGS: usize = Group::ALL.len() + 3;
 /// The curves' names, for the log.
 const CURVES: [&str; 3] = ["sRGB", "PQ", "HLG"];
 
@@ -267,6 +272,16 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
             Ok((p, name))
         }
         None if i == Group::ALL.len() => {
+            let name = format!("{curve} glass inside").to_lowercase();
+            let fs = shaders::glass_inside_fs(transfer);
+            let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_blur", "u_pic"])?;
+            // the normal's z, given at run time so that the compiler can't fold the
+            // light's `normalize` the glass's own program computes (`glass_inside_fs`)
+            p.program.bind();
+            p.program.set_float(p.weight, 1.0);
+            Ok((p, name))
+        }
+        None if i == Group::ALL.len() + 1 => {
             let name = format!("{curve} plain").to_lowercase();
             let fs = shaders::with_transfer(shaders::PLAIN_FS, transfer);
             let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_pic"])?;
@@ -279,6 +294,20 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
             Ok((p, name))
         }
     }
+}
+
+/// The pixels of a target `fb` big (x0, y0, x1, y1, the last exclusive) where glass shape
+/// `s` is flat: past its corners and the lens's soft zone, where its own program comes to
+/// what the small one computes (`shaders::glass_inside_fs`: one sample, the material, no
+/// outline and no lens), so the small one draws them. None for glass that samples nothing
+/// (`b`), a capsule, or one too small to have an inside.
+fn flat_inside(s: &Shape, fb: (u32, u32)) -> Option<[u32; 4]> {
+    if s.kind != Kind::Glass || s.b >= 0.5 || s.opacity <= 0.0 {
+        return None;
+    }
+    let inset = shaders::glass_inside_inset(s.w, s.h, s.radius)?;
+    let (_, px) = once::snapped(once::parts(s, inset).1, fb);
+    (px[2] > px[0] && px[3] > px[1]).then_some(px)
 }
 
 /// A run of a draw call's vertices drawn with one program: a run of shapes of one group, or
@@ -1439,12 +1468,33 @@ impl Renderer {
                 if let Some(s) = &self.trilinear {
                     s.bind(true);
                 }
+                let base = segs.first().map_or(0, |s| s.first);
                 for seg in segs {
                     let Some((first, count)) = within(seg) else {
                         continue;
                     };
                     self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost, seg.group);
-                    self.shapes.draw_range(first, count);
+                    if !frame || seg.group != Some(Group::Glass) || !self.candidate.parts {
+                        self.shapes.draw_range(first, count);
+                        continue;
+                    }
+                    // glass into the frame (or its still copy, drawn as the frame is: no
+                    // scissor set): a box-like one with a flat inside in parts
+                    let mut from = first;
+                    for v in (first..first + count).step_by(6) {
+                        let shape = layer.shapes.get(first_shape + (v - base) / 6);
+                        let Some(px) = shape.and_then(|s| flat_inside(s, fb)) else {
+                            continue;
+                        };
+                        if v > from {
+                            self.shapes.draw_range(from, v - from);
+                        }
+                        self.glass_in_parts(v, px, fb, transfer, layer.alpha, fade, scene.frost);
+                        from = v + 6;
+                    }
+                    if from < first + count {
+                        self.shapes.draw_range(from, first + count - from);
+                    }
                 }
                 if let Some(s) = &self.trilinear {
                     s.bind(false);
@@ -1469,6 +1519,44 @@ impl Renderer {
         }
         // a run is a draw call
         add(&self.counts.draws, segs.len().max(1) as u32);
+    }
+
+    /// The glass shape whose six vertices begin at `v` in the frame's buffer, in two parts
+    /// over the frame `fb` big: its rim by the glass's program (bound, with the draw's
+    /// uniforms) under four scissors round `px` ([`flat_inside`]), and its flat inside by
+    /// the curve's small program under a scissor over `px`. Both draw the whole shape's
+    /// vertices, so each pixel's inputs are what the shape drawn whole gives it; the glass's
+    /// program is bound again after.
+    #[allow(clippy::too_many_arguments)]
+    fn glass_in_parts(
+        &self,
+        v: usize,
+        px: [u32; 4],
+        fb: (u32, u32),
+        transfer: i32,
+        alpha: f32,
+        fade: (f32, f32),
+        frost: f32,
+    ) {
+        for r in once::outside(px, fb) {
+            if r.2 > 0 && r.3 > 0 {
+                self.gl.scissor(Some(r));
+                self.shapes.draw_range(v, 6);
+                add(&self.counts.draws, 1);
+            }
+        }
+        if let Some(p) = self.curve(transfer).map(|c| &c.inside) {
+            p.program.bind();
+            p.set_fb(fb);
+            p.set_layer(alpha, fade);
+            p.set_frost(frost);
+            let [x0, y0, x1, y1] = px;
+            self.gl.scissor(Some((x0, y0, x1 - x0, y1 - y0)));
+            self.shapes.draw_range(v, 6);
+            add(&self.counts.draws, 1);
+        }
+        self.gl.scissor(None);
+        self.shape_uniforms(fb, transfer, alpha, fade, frost, Some(Group::Glass));
     }
 
     /// Capture `k` of `plan` made over `region`: the ground and the draws beneath it drawn
@@ -1562,7 +1650,13 @@ impl Renderer {
                 // that needs one
                 self.levels[k].kept = None;
                 let mut h = std::hash::DefaultHasher::new();
-                std::hash::Hash::hash(&(m.s.to_bits(), m.dim.to_bits(), self.turn_held()), &mut h);
+                std::hash::Hash::hash(
+                    &(
+                        [m.s, m.dim, m.page, m.over].map(f32::to_bits),
+                        self.turn_held(),
+                    ),
+                    &mut h,
+                );
                 sigs.push(std::hash::Hasher::finish(&h));
                 continue;
             }
@@ -1578,53 +1672,107 @@ impl Renderer {
         sigs
     }
 
-    /// What the turn's two blurred pictures hold.
-    fn turn_held(&self) -> (Option<u64>, Option<u64>) {
-        self.once
-            .as_ref()
-            .map_or((None, None), |o| (o.with.1, o.without.1))
+    /// What the turn's blurred pictures hold, by `once::Picture::index`.
+    fn turn_held(&self) -> [Option<u64>; 4] {
+        self.once.as_ref().map_or([None; 4], |o| {
+            o.held
+                .each_ref()
+                .map(|h| h.as_ref().and_then(|(_, sig)| *sig))
+        })
     }
 
-    /// The marks of a frame of a pane's turn that the candidate `once` draws from its two
-    /// blurred pictures (`crate::once`); none: the frame is drawn as it is.
+    /// Whether the ground beneath `scene` is the generated background alone, black.
+    fn black_ground(&self, scene: &Scene) -> bool {
+        let g = ground::ground(scene, |t| self.pictures.get(&t).is_some_and(|p| p.opaque));
+        matches!(g.sheets.as_slice(), [(Sheet::Generated, o)] if *o >= 1.0)
+    }
+
+    /// The pictures `turn` mixes (but the ground's where it is black: it adds nothing) and
+    /// what each is to hold.
+    fn turn_wants(&self, scene: &Scene, turn: &Turn) -> Vec<(Beneath, u64)> {
+        let (with, without) = once::sigs(scene, turn);
+        let black = self.black_ground(scene);
+        once::pictures(turn)
+            .iter()
+            .copied()
+            .filter(|p| !(black && *p == Beneath::Ground))
+            .map(|p| (p, if p.holds().0 { with } else { without }))
+            .collect()
+    }
+
+    /// The marks of a frame of a pane's turn that the candidates `once` and `once-wizard`
+    /// draw from blurred pictures made ahead (`crate::once`); none: the frame is drawn as
+    /// it is.
     fn turning(&self, scene: &Scene, plan: &Plan, transfer: usize) -> Option<Marks> {
-        if !self.candidate.once {
+        if !self.candidate.once && !self.candidate.once_wizard {
             return None;
         }
         let turn = scene.turn.as_deref()?;
         let now = turn.now?;
-        let o = self.once.as_ref()?;
-        let (with, without) = once::sigs(scene, turn);
-        if o.with.1 != Some(with) || o.without.1 != Some(without) {
+        let held = self.turn_held();
+        let wants = self.turn_wants(scene, turn);
+        if wants.iter().any(|(p, sig)| held[p.index()] != Some(*sig)) {
             return None;
         }
-        o.inside.get(transfer)?.as_ref()?;
+        self.curves.get(transfer)?.as_ref()?;
         self.generated.as_ref()?;
-        once::marks(scene, plan, now).filter(|m| m.level <= self.levels.len())
+        let black = !wants.iter().any(|(p, _)| *p == Beneath::Ground);
+        once::marks(scene, plan, now)
+            .filter(|m| m.level <= self.levels.len())
+            .map(|m| Marks {
+                fades: turn.over_fades,
+                black,
+                ..m
+            })
     }
 
     /// What the pane's glass samples in a frame of its turn, into capture `k`'s target: the
-    /// picture without the page and the one with it, each at its share (the page shows at
-    /// `1 - s`), both darkened as the scrim darkens. A pass at a quarter of the frame's
-    /// size.
+    /// pictures each at its share, darkened as the scrim darkens. Settings' own turn: the
+    /// one without the page and the one with it (the page shows at `1 - s`); the wizard's:
+    /// four (`once::Picture::share`). A pass at a quarter of the frame's size.
     fn lay_turn(&self, k: usize, m: &Marks) {
         let (Some(o), Some(level)) = (self.once.as_ref(), self.levels.get(k)) else {
             return;
         };
+        let tex = |p: Beneath| o.held[p.index()].as_ref().map(|(t, _)| &t.tex);
         level.target.fbo.bind();
         self.gl.scissor(None);
         self.gl.blend(false);
-        o.without.0.tex.bind();
-        self.plain_uniforms(0, 1.0, (0.0, 0.0));
-        self.full.draw();
-        // the one with the page added at its share, to the other's share of what is there
-        self.gl.blend_under(m.dim * m.s);
-        o.with.0.tex.bind();
-        self.plain_uniforms(0, m.dim * (1.0 - m.s), (0.0, 0.0));
-        self.full.draw();
+        if !m.fades {
+            if let (Some(without), Some(with)) = (tex(Beneath::Over), tex(Beneath::Both)) {
+                without.bind();
+                self.plain_uniforms(0, 1.0, (0.0, 0.0));
+                self.full.draw();
+                // the one with the page added at its share, to the other's share of what
+                // is there
+                self.gl.blend_under(m.dim * m.s);
+                with.bind();
+                self.plain_uniforms(0, m.dim * (1.0 - m.s), (0.0, 0.0));
+                self.full.draw();
+                add(&self.counts.draws, 2);
+            }
+        } else {
+            // the first laid as it is at its share, each after it added at its own
+            let mut first = true;
+            for p in Beneath::ALL {
+                if m.black && p == Beneath::Ground {
+                    continue;
+                }
+                let Some(t) = tex(p) else {
+                    continue;
+                };
+                if !first {
+                    self.gl.blend_under(1.0);
+                }
+                first = false;
+                t.bind();
+                self.plain_uniforms(0, m.dim * p.share(m.page, m.over), (0.0, 0.0));
+                self.full.draw();
+                add(&self.counts.draws, 1);
+            }
+        }
         self.gl.blend(false);
         level.target.tex.make_mipmaps();
-        add(&self.counts.draws, 2);
         add(&self.counts.passes, 1);
     }
 
@@ -1715,11 +1863,7 @@ impl Renderer {
                 Some(Group::Glass),
             );
             o.mesh.draw_range(0, 24);
-            let inside = usize::try_from(transfer)
-                .ok()
-                .and_then(|t| o.inside.get(t))
-                .and_then(Option::as_ref);
-            if let Some(p) = inside {
+            if let Some(p) = self.curve(transfer).map(|c| &c.inside) {
                 self.gl.blend_under(m.under);
                 p.program.bind();
                 p.set_fb(fb);
@@ -1744,10 +1888,13 @@ impl Renderer {
 
     /// The candidate `once`, ahead of a pane's turn (`crate::once`), with nothing moving:
     /// one thing made ready a call, the picture of what lies beneath the pane without the
-    /// page, the one with it, then the program for the glass's flat inside. `scene`: the
-    /// frame that shows, its turn in it. Whether more remains.
+    /// page, then the one with it (the glass's flat inside has its program with the curve's).
+    /// `scene`: the frame that shows, its turn in it. Whether more remains.
     fn prepare_turn(&mut self, scene: &Scene) -> Result<bool, String> {
-        if !self.candidate.once || !scene.blur || scene.backdrop != Backdrop::Background {
+        if !(self.candidate.once || self.candidate.once_wizard)
+            || !scene.blur
+            || scene.backdrop != Backdrop::Background
+        {
             return Ok(false);
         }
         let scene = &*self.seen(scene);
@@ -1758,30 +1905,28 @@ impl Renderer {
             return Ok(false);
         }
         if self.once.is_none() {
-            let target = |gl: &Rc<Gl>, format| {
-                Target::with_levels(gl, part(4), format, LEVELS).map(|t| t.cleared(gl))
-            };
             self.once = Some(Once {
-                with: (target(&self.gl, self.format)?, None),
-                without: (target(&self.gl, self.format)?, None),
-                inside: [None, None, None],
+                held: [None, None, None, None],
                 mesh: Mesh::new(&self.gl, &SHAPE_ATTRIBUTES),
                 scratch: Vec::new(),
             });
         }
-        let (with, without) = once::sigs(scene, turn);
         let held = self.turn_held();
-        // without the page first: the one with it is the frame that shows while the pane
-        // is away, and leaves the captures as that frame has them
-        let page = if held.1 != Some(without) {
-            Some(false)
-        } else if held.0 != Some(with) {
-            Some(true)
-        } else {
-            None
-        };
-        if let Some(page) = page {
-            let under = once::beneath(scene, turn, page);
+        // in their order: without the page first (`once::pictures`)
+        let next = self
+            .turn_wants(scene, turn)
+            .into_iter()
+            .find(|(p, sig)| held[p.index()] != Some(*sig));
+        if let Some((picture, sig)) = next {
+            if let Some(o) = self.once.as_mut()
+                && o.held[picture.index()].is_none()
+            {
+                let t =
+                    Target::with_levels(&self.gl, part(4), self.format, LEVELS)?.cleared(&self.gl);
+                o.held[picture.index()] = Some((t, None));
+            }
+            let (page, over) = picture.holds();
+            let under = once::beneath(scene, turn, page, over);
             let mut plan = levels::plan(&under);
             plan.truncate(self.levels.len());
             self.upload(&under, &plan);
@@ -1790,42 +1935,21 @@ impl Renderer {
             self.ensure_zero(&under, &ground)?;
             self.captures(&under, &plan, &ground, None);
             let region = once::region(scene, turn);
-            if let Some(o) = self.once.as_ref() {
-                let t = if page { &o.with.0 } else { &o.without.0 };
+            if let Some((t, _)) = self
+                .once
+                .as_ref()
+                .and_then(|o| o.held[picture.index()].as_ref())
+            {
                 self.capture_into(t, None, plan.draws.len(), &plan, &under, &ground, &region);
             }
-            if let Some(o) = self.once.as_mut() {
-                if page {
-                    o.with.1 = Some(with);
-                } else {
-                    o.without.1 = Some(without);
-                }
+            if let Some((_, held)) = self
+                .once
+                .as_mut()
+                .and_then(|o| o.held[picture.index()].as_mut())
+            {
+                *held = Some(sig);
             }
             self.gl.flush();
-            let _ = self.take_stats();
-            return Ok(true);
-        }
-        let t = match scene.transfer {
-            Transfer::Sdr => 0,
-            Transfer::Pq => 1,
-            Transfer::Hlg => 2,
-        };
-        if self.once.as_ref().is_some_and(|o| o.inside[t].is_none()) {
-            let fs = shaders::glass_inside_fs(i32::try_from(t).unwrap_or(0));
-            let p = Prog::build(
-                &self.gl,
-                "glass inside",
-                shaders::SHAPE_VS,
-                &fs,
-                &["u_blur", "u_pic"],
-            )?;
-            p.program.bind();
-            p.program.set_float(p.weight, 1.0);
-            self.prepare_first_draws()?;
-            self.first_draw(&p, FirstDraw::Shape);
-            if let Some(o) = self.once.as_mut() {
-                o.inside[t] = Some(p);
-            }
             let _ = self.take_stats();
             return Ok(true);
         }
@@ -2116,7 +2240,7 @@ impl Renderer {
             + self
                 .once
                 .as_ref()
-                .map_or(0, |o| o.with.0.bytes + o.without.0.bytes)
+                .map_or(0, |o| o.held.iter().flatten().map(|(t, _)| t.bytes).sum())
             + self
                 .levels
                 .iter()
@@ -2199,7 +2323,7 @@ impl Renderer {
         let Some(o) = &self.once else {
             return Ok(());
         };
-        for t in [&o.with.0, &o.without.0] {
+        for (t, _) in o.held.iter().flatten() {
             t.fbo.bind();
             let read = Readback::load(self.display.egl(), &self.gl)?;
             read.rgba(1, 1)?;

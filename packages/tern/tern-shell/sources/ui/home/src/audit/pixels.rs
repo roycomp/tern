@@ -386,22 +386,47 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 #[ignore = "the pictures of Settings' turn: run by name; it needs the machine's GL"]
 fn pictures() {
+    turn_pictures(
+        "once",
+        "Settings",
+        &[(true, 0.25), (true, 0.5), (true, 0.75), (false, 0.5)],
+        &["opening", "closing"],
+    );
+}
+
+/// The same of the setup wizard's turn onto Settings' pane (Continue on the TV), today's
+/// beside the candidate `once-wizard`'s, at a quarter, half and three quarters of its way.
+#[test]
+#[ignore = "the pictures of the wizard's turn: run by name; it needs the machine's GL"]
+fn wizard_pictures() {
+    turn_pictures(
+        "once-wizard",
+        "setup wizard",
+        &[(true, 0.25), (true, 0.5), (true, 0.75)],
+        &["tv", "back"],
+    );
+}
+
+/// The pictures of a turn of scenario `which`, today's beside `candidate`'s, at the points
+/// `wanted` (coming in, how far); each named after the way it went (`ways`: coming in,
+/// going) and how far, percent.
+fn turn_pictures(candidate: &str, which: &str, wanted: &[(bool, f32)], ways: &[&str; 2]) {
     let size = (1920u32, 1080u32);
     KEEP.set(Some(Keep {
         last: None,
-        wanted: vec![(true, 0.25), (true, 0.5), (true, 0.75), (false, 0.5)],
+        wanted: wanted.to_vec(),
         got: Vec::new(),
     }));
     let setup = Setup {
-        candidate: Candidate::parse("once").expect("the candidate"),
+        candidate: Candidate::parse(candidate).expect("the candidate"),
         ..Setup::new(Draws::Compared, size)
     };
-    run(setup, &["Settings"]).expect("the frames drawn (this needs the machine's GL)");
+    run(setup, &[which]).expect("the frames drawn (this needs the machine's GL)");
     let got = KEEP.take().map(|k| k.got).unwrap_or_default();
-    assert_eq!(got.len(), 4, "a frame at each point of the turn");
+    assert_eq!(got.len(), wanted.len(), "a frame at each point of the turn");
     for k in &got {
         assert!(k.turned, "drawn from what was blurred once");
-        let way = if k.opening { "opening" } else { "closing" };
+        let way = if k.opening { ways[0] } else { ways[1] };
         let name = format!("{way}-{:02.0}", k.s * 100.0);
         let whole = differ(&k.shipped, &k.candidate, size.0);
         // the difference, as large as it can be shown without its largest clipping
@@ -422,7 +447,7 @@ fn pictures() {
             .collect();
         for (what, px) in [
             ("today".to_string(), &k.shipped),
-            ("once".to_string(), &k.candidate),
+            (candidate.to_string(), &k.candidate),
             (format!("difference-x{factor}"), &diff),
         ] {
             let png = crate::png::encode(size.0, size.1, px).expect("a PNG");

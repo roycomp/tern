@@ -641,9 +641,17 @@ impl Pictures {
     pub fn resolve(&mut self, scene: &mut Scene) {
         self.frame += 1;
         let mut wanted = Vec::new();
+        // a pane's turn's page and what is over it, as the candidates `once` and
+        // `once-wizard` blur them ahead (`crate::once`): wanted though they don't show yet
+        // (none in what ships)
+        let turn = scene
+            .turn
+            .iter()
+            .flat_map(|t| t.page.iter().chain(t.over.iter()));
         let shapes = scene
             .layers
             .iter()
+            .chain(turn)
             .flat_map(|l| l.shapes.iter())
             .chain(scene.background.iter());
         for s in shapes {
@@ -665,6 +673,11 @@ impl Pictures {
         };
         for l in &mut scene.layers {
             l.shapes = l.shapes.iter().filter_map(fit).collect();
+        }
+        if let Some(t) = scene.turn.as_mut() {
+            for l in t.page.iter_mut().chain(t.over.iter_mut()) {
+                l.shapes = l.shapes.iter().filter_map(fit).collect();
+            }
         }
         scene.background = scene.background.iter().filter_map(fit).collect();
     }

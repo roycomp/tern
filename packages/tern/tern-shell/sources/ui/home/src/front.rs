@@ -1343,6 +1343,7 @@ impl Front {
     #[cfg(test)]
     pub(crate) fn set_candidate(&mut self, c: crate::candidate::Candidate) {
         self.view.once = c.once;
+        self.view.once_wizard = c.once_wizard;
         self.dirty = true;
     }
 
@@ -1542,7 +1543,7 @@ impl Front {
         }
         self.turn_rest = false;
         if let Some(t) = scene.turn.as_mut().filter(|t| t.now.is_some()) {
-            let moving = !self.view.settings.settled();
+            let moving = !self.view.settings.settled() || !self.view.wiz.shown.settled();
             if moving || self.turn_moved {
                 self.turn_rest = !moving;
             } else {

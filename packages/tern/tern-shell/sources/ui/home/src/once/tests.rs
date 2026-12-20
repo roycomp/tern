@@ -141,9 +141,9 @@ fn the_layout_says_the_turn_only_for_the_candidate_and_where_settings_may_turn()
         shown, rest.layers,
         "the page, then the bars: the frame's own layers"
     );
-    assert_eq!(beneath(&rest, turn, true).layers, rest.layers);
-    assert_eq!(beneath(&rest, turn, false).layers, turn.over);
-    assert_eq!(beneath(&rest, turn, true).turn, None);
+    assert_eq!(beneath(&rest, turn, true, true).layers, rest.layers);
+    assert_eq!(beneath(&rest, turn, false, true).layers, turn.over);
+    assert_eq!(beneath(&rest, turn, true, true).turn, None);
     // the frame is the shipped one but for what it says of the turn
     let mut plain = rest.clone();
     plain.turn = None;
