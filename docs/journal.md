@@ -3333,3 +3333,13 @@ for a new session now says `CLAUDE.md` is already loaded.
   the 16.7 ms of a flip; with both candidates perhaps 18 and 15 (estimates, not measured).
 - Checked by the main session: lock 0 of 15387 differ, 1926 tests pass. Not on the Pi yet.
 - Log: 2026-12-20-ui-perf-round3.md (with the Pi's checklist).
+
+## 2026-12-20 — Batched review of d2845aa..3116ffc
+
+- tern-reviewer: 0 must, 5 should, 9 nits (log 2026-12-20-review-batch-ui-perf-2.md). Last reviewed
+  commit: 3116ffc. Sound: the still copy is never stale, the remembered uniforms, the first review's
+  five points, the build options.
+- With ui-dev, before the next image: the loop turning every 4 ms while a file plays, the ui thread
+  spinning until all programs are made, no picture uploaded ahead once 192 MB have been drawn (the
+  lag of the user's request would come back after about twenty heroes), cancelled asks not counted.
+- Fixed here: a hardware detail in round 2's entry.
