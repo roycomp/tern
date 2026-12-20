@@ -833,8 +833,8 @@ a logo never shows without its shadow. Each is
 uploaded to the GPU at the start of a frame, **at most two a frame**, so a row scrolling
 never waits on many; each upload is timed and the `gpu-home:` line says how many, their
 times, the most in one frame, the textures' memory and how many were let go. Textures are
-kept within **192 MB**, the least recently drawn let go first (never one drawn in this
-frame). "Being fetched" waits for the core's word that it is ready; "none" isn't asked
+kept within **192 MB**: those go first that were longest neither drawn nor near the focus,
+then what is near (never one drawn in this frame). "Being fetched" waits for the core's word that it is ready; "none" isn't asked
 again until the item changes (matched again); "busy" is asked again a second later. The
 pictures come premultiplied and are drawn so.
 
@@ -856,8 +856,11 @@ and on the GPU before the hero shows them (`Home::near`, `layout::near_keys`,
   the layout itself, unseen, as before.
 - **After what is seen.** What a frame wants is asked first and has six of the eight
   requests to itself: at most two pictures ahead are with the core or the pictures' thread at
-  a time. What a frame wants is uploaded as before (two a frame); a picture ahead goes up
-  one at a time and never in a round that uploads what a frame wants.
+  a time, those no longer waited for counted until their answer comes (the core and the
+  thread go on working on them), so a held key never queues more than two decodes in front
+  of a frame's own and the title the focus rests on is asked at once. What a frame wants is
+  uploaded as before (two a frame); a picture ahead goes up one at a time, never in a round
+  that uploads what a frame wants and never while a picture a frame wanted waits to go up.
 - **At the pace the GPU allows.** An upload's cost is reckoned from the last eight uploads
   (the dearest of them, a megabyte; 1 ms a megabyte before any was timed). With nothing
   moving one picture ahead goes up a refresh, and only one taken to cost 12 ms at most (a
@@ -868,15 +871,19 @@ and on the GPU before the hero shows them (`Home::near`, `layout::near_keys`,
 - **Within a budget.** What is uploaded ahead and not yet drawn holds **64 MB** at most
   (seven 1920x1080 backdrops with their logos and posters; one 3840x2160 backdrop and three
   of 1920x1080), and a picture is asked ahead only while its largest possible size fits
-  beside what is ahead already (its real size is known once it comes). It is never
-  uploaded where the 192 MB would not hold it beside everything a frame ever drew: nothing
-  that was on screen is let go for a picture ahead, and what was uploaded ahead is the first
-  to go when a frame's own pictures need the room (what is no longer near, then the least
-  likely).
+  beside what is ahead already (its real size is known once it comes).
+- **In a full store** (its steady state: 192 MB are drawn full after some twenty heroes) a
+  picture ahead takes the place of the picture that was longest neither drawn nor near the
+  focus. Never of one the last frame drew, and never of one that is near now: the pictures
+  near the focus do not push one another out (where they do not all fit, the likeliest are
+  uploaded and the others wait decoded), and going back and forth between two titles
+  uploads nothing after the first time. When a frame's own pictures need room the same
+  order holds, and after it what is near goes: never drawn, the least likely first; then
+  the least recently drawn.
 - **No longer near, no longer waited for.** When the focus moves on, a picture that is not
   near any more and that no frame wanted is dropped: not asked if it was not yet, its
-  answer ignored when it comes, what was decoded freed. One already uploaded stays until its
-  room is needed.
+  answer ignored when it comes (and counted as asked until then), what was decoded freed.
+  One already uploaded stays until its room is needed.
 - **What changes on screen:** only when a picture first appears. One uploaded ahead shows
   whole in the first frame that draws it, as a picture drawn before does (a backdrop comes
   over the held one with the change's own cross-fade, a poster is there as it scrolls in).

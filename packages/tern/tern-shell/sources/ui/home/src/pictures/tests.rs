@@ -685,7 +685,8 @@ fn a_picture_ahead_is_uploaded_alone_when_there_is_time_and_shows_whole_when_rea
 }
 
 #[test]
-fn what_is_uploaded_ahead_keeps_to_its_allowance_and_lets_go_nothing_ever_drawn() {
+fn what_is_uploaded_ahead_keeps_to_its_allowance_and_takes_the_place_of_what_was_longest_of_no_use()
+{
     let lib = FakeLibrary::new();
     let backdrop = 1280 * 720 * 4u64;
     let poster = 342 * 513 * 4u64;
@@ -737,21 +738,345 @@ fn what_is_uploaded_ahead_keeps_to_its_allowance_and_lets_go_nothing_ever_drawn(
     assert_eq!(gone.len(), 1);
     assert_eq!(p.fade(ahead[1], NOW), 0.0, "the one uploaded ahead went");
     assert_eq!(p.bytes(), 3 * poster);
-    // and with the budget full of what was drawn, nothing more is uploaded ahead: the
-    // posters stay (a frame that draws none of them still does not lose them to it)
-    p.budgets(3 * poster + 1000, backdrop + 1000);
-    let mut s = scene_of(&[], (342.0, 513.0));
+    // the budget full of what was drawn: one ahead takes the place of what was longest of
+    // no use, never of a picture the last frame drew
+    p.budgets(3 * poster + backdrop + 1000, backdrop + 1000);
+    let mut s = scene_of(&[21, 31], (342.0, 513.0));
+    p.resolve(&mut s);
+    let mut s = scene_of(&[31], (342.0, 513.0));
     p.resolve(&mut s);
     p.ahead(&ahead[2..]);
     p.pump(NOW);
     assert_eq!(answer_all(&mut p, &lib), [32]);
-    assert!(!p.ahead_upload_within(100.0));
-    assert_eq!(p.upload_ahead(NOW, 100.0, |_, _, _| Ok(1.0)), None);
-    assert!(p.evict().is_empty());
-    assert_eq!(p.bytes(), 3 * poster);
-    for id in [11, 21, 31] {
+    assert!(p.upload_ahead(NOW, 100.0, |_, _, _| Ok(1.0)).is_some());
+    assert!(p.evict().is_empty(), "it fits: nothing goes");
+    p.budgets(2 * poster + backdrop + 1000, backdrop + 1000);
+    assert_eq!(p.evict().len(), 1);
+    assert_eq!(p.fade(key(11, (342, 513)), NOW + FADE_IN), 0.0, "11 went");
+    for id in [21, 31] {
         assert_eq!(p.fade(key(id, (342, 513)), NOW + FADE_IN), 1.0, "{id} kept");
     }
+    assert_eq!(p.fade(ahead[2], NOW), 1.0, "what is near stays");
+}
+
+/// A hero's picture of the tests below, small (a sixteenth of a backdrop's pixels).
+const HERO: (u16, u16) = (320, 180);
+const HERO_BYTES: u64 = 320 * 180 * 4;
+
+fn hero(title: u64) -> PicKey {
+    key(title, HERO)
+}
+
+/// The heroes near the focus on `title` of a long row, as Home lists them: its own, the
+/// three the way the focus travels (`right`, or left), the one behind.
+fn near_of(title: u64, right: bool) -> Vec<PicKey> {
+    let step = |n: u64| {
+        if right {
+            title + n
+        } else {
+            title.saturating_sub(n)
+        }
+    };
+    let behind = if right { title - 1 } else { title + 1 };
+    [title, step(1), step(2), step(3), behind]
+        .into_iter()
+        .map(hero)
+        .collect()
+}
+
+/// A scene drawing the hero of `title` over the whole frame.
+fn hero_scene(title: u64) -> Scene {
+    let mut l = Layer::new();
+    l.shapes.push(Shape::picture(
+        PictureId(title),
+        (f32::from(HERO.0), f32::from(HERO.1)),
+        Fit::Cover,
+        0.0,
+        0.0,
+        1920.0,
+        1080.0,
+        0.0,
+    ));
+    Scene::new(
+        Backdrop::Background,
+        vec![l],
+        tern_api::plane::Transfer::Sdr,
+        0.3,
+    )
+}
+
+/// A picture of the core's as large as was asked for, opaque.
+fn sized(w: u16, h: u16) -> Result<Image, LibraryError> {
+    Ok(Image {
+        width: u32::from(w),
+        height: u32::from(h),
+        rgba: Arc::new(vec![255; usize::from(w) * usize::from(h) * 4]),
+    })
+}
+
+/// The focus rests on `title` (it came `right`, or left): a frame draws its hero, then
+/// the store is turned until nothing more is asked or uploaded, as the front does at
+/// rest. Whether the first frame drew the hero.
+fn rest_on(p: &mut Pictures, title: u64, right: bool) -> bool {
+    p.ahead(&near_of(title, right));
+    let mut s = hero_scene(title);
+    p.resolve(&mut s);
+    let drawn = !pics_of(&s).is_empty();
+    for _ in 0..40 {
+        p.pump(NOW);
+        let q = asked(p);
+        let mut busy = !q.is_empty();
+        for (id, picture, w, h) in q {
+            let image = sized(w, h);
+            p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW);
+        }
+        busy |= !upload(p, NOW).is_empty();
+        p.restamp(NOW);
+        while p.upload_ahead(NOW, 100.0, |_, _, _| Ok(0.1)).is_some() {
+            busy = true;
+        }
+        p.evict();
+        let mut s = hero_scene(title);
+        p.resolve(&mut s);
+        if !busy {
+            break;
+        }
+    }
+    drawn
+}
+
+#[test]
+fn the_hundredth_hero_along_a_row_is_uploaded_before_the_focus_reaches_it() {
+    let mut p = Pictures::new();
+    // as the store is on the box, a sixteenth the size: room for 52 heroes, 17 ahead
+    let (budget, ahead) = (BUDGET_BYTES / 16, AHEAD_BYTES / 16);
+    p.budgets(budget, ahead);
+    assert!(!rest_on(&mut p, 1, true), "the first comes with its frame");
+    for title in 2..=100 {
+        assert!(
+            p.texture(hero(title)).is_some(),
+            "hero {title} is not on the GPU before the focus reaches it"
+        );
+        assert!(
+            rest_on(&mut p, title, true),
+            "hero {title} is not drawn in its first frame"
+        );
+        assert_eq!(p.fade(hero(title), NOW), 1.0, "{title} whole at once");
+        assert!(p.bytes() <= budget, "{} bytes at {title}", p.bytes());
+        // what is near is all there: nothing of it gave way to another of it
+        for k in near_of(title, true) {
+            assert!(p.texture(k).is_some(), "{k:?} near {title}");
+        }
+    }
+    let stats = p.take_stats();
+    // the first hero came with a frame; every other was uploaded ahead and then drawn
+    assert_eq!(stats.uploads - stats.ahead, 1);
+    assert_eq!(stats.ahead_drawn, 99);
+    // the store was full long before the end, and what was let go was what was longest
+    // of no use: the heroes far behind
+    assert!(stats.evicted >= 100 - 52, "{} let go", stats.evicted);
+    assert!(p.texture(hero(40)).is_none() && p.texture(hero(95)).is_some());
+    assert!(p.bytes() > budget - 2 * HERO_BYTES, "the store stays full");
+}
+
+#[test]
+fn going_back_and_forth_between_two_titles_uploads_nothing_after_the_first_time() {
+    let mut p = Pictures::new();
+    p.budgets(BUDGET_BYTES / 16, AHEAD_BYTES / 16);
+    // a full store: the focus went along 80 titles
+    for title in 1..=80 {
+        rest_on(&mut p, title, true);
+    }
+    // back by one and on again: what is near the one is not near the other
+    rest_on(&mut p, 79, false);
+    rest_on(&mut p, 80, true);
+    p.take_stats();
+    for _ in 0..10 {
+        assert!(rest_on(&mut p, 79, false));
+        assert!(rest_on(&mut p, 80, true));
+    }
+    let stats = p.take_stats();
+    assert_eq!(
+        (stats.uploads, stats.evicted),
+        (0, 0),
+        "back and forth costs nothing after the first time"
+    );
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty());
+}
+
+#[test]
+fn pictures_near_the_focus_never_push_one_another_out() {
+    let mut p = Pictures::new();
+    // room for three heroes in all: the frame's and two of the four others near
+    p.budgets(3 * HERO_BYTES + 1000, 3 * HERO_BYTES + 1000);
+    rest_on(&mut p, 10, true);
+    assert_eq!(p.bytes(), 3 * HERO_BYTES);
+    // the likeliest two are there, the others wait decoded: nothing goes round
+    for (title, there) in [(10, true), (11, true), (12, true), (13, false), (9, false)] {
+        assert_eq!(p.texture(hero(title)).is_some(), there, "{title}");
+    }
+    let stats = p.take_stats();
+    assert_eq!((stats.uploads, stats.evicted), (3, 0));
+    for _ in 0..20 {
+        rest_on(&mut p, 10, true);
+    }
+    let stats = p.take_stats();
+    assert_eq!((stats.uploads, stats.evicted), (0, 0));
+    assert!(
+        !p.ahead_upload_within(100.0),
+        "nothing the loop would turn for"
+    );
+}
+
+#[test]
+fn a_frame_s_own_pictures_always_come_first() {
+    let mut p = Pictures::new();
+    p.budgets(2 * HERO_BYTES + 1000, 2 * HERO_BYTES + 1000);
+    // a frame draws two pictures, and one ahead of the focus is decoded
+    let mut both = hero_scene(1);
+    both.layers[0]
+        .shapes
+        .extend(hero_scene(2).layers[0].shapes.clone());
+    let answer = |p: &mut Pictures| {
+        let q = asked(p);
+        let which: Vec<u64> = q.iter().map(|a| a.1.0).collect();
+        for (id, picture, w, h) in q {
+            let image = sized(w, h);
+            p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW);
+        }
+        which
+    };
+    p.ahead(&[hero(3)]);
+    let mut s = both.clone();
+    p.resolve(&mut s);
+    p.pump(NOW);
+    let which = answer(&mut p);
+    assert_eq!(which.len(), 3);
+    assert_eq!(which[2], 3, "asked after the frame's own");
+    // while the frame's own wait to be uploaded, nothing ahead is
+    assert!(p.has_uploads() && p.has_ahead_uploads());
+    assert!(!p.ahead_upload_within(100.0));
+    assert_eq!(p.upload_ahead(NOW, 100.0, |_, _, _| Ok(1.0)), None);
+    assert_eq!(upload(&mut p, NOW).len(), 2);
+    p.restamp(NOW);
+    // the store is full of what the last frame drew: the one ahead takes no place of it
+    let mut s = both.clone();
+    p.resolve(&mut s);
+    assert!(!p.ahead_upload_within(100.0));
+    assert_eq!(p.upload_ahead(NOW, 100.0, |_, _, _| Ok(1.0)), None);
+    assert!(p.texture(hero(1)).is_some() && p.texture(hero(2)).is_some());
+    // a frame that draws one of them only: the other may go for it, the frame's never
+    let mut s = hero_scene(1);
+    p.resolve(&mut s);
+    assert!(p.upload_ahead(NOW, 100.0, |_, _, _| Ok(1.0)).is_some());
+    assert_eq!(p.evict().len(), 1);
+    assert!(p.texture(hero(1)).is_some() && p.texture(hero(2)).is_none());
+    assert!(p.texture(hero(3)).is_some());
+    // and a picture the frame wants now takes the place of the one uploaded ahead
+    let mut s = both.clone();
+    p.resolve(&mut s);
+    p.pump(NOW);
+    assert_eq!(answer(&mut p), [2]);
+    assert_eq!(upload(&mut p, NOW).len(), 1);
+    p.restamp(NOW);
+    assert_eq!(p.evict().len(), 1);
+    assert!(p.texture(hero(1)).is_some() && p.texture(hero(2)).is_some());
+    assert!(p.texture(hero(3)).is_none());
+    assert_eq!(p.bytes(), 2 * HERO_BYTES);
+}
+
+#[test]
+fn a_held_key_along_a_long_row_never_has_more_than_two_asks_ahead_with_the_core() {
+    let mut p = Pictures::new();
+    // the core is slow: it answers one ask in the time the focus passes seven titles
+    let mut out: Vec<(QueryId, PictureId, u16, u16)> = Vec::new();
+    let mut sent = 0;
+    for title in 2..=200u64 {
+        p.ahead(&near_of(title, true));
+        // the frames of a held key draw no hero of the titles passed
+        let mut s = scene_of(&[], (242.0, 363.0));
+        p.resolve(&mut s);
+        p.pump(NOW);
+        let q = asked(&mut p);
+        sent += q.len();
+        out.extend(q);
+        assert!(
+            out.len() <= AHEAD_ASKED_AT_ONCE,
+            "{} asks ahead with the core at title {title}",
+            out.len()
+        );
+        if title % 7 == 0 {
+            let (id, picture, w, h) = out.remove(0);
+            let image = sized(w, h);
+            assert!(!p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW));
+        }
+    }
+    assert_eq!(out.len(), AHEAD_ASKED_AT_ONCE, "both still with the core");
+    assert!(sent < 40, "{sent} asked along 199 titles");
+    assert!(!out.iter().any(|a| a.1.0 == 200));
+    // the focus rests: the title's hero is the frame's, asked at once whatever is out
+    let mut s = hero_scene(200);
+    p.resolve(&mut s);
+    p.pump(NOW);
+    let q = asked(&mut p);
+    assert_eq!(q.iter().map(|a| a.1.0).collect::<Vec<_>>(), [200]);
+    let (id, picture, w, h) = q[0];
+    let image = sized(w, h);
+    assert!(p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW));
+    assert_eq!(upload(&mut p, NOW).len(), 1);
+    // what is near it is asked as the old answers come, one for one
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty());
+    let (id, picture, w, h) = out.remove(0);
+    let image = sized(w, h);
+    assert!(!p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW));
+    p.pump(NOW);
+    assert_eq!(asked(&mut p).len(), 1);
+    // a refusal is an answer too
+    let (id, picture, max_width, max_height) = out.remove(0);
+    assert!(!p.on_event(
+        &LibraryEvent::Refused {
+            request: LibraryRequest::Picture {
+                id,
+                picture,
+                max_width,
+                max_height,
+            },
+            refusal: LibraryError::Busy,
+        },
+        NOW
+    ));
+    p.pump(NOW);
+    assert_eq!(asked(&mut p).len(), 1);
+    assert!(p.keys().len() <= 5, "nothing kept of the titles passed");
+}
+
+#[test]
+fn a_picture_no_longer_near_still_counts_while_the_thread_has_it() {
+    let mut p = Pictures::threaded();
+    assert!(p.take_lines().is_empty(), "the thread started");
+    p.ahead(&[hero(1), hero(2)]);
+    p.pump(NOW);
+    for (id, picture, w, h) in asked(&mut p) {
+        let image = sized(w, h);
+        p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW);
+    }
+    assert!(p.preparing());
+    // the focus went on: neither is waited for, and the thread has both
+    p.ahead(&[hero(3), hero(4)]);
+    assert!(p.preparing(), "the loop still looks for them");
+    p.pump(NOW);
+    assert!(asked(&mut p).is_empty(), "no third and fourth beside them");
+    // back from the thread: dropped, and what is near now is asked
+    assert!(!p.settle(Duration::from_secs(20)));
+    assert!(!p.preparing() && !p.has_ahead_uploads());
+    p.pump(NOW);
+    assert_eq!(
+        asked(&mut p).iter().map(|a| a.1.0).collect::<Vec<_>>(),
+        [3, 4]
+    );
+    drop(p);
 }
 
 #[test]

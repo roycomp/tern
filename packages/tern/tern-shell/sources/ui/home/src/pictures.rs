@@ -26,7 +26,8 @@
 //!   each fades in over [`FADE_IN`] from the flip of the frame that first takes it
 //!   ([`Pictures::restamp`]).
 //! - **Kept** while they fit [`BUDGET_BYTES`] of GPU memory (RGBA, 4 bytes a pixel); past it
-//!   the least recently drawn go first, never one the current frame draws.
+//!   those go first that were longest neither drawn nor near the focus, then what is near,
+//!   never one the current frame draws.
 //! - **Ahead of the focus** ([`Pictures::ahead`]): the pictures of the titles the focus is
 //!   likely to reach next (`Home::near`: the focused title's backdrop and logo, its
 //!   neighbours' the way the focus travels) are asked, prepared and uploaded before a frame
@@ -35,13 +36,19 @@
 //!   of the [`ASKED_AT_ONCE`] asked at a time; uploaded one at a time and only when the
 //!   front says there is time for it ([`Pictures::upload_ahead`]: at rest, or in a frame
 //!   with that much to spare), never in a round that uploads what a frame wants. What is
-//!   uploaded ahead and not yet drawn holds at most [`AHEAD_BYTES`], and is never uploaded
-//!   where it would not fit the budget beside what was drawn: nothing ever drawn is let go
-//!   for it, and it is the first to go. A picture no longer near is no longer waited for:
-//!   its answer is dropped, what was decoded freed. One uploaded ahead shows whole in the
-//!   first frame that draws it, as one that was drawn before does.
+//!   uploaded ahead and not yet drawn holds at most [`AHEAD_BYTES`]. In a full store (its
+//!   steady state: the budget is drawn full after some twenty heroes) one ahead takes the
+//!   place of what was longest neither drawn nor near, never of a picture the last frame
+//!   drew or one that is near the focus now: so the pictures near never push one another
+//!   out, and going back and forth between two titles uploads nothing after the first
+//!   time. A picture no longer near is no longer waited for: its answer is dropped, what
+//!   was decoded freed; but while the core or the pictures' thread still works on it, it
+//!   still counts among what is asked ([`Pictures::pump`]), so a focus that moves fast
+//!   never has more than [`AHEAD_ASKED_AT_ONCE`] decodes queued in front of a frame's own.
+//!   One uploaded ahead shows whole in the first frame that draws it, as one that was
+//!   drawn before does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use tern_api::Request;
@@ -110,6 +117,9 @@ struct Entry {
     state: State,
     /// The last frame it was wanted in (0: by none yet, only ahead of the focus).
     used: u64,
+    /// The last frame in which it was wanted or near the focus: what is let go first is
+    /// what was of no use for longest.
+    seen: u64,
     /// Its place among the pictures ahead of the focus now ([`Pictures::ahead`]).
     ahead: Option<u16>,
 }
@@ -161,6 +171,11 @@ pub struct Stats {
 pub struct Pictures {
     entries: HashMap<PicKey, Entry>,
     queries: HashMap<QueryId, PicKey>,
+    /// The asks ahead of the focus no longer waited for whose answer has not come yet from
+    /// the core: the work goes on there, so they still count among what is asked.
+    dropped_asks: HashSet<QueryId>,
+    /// The same of the pictures no longer waited for that the pictures' thread still has.
+    dropped_jobs: HashSet<QueryId>,
     next_query: u64,
     next_tex: u32,
     /// The buffers' pixels per pixel of the 1080p frame.
@@ -269,6 +284,8 @@ impl Pictures {
         Pictures {
             entries: HashMap::new(),
             queries: HashMap::new(),
+            dropped_asks: HashSet::new(),
+            dropped_jobs: HashSet::new(),
             next_query: FIRST_QUERY,
             next_tex: 1,
             scale: 1.0,
@@ -328,6 +345,9 @@ impl Pictures {
             .collect();
         self.entries.clear();
         self.queries.clear();
+        // (an answer still to come for one of these is dropped as any that is not known)
+        self.dropped_asks.clear();
+        self.dropped_jobs.clear();
         self.bytes = 0;
         // what is ahead of the focus is still: asked again
         self.list_ahead();
@@ -392,10 +412,12 @@ impl Pictures {
                     stats.ahead_drawn += 1;
                 }
                 e.used = frame;
+                e.seen = frame;
             })
             .or_insert(Entry {
                 state: State::Wanted,
                 used: frame,
+                seen: frame,
                 ahead: None,
             });
     }
@@ -403,8 +425,9 @@ impl Pictures {
     /// The pictures ahead of the focus, the likeliest first (the first [`AHEAD_MOST`]): each
     /// is asked, prepared and uploaded after everything a frame wants, as the module's
     /// description says. One listed before and no longer, that no frame wanted meanwhile, is
-    /// no longer waited for: its answer is dropped when it comes and what was decoded of
-    /// it freed; uploaded already, it stays until the room is needed, the first to go.
+    /// no longer waited for: its answer is dropped when it comes (and counted as asked until
+    /// then) and what was decoded of it freed; uploaded already, it stays until its room is
+    /// needed.
     pub fn ahead(&mut self, keys: &[PicKey]) {
         let keys = &keys[..keys.len().min(AHEAD_MOST)];
         self.near.clear();
@@ -415,37 +438,50 @@ impl Pictures {
     /// The entries made to follow the list of pictures ahead ([`Pictures::ahead`]).
     fn list_ahead(&mut self) {
         let keys = std::mem::take(&mut self.near);
-        let queries = &mut self.queries;
+        let frame = self.frame;
+        let (queries, asks, jobs) = (
+            &mut self.queries,
+            &mut self.dropped_asks,
+            &mut self.dropped_jobs,
+        );
         self.entries.retain(|k, e| {
             if e.ahead.is_none() || keys.contains(k) {
                 return true;
             }
+            // near until now
             e.ahead = None;
+            e.seen = frame;
             if e.used > 0 {
                 // a frame wanted it: as any picture
                 return true;
             }
             match e.state {
                 State::Ready { .. } | State::Missing => true,
+                // the core, or the thread, still works on it: counted until its answer
                 State::Asked(id) => {
                     queries.remove(&id);
+                    asks.insert(id);
                     false
                 }
-                State::Wanted
-                | State::Fetching
-                | State::Retry(_)
-                | State::Preparing(_)
-                | State::Decoded(..) => false,
+                State::Preparing(id) => {
+                    jobs.insert(id);
+                    false
+                }
+                State::Wanted | State::Fetching | State::Retry(_) | State::Decoded(..) => false,
             }
         });
         for (rank, key) in keys.iter().enumerate() {
             let rank = u16::try_from(rank).unwrap_or(u16::MAX);
             self.entries
                 .entry(*key)
-                .and_modify(|e| e.ahead = Some(rank))
+                .and_modify(|e| {
+                    e.ahead = Some(rank);
+                    e.seen = frame;
+                })
                 .or_insert(Entry {
                     state: State::Wanted,
                     used: 0,
+                    seen: frame,
                     ahead: Some(rank),
                 });
         }
@@ -491,11 +527,14 @@ impl Pictures {
     /// Whether a picture ahead of the focus waits that [`Pictures::upload_ahead`] would
     /// take: its upload is taken to cost `within` ms at most, and there is room for it.
     pub fn ahead_upload_within(&self, within: f64) -> bool {
-        self.entries
-            .values()
-            .filter(|e| e.used == 0)
-            .filter_map(|e| e.state.waiting())
-            .any(|bytes| self.upload_ms(bytes) <= within && self.ahead_fits(bytes))
+        // a frame's own first
+        !self.has_uploads()
+            && self
+                .entries
+                .values()
+                .filter(|e| e.used == 0)
+                .filter_map(|e| e.state.waiting())
+                .any(|bytes| self.upload_ms(bytes) <= within && self.ahead_fits(bytes))
     }
 
     /// The GPU memory of what was uploaded ahead, never drawn and is no longer near.
@@ -508,13 +547,28 @@ impl Pictures {
             .sum()
     }
 
+    /// Whether a picture on the GPU may make room for one ahead of the focus: not one the
+    /// last frame drew, and not one near the focus (those never push one another out).
+    fn gives_way(&self, e: &Entry) -> bool {
+        e.ahead.is_none() && (e.used == 0 || e.used < self.frame)
+    }
+
+    /// The GPU memory of what may make room for a picture ahead ([`Pictures::gives_way`]).
+    fn giving_way_bytes(&self) -> u64 {
+        self.entries
+            .values()
+            .filter(|e| self.gives_way(e))
+            .filter_map(|e| e.state.on_gpu())
+            .map(|(_, bytes)| bytes)
+            .sum()
+    }
+
     /// Whether `bytes` more may be uploaded ahead of the focus: beside what is uploaded
-    /// ahead and still near ([`AHEAD_BYTES`]) and within the budget, once what was uploaded
-    /// ahead and is no longer near is let go; nothing a frame ever drew is let go for it.
+    /// ahead and still near ([`AHEAD_BYTES`]), and within the budget once what may make
+    /// room for it is let go ([`Pictures::gives_way`]).
     fn ahead_fits(&self, bytes: u64) -> bool {
-        let stale = self.stale_bytes();
         self.ahead_bytes().0 + bytes <= self.ahead_budget
-            && self.bytes.saturating_sub(stale) + bytes <= self.budget
+            && self.bytes.saturating_sub(self.giving_way_bytes()) + bytes <= self.budget
     }
 
     /// What uploading `bytes` is taken to cost, ms: by the dearest of the last uploads, a
@@ -639,6 +693,11 @@ impl Pictures {
         scene.background.retain(&mut keep);
     }
 
+    /// How many asks no longer waited for the core or the pictures' thread still works on.
+    fn dropped(&self) -> usize {
+        self.dropped_asks.len() + self.dropped_jobs.len()
+    }
+
     fn query(&mut self) -> QueryId {
         let id = QueryId(self.next_query);
         self.next_query += 1;
@@ -653,11 +712,14 @@ impl Pictures {
                 e.state = State::Wanted;
             }
         }
+        // with the core or the pictures' thread: what is waited for, and what no longer is
+        // but is still worked on there (all of that was asked ahead of the focus)
         let asked = self
             .entries
             .values()
             .filter(|e| matches!(e.state, State::Asked(_) | State::Preparing(_)))
-            .count();
+            .count()
+            + self.dropped();
         let mut room = ASKED_AT_ONCE.saturating_sub(asked);
         if room == 0 {
             return;
@@ -667,7 +729,8 @@ impl Pictures {
             self.entries
                 .values()
                 .filter(|e| e.used == 0 && matches!(e.state, State::Asked(_) | State::Preparing(_)))
-                .count(),
+                .count()
+                + self.dropped(),
         );
         let (held, coming) = self.ahead_bytes();
         let mut ahead_bytes = held + coming;
@@ -771,6 +834,8 @@ impl Pictures {
         match e {
             LibraryEvent::Picture { id, image, .. } => {
                 let Some(key) = self.queries.remove(id) else {
+                    // one no longer waited for: its answer is here, the core is done with it
+                    self.dropped_asks.remove(id);
                     return false;
                 };
                 // an answer to an id asked last for its picture only
@@ -800,6 +865,7 @@ impl Pictures {
                 refusal,
             } => {
                 let Some(key) = self.queries.remove(id) else {
+                    self.dropped_asks.remove(id);
                     return false;
                 };
                 self.answered(*id, key, Err(*refusal), now)
@@ -877,12 +943,15 @@ impl Pictures {
             .any(|e| e.used == 0 && matches!(e.state, State::Decoded(..)))
     }
 
-    /// Whether a picture is with the pictures' thread: the loop looks again shortly
+    /// Whether a picture is with the pictures' thread, one no longer waited for among them
+    /// (what is near now is asked once it is back): the loop looks again shortly
     /// ([`Pictures::collect`]), the thread having no way to wake it.
     pub fn preparing(&self) -> bool {
-        self.entries
-            .values()
-            .any(|e| matches!(e.state, State::Preparing(_)))
+        !self.dropped_jobs.is_empty()
+            || self
+                .entries
+                .values()
+                .any(|e| matches!(e.state, State::Preparing(_)))
     }
 
     /// The pictures the thread has finished taken back, each to wait its turn to be
@@ -907,7 +976,11 @@ impl Pictures {
                 // one ahead of the focus is nothing to draw yet
                 e.used > 0
             }
-            Some(_) | None => false,
+            Some(_) | None => {
+                // one no longer waited for: the thread is done with it
+                self.dropped_jobs.remove(&id);
+                false
+            }
         }
     }
 
@@ -977,15 +1050,21 @@ impl Pictures {
     /// One picture ahead of the focus uploaded through `upload` (as [`Pictures::upload`]'s),
     /// the likeliest of those decoded whose upload is taken to cost `within` ms at most
     /// ([`Pictures::upload_ms`]) and that fits: beside what is uploaded ahead already
-    /// ([`AHEAD_BYTES`], what is no longer near let go for it) and within the budget without
-    /// anything ever drawn being let go. What it took, ms; none where none was uploaded. It
-    /// is on the GPU since `now` and shows whole in the first frame that draws it.
+    /// ([`AHEAD_BYTES`], what is no longer near let go for it) and within the budget, what
+    /// was longest neither drawn nor near let go for it ([`Pictures::make_room_ahead`]).
+    /// None while a picture a frame wanted waits to be uploaded: a frame's own come first.
+    /// What it took, ms; none where none was uploaded. It is on the GPU since `now` and
+    /// shows whole in the first frame that draws it.
     pub fn upload_ahead(
         &mut self,
         now: Duration,
         within: f64,
         mut upload: impl FnMut(u32, &Image, &Prepared) -> Result<f64, String>,
     ) -> Option<f64> {
+        if self.has_uploads() {
+            // a frame's own first
+            return None;
+        }
         let mut waiting: Vec<(u16, PicKey, u64)> = self
             .entries
             .iter()
@@ -997,15 +1076,13 @@ impl Pictures {
             if self.upload_ms(bytes) > within || !self.ahead_fits(bytes) {
                 continue;
             }
-            // what was uploaded ahead and is no longer near makes room for it, in the
-            // budget and among what is uploaded and never drawn; nothing else is let go
+            // among what is uploaded and never drawn, what is no longer near makes room for
+            // it; in the budget, what was longest of no use
             let stale = self.stale_bytes();
-            let over = (self.bytes + bytes)
-                .saturating_sub(self.budget)
-                .max((self.ahead_bytes().0 + stale + bytes).saturating_sub(self.ahead_budget));
-            if over > 0 {
-                self.let_go_ahead(over);
-            }
+            let allowance =
+                (self.ahead_bytes().0 + stale + bytes).saturating_sub(self.ahead_budget);
+            let budget = (self.bytes + bytes).saturating_sub(self.budget);
+            self.make_room_ahead(allowance, budget);
             let Some(e) = self.entries.get_mut(&key) else {
                 continue;
             };
@@ -1040,26 +1117,49 @@ impl Pictures {
         None
     }
 
-    /// At least `bytes` of what was uploaded ahead, never drawn and is no longer near let
-    /// go (freed at the next [`Pictures::evict`]), the oldest name first.
-    fn let_go_ahead(&mut self, bytes: u64) {
-        let mut stale: Vec<(PicKey, u32, u64)> = self
+    /// Room made for a picture ahead of the focus (freed at the next [`Pictures::evict`]):
+    /// at least `allowance` bytes of what was uploaded ahead, never drawn and is no longer
+    /// near, and at least `budget` bytes in all of what may give way
+    /// ([`Pictures::gives_way`]: never a picture the last frame drew, never one near the
+    /// focus). Those go first that were longest neither drawn nor near.
+    fn make_room_ahead(&mut self, allowance: u64, budget: u64) {
+        if allowance == 0 && budget == 0 {
+            return;
+        }
+        // (never drawn, last of use, texture, key, bytes)
+        let mut give: Vec<(bool, u64, u32, PicKey, u64)> = self
             .entries
             .iter()
-            .filter(|(_, e)| e.used == 0 && e.ahead.is_none())
-            .filter_map(|(k, e)| e.state.on_gpu().map(|(tex, bytes)| (*k, tex, bytes)))
+            .filter(|(_, e)| self.gives_way(e))
+            .filter_map(|(k, e)| {
+                let (tex, bytes) = e.state.on_gpu()?;
+                Some((e.used == 0, e.seen, tex, *k, bytes))
+            })
             .collect();
-        stale.sort_by_key(|s| s.1);
-        let mut freed = 0;
-        for (key, tex, size) in stale {
-            if freed >= bytes {
+        give.sort_by_key(|g| (g.1, g.2));
+        let (mut stale, mut all) = (0, 0);
+        let mut go = Vec::new();
+        for (never_drawn, _, tex, key, bytes) in &give {
+            if *never_drawn && stale < allowance {
+                stale += bytes;
+                all += bytes;
+                go.push((*key, *tex, *bytes));
+            }
+        }
+        for (_, _, tex, key, bytes) in give {
+            if all >= budget {
                 break;
             }
+            if !go.iter().any(|g| g.0 == key) {
+                all += bytes;
+                go.push((key, tex, bytes));
+            }
+        }
+        for (key, tex, bytes) in go {
             self.entries.remove(&key);
-            self.bytes = self.bytes.saturating_sub(size);
+            self.bytes = self.bytes.saturating_sub(bytes);
             self.stats.evicted += 1;
             self.freed.push(tex);
-            freed += size;
         }
     }
 
@@ -1085,8 +1185,10 @@ impl Pictures {
         self.fresh.clear();
     }
 
-    /// The least recently drawn let go while the textures take more than [`BUDGET_BYTES`],
-    /// never one the last frame drew: the textures to free.
+    /// While the textures take more than [`BUDGET_BYTES`], those let go that were longest
+    /// neither drawn nor near the focus, then those near (never drawn: the least likely
+    /// first; then the least recently drawn), never one the last frame drew: the textures to
+    /// free.
     pub fn evict(&mut self) -> Vec<u32> {
         let mut out = std::mem::take(&mut self.freed);
         out.extend(self.evict_to(self.budget));
@@ -1098,16 +1200,15 @@ impl Pictures {
         if self.bytes <= budget {
             return out;
         }
-        // what no frame ever drew goes first (uploaded ahead of the focus: what is no
-        // longer near, then the least likely), then the least recently drawn
-        let order = |e: &Entry| {
-            if e.used == 0 {
-                u64::from(u16::MAX - e.ahead.unwrap_or(u16::MAX))
-            } else {
-                u64::from(u16::MAX) + e.used
-            }
+        // what is not near the focus goes first, the longest of no use first (a picture
+        // uploaded ahead and no longer near was of use when it last was near); then what
+        // is near: never drawn, the least likely first; then the least recently drawn
+        let order = |e: &Entry| match (e.ahead, e.used) {
+            (None, _) => (0, e.seen),
+            (Some(rank), 0) => (1, u64::from(u16::MAX - rank)),
+            (Some(_), used) => (2, used),
         };
-        let mut ready: Vec<(u64, PicKey, u32, u64)> = self
+        let mut ready: Vec<((u8, u64), PicKey, u32, u64)> = self
             .entries
             .iter()
             .filter_map(|(k, e)| match e.state {
