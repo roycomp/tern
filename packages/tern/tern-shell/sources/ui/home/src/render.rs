@@ -62,8 +62,8 @@ use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
 use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
-    Backdrop, GLYPH_ATTRIBUTES, Kind, SHAPE_ATTRIBUTES, Scene, Shape, VIEW_H, VIEW_W,
-    glyph_vertices, shape_vertices,
+    Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shape,
+    VIEW_H, VIEW_W, add_glyph_vertices, add_shape_vertices, shape_vertices,
 };
 use crate::shaders;
 use crate::still::{self, Still, Use};
@@ -158,6 +158,12 @@ impl Target {
 }
 
 /// The frame's size divided by `d`, rounded up.
+/// The floats a vertex buffer holding `len` is uploaded at: whole pages (1024 floats are
+/// 4096 bytes), one at least.
+pub(crate) fn paged(len: usize) -> usize {
+    len.max(1).next_multiple_of(1024)
+}
+
 fn part(d: u32) -> (u32, u32) {
     ((VIEW_W as u32).div_ceil(d), (VIEW_H as u32).div_ceil(d))
 }
@@ -251,22 +257,35 @@ pub struct Renderer {
     atlas: Texture,
     /// What the blurred targets are made of: 16-bit float, else 8-bit.
     format: TexFormat,
-    /// Per draw call of the frame (`levels::Plan::draws`), by its index.
-    shape_meshes: Vec<Mesh>,
-    /// Per picture over the background, as the scene has it.
-    back_meshes: Vec<Mesh>,
+    /// Every shape of the frame in one buffer, uploaded once a frame: the pictures over the
+    /// background, then each draw call's.
+    shapes: Mesh,
+    /// Every glyph of the frame in one buffer, likewise.
+    glyphs: Mesh,
+    /// Where each draw call's vertices are in its buffer (`levels::Plan::draws`, by index):
+    /// the first and how many.
+    draw_at: Vec<(usize, usize)>,
+    /// Where each picture over the background has its vertices in `shapes`, as the scene
+    /// has them.
+    back_at: Vec<(usize, usize)>,
     /// A quad over the whole frame (its texture from corner to corner): a sheet's copy laid.
     full: Mesh,
     /// A sheet's picture at full opacity, for its blurred copy.
     one: Mesh,
     /// The library's pictures, by the store's numbers (`crate::pictures`).
     pictures: HashMap<u32, Picture>,
-    glyph_meshes: Vec<Mesh>,
     scratch: Vec<f32>,
+    glyph_scratch: Vec<f32>,
     /// The generated background at the frame's size, made once a size.
     generated: Option<Target>,
     blur: Option<Scratch>,
     plates: Vec<Plate>,
+    /// Targets made at the start for what is first needed in the middle of a move: the
+    /// sheets' copies and the cross-fade's level 0 (`make_spares`).
+    spare_plates: Vec<Target>,
+    spare_mixed: Option<Target>,
+    /// The still part's copy for the lent buffers' size, made when they are imported.
+    spare_still: Option<Target>,
     /// Level 0 while sheets cross-fade (their copies laid), and what it holds.
     mixed: Option<(Target, u64)>,
     /// Level 0 with the blur off, and what it holds.
@@ -376,6 +395,8 @@ impl Renderer {
         );
         full.upload(&quad);
         let one = Mesh::new(&gl, &SHAPE_ATTRIBUTES);
+        let shapes = Mesh::new(&gl, &SHAPE_ATTRIBUTES);
+        let glyphs = Mesh::new(&gl, &GLYPH_ATTRIBUTES);
         lines.push(format!(
             "the ground: the generated background drawn once, each sheet blurred once into {} \
              targets (again only when the frost changes), cross-fades laid from them",
@@ -391,16 +412,21 @@ impl Renderer {
             trilinear,
             atlas,
             format,
-            shape_meshes: Vec::new(),
-            back_meshes: Vec::new(),
+            shapes,
+            glyphs,
+            draw_at: Vec::new(),
+            back_at: Vec::new(),
             full,
             one,
             pictures: HashMap::new(),
-            glyph_meshes: Vec::new(),
             scratch: Vec::new(),
+            glyph_scratch: Vec::new(),
             generated: None,
             blur: Some(blur),
             plates: Vec::new(),
+            spare_plates: Vec::new(),
+            spare_mixed: None,
+            spare_still: None,
             mixed: None,
             sharp0: None,
             zero: None,
@@ -420,6 +446,19 @@ impl Renderer {
             display,
             gl,
         };
+        if let Err(e) = r.make_spares() {
+            // made when first needed instead, as before
+            lines.push(format!("targets ahead: {e}; made as they are needed"));
+        }
+        match r.warm() {
+            Ok(ms) => lines.push(format!(
+                "each program drawn once into each kind of target, blended and not, in \
+                 {ms:.1} ms: no shader is compiled in the middle of a move"
+            )),
+            Err(e) => lines.push(format!(
+                "the programs' first draws: {e}; each is compiled when first drawn"
+            )),
+        }
         lines.push(match r.make_levels() {
             Ok(()) => format!(
                 "glass over glass: up to {} captures, each made again only when what is \
@@ -433,6 +472,89 @@ impl Renderer {
             ),
         });
         Ok((r, lines))
+    }
+
+    /// The targets that were made in the middle of a move before: a copy for each sheet the
+    /// ground can hold at once, and the cross-fade's level 0. A target's memory is the
+    /// driver's from the moment it is made (V3D allocates the buffer with the texture), so
+    /// making them here is all it takes. The frame-sized ones wait for the buffers' size
+    /// (`make_frame_spares`).
+    fn make_spares(&mut self) -> Result<(), String> {
+        while self.plates.len() + self.spare_plates.len() < PLATES {
+            let t = Target::with_levels(&self.gl, part(4), self.format, LEVELS)?;
+            self.spare_plates.push(t);
+        }
+        if self.mixed.is_none() && self.spare_mixed.is_none() {
+            self.spare_mixed = Some(Target::with_levels(&self.gl, part(4), self.format, LEVELS)?);
+        }
+        Ok(())
+    }
+
+    /// The frame-sized targets for frames of `fb`: the generated background (drawn here, as
+    /// the first frame with it would) and the still part's copy. Where one can't be made it
+    /// is tried again when first needed, as before.
+    pub(crate) fn make_frame_spares(&mut self, fb: (u32, u32)) {
+        if self.ensure_generated(fb).is_err() {
+            self.generated = None;
+        }
+        let fits = |t: &Target| (t.tex.width, t.tex.height) == fb;
+        let have = self.still.as_ref().is_some_and(|(t, _)| fits(t))
+            || self.spare_still.as_ref().is_some_and(fits);
+        if !have {
+            self.spare_still = Target::new(&self.gl, fb, TexFormat::Rgba8).ok();
+        }
+    }
+
+    /// Each program drawn once, a triangle of no area, into a small target of each format
+    /// Home draws into, blended and not: the driver compiles a program when it is first
+    /// drawn with (V3D: `v3d_update_compiled_shaders`, from the draw), which was in the
+    /// frame that first showed a picture or made a capture. Milliseconds it took.
+    ///
+    /// By V3D's key for a fragment shader (Mesa 26.3.1, `v3d_program.c`, the key filled in
+    /// `v3d_update_compiled_fs`) one compile serves every target Home has: the key holds no
+    /// format for 8-bit and 16-bit float targets and no blend state unless the blend is done
+    /// in the shader (dual-source only). The formats and both blend states are drawn all the
+    /// same, so that a driver that keys on them is covered too.
+    fn warm(&mut self) -> Result<f64, String> {
+        let t0 = Instant::now();
+        self.gl.take_error();
+        let mut formats = vec![TexFormat::Rgba8];
+        if self.format != TexFormat::Rgba8 {
+            formats.push(self.format);
+        }
+        // three vertices at one point: drawn, nothing covered
+        self.scratch.clear();
+        self.scratch.resize(3 * SHAPE_FLOATS, 0.0);
+        self.one.upload(&self.scratch);
+        self.glyph_scratch.clear();
+        self.glyph_scratch.resize(3 * GLYPH_FLOATS, 0.0);
+        self.glyphs.upload(&self.glyph_scratch);
+        self.gl.scissor(None);
+        for format in formats {
+            let t = Target::new(&self.gl, (8, 8), format)?;
+            t.fbo.bind_invalidated();
+            self.atlas.bind();
+            for blend in [false, true] {
+                self.gl.blend(blend);
+                for p in [&self.background, &self.down, &self.up] {
+                    p.program.bind();
+                    self.gl.draw_fullscreen();
+                }
+                for p in [&self.shape, &self.plain] {
+                    p.program.bind();
+                    self.one.draw();
+                }
+                self.text.program.bind();
+                self.glyphs.draw();
+            }
+            self.gl.blend(false);
+            // the draws sent before the target goes
+            self.gl.flush();
+        }
+        match self.gl.take_error() {
+            None => Ok(t0.elapsed().as_secs_f64() * 1000.0),
+            Some(e) => Err(format!("GL error {e:#06x}")),
+        }
     }
 
     /// The captures' targets: one at half the frame's size to draw in, and one at a quarter
@@ -601,10 +723,10 @@ impl Renderer {
                         .get(i)
                         .and_then(|s| s.pic)
                         .and_then(|p| self.pictures.get(&p.tex));
-                    if let (Some(p), Some(mesh)) = (pic, self.back_meshes.get(i)) {
+                    if let (Some(p), Some(&(first, count))) = (pic, self.back_at.get(i)) {
                         p.tex.bind();
                         self.plain_uniforms(transfer, 1.0, (0.0, 0.0));
-                        mesh.draw();
+                        self.shapes.draw_range(first, count);
                         add(&self.counts.draws, 1);
                     }
                 }
@@ -627,7 +749,10 @@ impl Renderer {
             return Ok(true);
         }
         let at = if self.plates.len() < PLATES {
-            let target = Target::with_levels(&self.gl, part(4), self.format, LEVELS)?;
+            let target = match self.spare_plates.pop() {
+                Some(t) => t,
+                None => Target::with_levels(&self.gl, part(4), self.format, LEVELS)?,
+            };
             self.plates.push(Plate {
                 key,
                 frost: f32::NAN,
@@ -730,9 +855,9 @@ impl Renderer {
             return Ok(());
         }
         if self.mixed.as_ref().is_none_or(|(_, s)| *s != sig) {
-            let t = match self.mixed.take() {
-                Some((t, _)) => t,
-                None => Target::with_levels(&self.gl, part(4), self.format, LEVELS)?,
+            let t = match (self.mixed.take(), self.spare_mixed.take()) {
+                (Some((t, _)), _) | (None, Some(t)) => t,
+                (None, None) => Target::with_levels(&self.gl, part(4), self.format, LEVELS)?,
             };
             t.fbo.bind_invalidated();
             for (n, (sheet, o)) in ground.sheets.iter().enumerate() {
@@ -790,38 +915,54 @@ impl Renderer {
         p.program.set_float(p.frost, frost);
     }
 
-    /// Each draw call's vertices into its meshes, and each picture's over the background.
+    /// The frame's vertices into the two buffers, one upload each: every shape (each
+    /// picture over the background, then each draw call's) and every glyph, and where each
+    /// draw's are. A draw call a buffer was an upload a draw, 17 to 145 a frame.
+    ///
+    /// Each buffer is uploaded in whole pages ([`paged`]), the rest of the last one zeros no
+    /// draw reads: a buffer given new contents at the size it has is a discard and a write
+    /// in the driver, at another size a buffer made anew (Mesa `bufferobj.c`,
+    /// `bufferobj_data`), and a frame's vertices seldom cross a page from one frame to the
+    /// next. V3D's buffers are whole pages in any case.
     fn upload(&mut self, scene: &Scene, plan: &Plan) {
-        while self.back_meshes.len() < scene.background.len() {
-            self.back_meshes
-                .push(Mesh::new(&self.gl, &SHAPE_ATTRIBUTES));
+        self.scratch.clear();
+        self.glyph_scratch.clear();
+        self.back_at.clear();
+        self.draw_at.clear();
+        for s in &scene.background {
+            let first = self.scratch.len() / SHAPE_FLOATS;
+            add_shape_vertices(std::slice::from_ref::<Shape>(s), &mut self.scratch);
+            self.back_at
+                .push((first, self.scratch.len() / SHAPE_FLOATS - first));
         }
-        for (s, mesh) in scene.background.iter().zip(self.back_meshes.iter_mut()) {
-            shape_vertices(std::slice::from_ref::<Shape>(s), &mut self.scratch);
-            mesh.upload(&self.scratch);
-        }
-        while self.shape_meshes.len() < plan.draws.len() {
-            self.shape_meshes
-                .push(Mesh::new(&self.gl, &SHAPE_ATTRIBUTES));
-            self.glyph_meshes
-                .push(Mesh::new(&self.gl, &GLYPH_ATTRIBUTES));
-        }
-        for (d, draw) in plan.draws.iter().enumerate() {
+        for draw in &plan.draws {
             let layer = &scene.layers[draw.layer];
-            match draw.what {
+            let at = match draw.what {
                 What::Shapes { start, end } => {
-                    shape_vertices(&layer.shapes[start..end], &mut self.scratch);
-                    self.shape_meshes[d].upload(&self.scratch);
+                    let first = self.scratch.len() / SHAPE_FLOATS;
+                    add_shape_vertices(&layer.shapes[start..end], &mut self.scratch);
+                    (first, self.scratch.len() / SHAPE_FLOATS - first)
                 }
                 What::Glyphs => {
-                    glyph_vertices(
+                    let first = self.glyph_scratch.len() / GLYPH_FLOATS;
+                    add_glyph_vertices(
                         &layer.glyphs,
                         (self.atlas.width, self.atlas.height),
-                        &mut self.scratch,
+                        &mut self.glyph_scratch,
                     );
-                    self.glyph_meshes[d].upload(&self.scratch);
+                    (first, self.glyph_scratch.len() / GLYPH_FLOATS - first)
                 }
-            }
+            };
+            self.draw_at.push(at);
+        }
+        if !self.scratch.is_empty() {
+            self.scratch.resize(paged(self.scratch.len()), 0.0);
+            self.shapes.upload(&self.scratch);
+        }
+        if !self.glyph_scratch.is_empty() {
+            self.glyph_scratch
+                .resize(paged(self.glyph_scratch.len()), 0.0);
+            self.glyphs.upload(&self.glyph_scratch);
         }
     }
 
@@ -839,11 +980,12 @@ impl Renderer {
     ) {
         let layer = &scene.layers[draw.layer];
         let fade = layer.fade.unwrap_or((0.0, 0.0));
-        let Some(mesh) = (match draw.what {
-            What::Shapes { .. } => self.shape_meshes.get(d),
-            What::Glyphs => self.glyph_meshes.get(d),
-        }) else {
+        let Some(&(first, count)) = self.draw_at.get(d) else {
             return;
+        };
+        let mesh = match draw.what {
+            What::Shapes { .. } => &self.shapes,
+            What::Glyphs => &self.glyphs,
         };
         match draw.what {
             What::Shapes { start, end } if draw.tex != 0 => {
@@ -871,7 +1013,7 @@ impl Renderer {
                 } else {
                     self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost);
                 }
-                mesh.draw();
+                mesh.draw_range(first, count);
                 if frame {
                     add(&self.counts.shapes, (end - start) as u32);
                 }
@@ -894,7 +1036,7 @@ impl Renderer {
                 if let Some(s) = &self.trilinear {
                     s.bind(true);
                 }
-                mesh.draw();
+                mesh.draw_range(first, count);
                 if let Some(s) = &self.trilinear {
                     s.bind(false);
                 }
@@ -913,7 +1055,7 @@ impl Renderer {
                 p.program.set_int(p.transfer, transfer);
                 p.program.set_float(p.alpha, layer.alpha);
                 p.program.set_vec2(p.fade, fade.0, fade.1);
-                mesh.draw();
+                mesh.draw_range(first, count);
             }
         }
         add(&self.counts.draws, 1);
@@ -1003,10 +1145,12 @@ impl Renderer {
             timed.push(q);
         }
         let q = if by_pass { self.begin_query() } else { None };
-        if !scene.blur {
-            for k in 0..plan.captures.len().min(self.levels.len()) {
-                if self.levels[k].sharp.is_none() {
-                    self.levels[k].sharp = Some(Target::new(&self.gl, part(2), TexFormat::Rgba8)?);
+        if !scene.blur && !plan.captures.is_empty() {
+            // with the blur off: every capture's sharp target at the first frame that has
+            // one, none in a later move (with the blur on they are never made)
+            for l in &mut self.levels {
+                if l.sharp.is_none() {
+                    l.sharp = Some(Target::new(&self.gl, part(2), TexFormat::Rgba8)?);
                 }
             }
         }
@@ -1106,9 +1250,18 @@ impl Renderer {
             .as_ref()
             .is_some_and(|(t, _)| (t.tex.width, t.tex.height) == fb);
         if !fits {
-            // the frame's own format: the lent buffers are 8 bits a channel
+            // the frame's own format: the lent buffers are 8 bits a channel; the one made
+            // with the buffers where it is their size
             self.still = None;
-            match Target::new(&self.gl, fb, TexFormat::Rgba8) {
+            let spare = self
+                .spare_still
+                .take()
+                .filter(|t| (t.tex.width, t.tex.height) == fb);
+            let made = match spare {
+                Some(t) => Ok(t),
+                None => Target::new(&self.gl, fb, TexFormat::Rgba8),
+            };
+            match made {
                 Ok(t) => {
                     self.still = Some((t, Still { draws: 0, sig: 0 }));
                 }
@@ -1151,6 +1304,9 @@ impl Renderer {
                 .as_ref()
                 .map_or(0, |b| b.eighth.bytes + b.sixteenth.bytes)
             + self.plates.iter().map(|p| p.target.bytes).sum::<u64>()
+            + self.spare_plates.iter().map(|t| t.bytes).sum::<u64>()
+            + one(self.spare_mixed.as_ref())
+            + one(self.spare_still.as_ref())
             + one(self.mixed.as_ref().map(|m| &m.0))
             + one(self.sharp0.as_ref().map(|m| &m.0))
             + one(self.half.as_ref())
@@ -1160,6 +1316,13 @@ impl Renderer {
                 .iter()
                 .map(|l| l.target.bytes + one(l.sharp.as_ref()))
                 .sum::<u64>()
+    }
+
+    /// The bytes of the renderer's own targets now, the ones made ahead included (the
+    /// tests').
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> u64 {
+        self.target_bytes()
     }
 
     /// The copy of the still part forgotten: the next frames draw whole (the tests').
@@ -1299,7 +1462,11 @@ impl Painter for Renderer {
             });
         }
         // the descriptors close here: each import holds its buffer
+        let size = set.buffers.first().map(|b| (b.info.width, b.info.height));
         drop(set);
+        if let Some(fb) = size {
+            self.make_frame_spares(fb);
+        }
         Ok(())
     }
 
@@ -1420,5 +1587,25 @@ impl Painter for Renderer {
     fn free(&mut self, tex: u32) {
         // the texture is deleted as it is dropped, here on the GL thread
         self.pictures.remove(&tex);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paged;
+
+    #[test]
+    fn a_vertex_buffer_is_uploaded_in_whole_pages() {
+        assert_eq!(paged(0), 1024);
+        assert_eq!(paged(1), 1024);
+        assert_eq!(paged(1024), 1024);
+        assert_eq!(paged(1025), 2048);
+        // a shape more or less seldom changes the size: 102 floats in a page of 1024
+        assert_eq!(paged(42 * 102), paged(43 * 102));
+        for len in [0, 1, 1023, 1024, 4097, 99_999] {
+            assert!(paged(len) >= len);
+            assert!(paged(len) < len + 1025);
+            assert_eq!(paged(len) % 1024, 0);
+        }
     }
 }

@@ -215,3 +215,33 @@ fn a_frame_laid_from_the_copy_is_the_frame_drawn_whole() {
         assert_eq!(differ, 0, "frame {i}: {differ} bytes differ");
     }
 }
+
+#[test]
+fn the_targets_a_move_first_needs_are_made_before_it() {
+    let fonts = Fonts::load().expect("the baked fonts");
+    let (mut r, lines) = match crate::render::Renderer::new(&fonts) {
+        Ok(made) => made,
+        Err(e) => {
+            eprintln!("no GL on this machine, the targets unchecked: {e}");
+            return;
+        }
+    };
+    // every program was drawn before the first frame
+    assert!(
+        lines.iter().any(|l| l.contains("each program drawn once")),
+        "{lines:?}"
+    );
+    // as the buffers' import does
+    r.make_frame_spares(FB);
+    let held = r.held_bytes();
+    // Home's ground (a sheet's blurred copy), captures, and the still part copied
+    let (mut scenes, _) = scenes(&INTO_ROWS, &[Key::Down]);
+    scenes.truncate(12);
+    let mut laid = 0;
+    for s in &scenes {
+        r.offscreen(s, FB).expect("drawn");
+        laid += r.last_kept();
+    }
+    assert!(laid > 0, "no frame laid its copy");
+    assert_eq!(r.held_bytes(), held, "a target was made inside a frame");
+}

@@ -855,6 +855,14 @@ time, so a frame that takes long never bends a curve: it only decides which flip
   slowest of the last four frames fits a period again with a millisecond to spare.
 - **Every other flip**: when the GPU alone needs more than a period a frame, nothing is drawn
   ahead (the backlog would only grow) and the frames go out every other flip, evenly.
+- **Nothing made in the middle of a move** (`ui/home/src/render.rs`): the targets a move
+  first needs are made before it, the sheets' blurred copies and the cross-fade's at the
+  start, the generated background and the still part's copy (8 MB at 1080p, 33 MB at 2160p,
+  held from then on) when the buffers come; each program is drawn once at the start, so the
+  driver compiles it then and not in the frame that first shows a picture. A frame's
+  vertices go to the GPU in two uploads (all its shapes, all its glyphs) where each draw
+  call had its own, and a program, texture or vertex array that is bound already is not
+  bound again.
 
 ## Open, for the user
 

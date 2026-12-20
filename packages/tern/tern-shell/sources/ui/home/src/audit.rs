@@ -86,6 +86,11 @@ struct Cost {
     mips: u32,
     draws: u32,
     switches: u32,
+    /// What the draws and the program changes would be with a program for each group of
+    /// shape kinds ([`group`]), the shapes kept in painter's order: a draw call is split
+    /// wherever the group changes inside it.
+    split_draws: u32,
+    split_switches: u32,
     vbos: u32,
     vertex_bytes: u64,
     uniform_bytes: u64,
@@ -200,6 +205,18 @@ fn shape_kind(s: &Shape, plain: bool) -> (&'static str, f64) {
         Kind::Picture if plain => ("pic-plain", 0.0),
         Kind::Picture => ("pic-round", 0.0),
         Kind::Rating => ("rating", 0.0),
+    }
+}
+
+/// The program a shape would be drawn with, were the shape program split by what the kinds
+/// read: no texture (shadow, fill, progress), a picture or its stand-in art, the glass, a
+/// rating's icon.
+fn group(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Shadow | Kind::Fill | Kind::Progress => "flat",
+        Kind::Picture | Kind::Art => "picture",
+        Kind::Glass => "glass",
+        Kind::Rating => "rating",
     }
 }
 
@@ -461,19 +478,18 @@ struct Plate {
 #[derive(Default)]
 struct Model {
     pics: HashMap<u32, (u32, u32, bool)>,
-    generated: bool,
     plates: Vec<Plate>,
     mixed: Option<u64>,
-    mixed_made: bool,
     sharp0: Option<u64>,
     sharp0_made: bool,
     levels: [Option<Kept>; MAX_CAPTURES],
     level_sharp: [bool; MAX_CAPTURES],
     still: Option<Still>,
-    still_made: bool,
     last_running: Vec<u64>,
     frame_no: u64,
     prog: &'static str,
+    /// The program in use, were the shape program split by group ([`group`]).
+    split_prog: &'static str,
     /// What each capture held beneath it at the frame before: its region, the ground's
     /// signature, and each thing drawn before it that shows in its region.
     beneath: Vec<Option<Beneath>>,
@@ -493,11 +509,27 @@ impl Model {
         c.uniform_bytes += uniforms(prog) * 4;
     }
 
+    /// A draw with `prog`, as it would be were the shape program split by group: the same
+    /// draw, for every program but the shape's.
+    fn split_prog(&mut self, c: &mut Cost, prog: &'static str) {
+        if self.split_prog != prog {
+            self.split_prog = prog;
+            c.split_switches += 1;
+        }
+        c.split_draws += 1;
+    }
+
+    /// A draw of any program but the shape's.
+    fn draw_with(&mut self, c: &mut Cost, prog: &'static str) {
+        self.use_prog(c, prog);
+        self.split_prog(c, prog);
+    }
+
     /// `crate::render`'s `pass` and `blur_in`: the passes over `part` of the frame.
     fn blur_in(&mut self, c: &mut Cost, pass: &'static str, frost: f32, part: f64) {
         let one = |m: &mut Model, c: &mut Cost, prog: &'static str, scale: f64| {
             c.jobs += 1;
-            m.use_prog(c, prog);
+            m.draw_with(c, prog);
             c.add(pass, prog, part * scale);
         };
         match blur_plan(frost).levels {
@@ -528,7 +560,7 @@ impl Model {
             return true;
         }
         let at = if self.plates.len() < PLATES {
-            c.allocs += 1;
+            // its target was made at the start (`Renderer::make_spares`)
             self.plates.push(Plate {
                 key,
                 frost: u32::MAX,
@@ -551,14 +583,14 @@ impl Model {
         c.jobs += 1;
         match sheet {
             Sheet::Generated => {
-                self.use_prog(c, "background");
+                self.draw_with(c, "background");
                 c.add("ground", "background", 1.0 / 16.0);
             }
             Sheet::Picture(i) => {
                 if let Some(s) = scene.background.get(i) {
                     c.vbos += 1;
                     c.vertex_bytes += 6 * 17 * 4;
-                    self.use_prog(c, "plain");
+                    self.draw_with(c, "plain");
                     c.add("ground", "plain", cut(rect(s), &view()) / SCREEN / 16.0);
                 }
             }
@@ -595,7 +627,7 @@ impl Model {
                 Sheet::Generated => view(),
                 Sheet::Picture(i) => scene.background.get(i).map_or(Rect::EMPTY, rect),
             };
-            self.use_prog(c, "plain");
+            self.draw_with(c, "plain");
             c.add(pass, "plain", cut(r, region) / SCREEN * scale);
             if *sheet == Sheet::Generated && ground.sheets.len() > 1 {
                 // black under a sheet that covers it, drawn (under a scissor)
@@ -638,13 +670,10 @@ impl Model {
             return;
         }
         if self.mixed != Some(sig) {
-            if !self.mixed_made {
-                self.mixed_made = true;
-                c.allocs += 1;
-            }
+            // its target was made at the start (`Renderer::make_spares`)
             c.jobs += 1;
             for _ in &ground.sheets {
-                self.use_prog(c, "plain");
+                self.draw_with(c, "plain");
                 c.add("ground", "plain", 1.0 / 16.0);
             }
             c.mips += 1;
@@ -674,6 +703,19 @@ impl Model {
                     return;
                 }
                 self.use_prog(c, if plain { "plain" } else { "shape" });
+                if plain {
+                    self.split_prog(c, "plain");
+                } else {
+                    // a draw for each run of one group, in the order they are painted
+                    let mut last = None;
+                    for s in shapes {
+                        let g = group(s.kind);
+                        if last != Some(g) {
+                            last = Some(g);
+                            self.split_prog(c, g);
+                        }
+                    }
+                }
                 for s in shapes {
                     let a = cut(rect(s), region) / SCREEN * scale;
                     let (kind, flat) = shape_kind(s, plain);
@@ -689,7 +731,7 @@ impl Model {
                 }
             }
             What::Glyphs => {
-                self.use_prog(c, "text");
+                self.draw_with(c, "text");
                 for g in &layer.glyphs {
                     let a = cut(Rect::new(g.x, g.y, g.w, g.h), region) / SCREEN * scale;
                     c.add(pass, "glyphs", a);
@@ -733,7 +775,7 @@ impl Model {
         if sharp {
             c.jobs += 1;
             c.regional += 1;
-            self.use_prog(c, "down");
+            self.draw_with(c, "down");
             c.add("captures", "down", part / 16.0);
         }
         self.blur_in(c, "captures", scene.frost, part);
@@ -837,30 +879,29 @@ impl Model {
         let mut plan = levels::plan(scene);
         plan.truncate(MAX_CAPTURES);
         // `upload`: every draw's vertices, and each background picture's
-        for _ in &scene.background {
-            c.vbos += 1;
-            c.vertex_bytes += 6 * 17 * 4;
-        }
+        let (mut shape_floats, mut glyph_floats) = (scene.background.len() * 6 * 17, 0);
         for d in &plan.draws {
             let l = &scene.layers[d.layer];
-            c.vbos += 1;
-            c.vertex_bytes += match d.what {
-                What::Shapes { start, end } => (end - start) as u64 * 6 * 17 * 4,
-                What::Glyphs => l.glyphs.len() as u64 * 6 * 8 * 4,
-            };
+            match d.what {
+                What::Shapes { start, end } => shape_floats += (end - start) * 6 * 17,
+                What::Glyphs => glyph_floats += l.glyphs.len() * 6 * 8,
+            }
+        }
+        // one buffer for all the shapes and one for all the glyphs, each in whole pages
+        for floats in [shape_floats, glyph_floats] {
+            if floats > 0 {
+                c.vbos += 1;
+                c.vertex_bytes += crate::render::paged(floats) as u64 * 4;
+            }
         }
         let ground = ground::ground(scene, |t| self.pics.get(&t).is_some_and(|p| p.2));
         c.sheets = ground.sheets.len() as u32;
-        if ground.sheets.iter().any(|s| s.0 == Sheet::Generated) && !self.generated {
-            self.generated = true;
-            c.allocs += 1;
-            c.jobs += 1;
-            self.use_prog(&mut c, "background");
-            c.add("ground", "background", 1.0);
-        }
+        // the generated background is made and drawn with the buffers, before any frame
+        // (`Renderer::make_frame_spares`): no frame pays for it
         self.ensure_zero(&mut c, scene, &ground);
-        if !scene.blur {
-            for made in self.level_sharp.iter_mut().take(plan.captures.len()) {
+        if !scene.blur && !plan.captures.is_empty() {
+            // every capture's sharp target at the first frame that has one
+            for made in self.level_sharp.iter_mut() {
                 if !*made {
                     *made = true;
                     c.allocs += 1;
@@ -904,10 +945,7 @@ impl Model {
                 c.still = "lay";
             }
             Use::Make(n) => {
-                if !self.still_made {
-                    self.still_made = true;
-                    c.allocs += 1;
-                }
+                // its target was made with the buffers (`Renderer::make_frame_spares`)
                 c.jobs += 1;
                 if scene.backdrop == Backdrop::Background {
                     self.lay_sharp(&mut c, "still", scene, &ground, &view(), 1.0, true);
@@ -927,7 +965,7 @@ impl Model {
         c.jobs += 1;
         let mut items: Vec<(Rect, &'static str, Option<Rect>)> = Vec::new();
         if from > 0 {
-            self.use_prog(&mut c, "plain");
+            self.draw_with(&mut c, "plain");
             c.add("frame", "plain", 1.0);
             c.kept = from as u32;
             items.push((view(), "plain", None));
@@ -1175,6 +1213,8 @@ impl Rig {
             let (mut r, _) = Renderer::new(&fonts)?;
             // the lock compares runs: nothing it reads may be undefined
             r.define_captures(setup.draws == Draws::Hashed);
+            // as the buffers' import does
+            r.make_frame_spares(size);
             log.borrow_mut().gl = Some(r);
         }
         let start = Start {
@@ -1854,21 +1894,23 @@ fn counts_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
     let _ = writeln!(
         o,
         "Per part: frames drawn; then per frame, mean / worst. Fill in screens (1 = 1920x1080 \
-         pixels shaded once). jobs = render targets drawn into; mips = glGenerateMipmap calls.\n"
+         pixels shaded once). jobs = render targets drawn into; mips = glGenerateMipmap calls. \
+         split: the draws and program changes there would be with a program for each group \
+         of shape kinds (flat, picture, glass, rating), the painter's order kept.\n"
     );
     let _ = writeln!(
         o,
-        "| part | frames | fill all | ground | captures | still | frame | hidden | black sheet | sheets | tex reads | jobs | mips | draws | prog sw | vbo | vtx kB | unif kB | up n | up MB | heap n | heap kB | shapes | glyphs |"
+        "| part | frames | fill all | ground | captures | still | frame | hidden | black sheet | sheets | tex reads | jobs | mips | draws | prog sw | vbo | vtx kB | unif kB | up n | up MB | heap n | heap kB | shapes | glyphs | draws, split | prog sw, split |"
     );
     let _ = writeln!(
         o,
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     );
     for (label, f) in parts {
         if f.is_empty() {
             let _ = writeln!(
                 o,
-                "| {label} | 0 | | | | | | | | | | | | | | | | | | | | | | |"
+                "| {label} | 0 | | | | | | | | | | | | | | | | | | | | | | | | |"
             );
             continue;
         }
@@ -1883,7 +1925,7 @@ fn counts_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
         };
         let _ = writeln!(
             o,
-            "| {label} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {label} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             f.len(),
             mm(&|c| c.total(), 2),
             mm(&|c| c.pass("ground"), 2),
@@ -1907,6 +1949,8 @@ fn counts_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
             mm(&|c| c.heap.1 as f64 / 1024.0, 0),
             mm(&|c| f64::from(c.shapes), 0),
             mm(&|c| f64::from(c.glyphs), 0),
+            mm(&|c| f64::from(c.split_draws), 0),
+            mm(&|c| f64::from(c.split_switches), 0),
         );
     }
     let _ = writeln!(o, "\nFill by shader, mean screens a frame (all passes):\n");

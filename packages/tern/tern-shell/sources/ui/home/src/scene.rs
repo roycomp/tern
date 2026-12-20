@@ -300,6 +300,12 @@ const CORNERS: [(f32, f32); 6] = [
 /// The shapes' two triangles each.
 pub fn shape_vertices(shapes: &[Shape], out: &mut Vec<f32>) {
     out.clear();
+    add_shape_vertices(shapes, out);
+}
+
+/// The shapes' two triangles each, after what `out` holds (several draws' vertices in one
+/// buffer).
+pub fn add_shape_vertices(shapes: &[Shape], out: &mut Vec<f32>) {
     out.reserve(shapes.len() * 6 * SHAPE_FLOATS);
     for s in shapes {
         let [u0, v0, u1, v1] = s.pic.map_or([0.0, 0.0, 1.0, 1.0], |p| p.uv);
@@ -328,8 +334,14 @@ pub fn shape_vertices(shapes: &[Shape], out: &mut Vec<f32>) {
 }
 
 /// The glyphs' two triangles each, the atlas coordinates normalised by its size.
+#[cfg(test)]
 pub fn glyph_vertices(glyphs: &[GlyphQuad], atlas: (u32, u32), out: &mut Vec<f32>) {
     out.clear();
+    add_glyph_vertices(glyphs, atlas, out);
+}
+
+/// The glyphs' two triangles each, after what `out` holds.
+pub fn add_glyph_vertices(glyphs: &[GlyphQuad], atlas: (u32, u32), out: &mut Vec<f32>) {
     out.reserve(glyphs.len() * 6 * GLYPH_FLOATS);
     let (aw, ah) = (atlas.0.max(1) as f32, atlas.1.max(1) as f32);
     for g in glyphs {

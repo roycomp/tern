@@ -16,6 +16,7 @@
 //! data only from a [`Mesh`]'s own buffer within what was uploaded, or no attribute at all
 //! ([`Gl::draw_fullscreen`]). Each block says which pointers it passes.
 
+use std::cell::Cell;
 use std::ffi::{CString, c_char, c_void};
 use std::rc::Rc;
 
@@ -174,14 +175,30 @@ functions! {
     }
 }
 
+/// What the wrapper last bound in its context (0: nothing, as a new context has it): a bind
+/// of what is bound already is not sent again. It holds because every bind of these goes
+/// through the wrapper (one `Gl` to a context, and nothing else calls into it), and because
+/// a name that is deleted is forgotten here as GL forgets it, so that the same number given
+/// out again is bound again.
+#[derive(Default)]
+struct Bound {
+    program: Cell<GLuint>,
+    /// Texture unit 0 (the only unit used), the 2D target.
+    texture_2d: Cell<GLuint>,
+    /// Texture unit 0, the external target.
+    texture_external: Cell<GLuint>,
+    vertex_array: Cell<GLuint>,
+}
+
 /// GLES on the current context. Holds the context, so the context outlives every GL object
-/// (each holds its `Gl`).
+/// (each holds its `Gl`). One `Gl` to a context: it remembers what it bound ([`Bound`]).
 pub struct Gl {
     f: Core,
     image: Option<ImageTarget>,
     timer: Option<Timer>,
     extensions: Vec<String>,
     empty_vao: GLuint,
+    bound: Bound,
     _ctx: Rc<Context>,
 }
 
@@ -218,8 +235,51 @@ impl Gl {
             timer,
             extensions,
             empty_vao: vao,
+            bound: Bound::default(),
             _ctx: Rc::clone(ctx),
         }))
+    }
+
+    /// `id` made the program in use, unless it is.
+    fn use_program(&self, id: GLuint) {
+        if self.bound.program.replace(id) != id {
+            // SAFETY: current context; a program name of this context, or 0 (none).
+            unsafe { (self.f.glUseProgram)(id) };
+        }
+    }
+
+    /// Texture `id` bound to `target` of unit 0, unless it is.
+    fn bind_texture(&self, target: GLenum, id: GLuint) {
+        let bound = if target == TEXTURE_EXTERNAL_OES {
+            &self.bound.texture_external
+        } else {
+            &self.bound.texture_2d
+        };
+        if bound.replace(id) != id {
+            // SAFETY: current context; unit 0 (the only one this wrapper makes active) and
+            // a texture name of this context, on the target it was made for.
+            unsafe {
+                (self.f.glActiveTexture)(TEXTURE0);
+                (self.f.glBindTexture)(target, id);
+            }
+        }
+    }
+
+    /// Texture `id` is being deleted: GL binds none in its place where it was bound.
+    fn forget_texture(&self, id: GLuint) {
+        for bound in [&self.bound.texture_2d, &self.bound.texture_external] {
+            if bound.get() == id {
+                bound.set(0);
+            }
+        }
+    }
+
+    /// Vertex array `id` bound, unless it is.
+    fn bind_vertex_array(&self, id: GLuint) {
+        if self.bound.vertex_array.replace(id) != id {
+            // SAFETY: current context; a vertex array name of this context, or 0 (none).
+            unsafe { (self.f.glBindVertexArray)(id) };
+        }
     }
 
     /// glGetString (VENDOR, RENDERER, VERSION, SHADING_LANGUAGE_VERSION).
@@ -311,13 +371,10 @@ impl Gl {
 
     /// One triangle over the whole viewport, positions from gl_VertexID: no vertex data read.
     pub fn draw_fullscreen(&self) {
-        // SAFETY: current context; the empty vertex array has no attribute enabled, so the
-        // draw reads no buffer.
-        unsafe {
-            (self.f.glBindVertexArray)(self.empty_vao);
-            (self.f.glDrawArrays)(TRIANGLES, 0, 3);
-            (self.f.glBindVertexArray)(0);
-        }
+        self.bind_vertex_array(self.empty_vao);
+        // SAFETY: current context; the empty vertex array, bound, has no attribute enabled,
+        // so the draw reads no buffer.
+        unsafe { (self.f.glDrawArrays)(TRIANGLES, 0, 3) };
     }
 
     /// Whether the GPU's timer was disturbed since the last call (EXT_disjoint_timer_query:
@@ -446,8 +503,7 @@ impl Program {
     }
 
     pub fn bind(&self) {
-        // SAFETY: current context; a program name of this context.
-        unsafe { (self.gl.f.glUseProgram)(self.id) };
+        self.gl.use_program(self.id);
     }
 
     pub fn uniform(&self, name: &str) -> Uniform {
@@ -477,6 +533,11 @@ impl Program {
 
 impl Drop for Program {
     fn drop(&mut self) {
+        // a program in use is only marked for deletion: none is put in its place first, so
+        // that what the wrapper remembers is what the context has
+        if self.gl.bound.program.get() == self.id {
+            self.gl.use_program(0);
+        }
         // SAFETY: current context; the program's own name.
         unsafe { (self.gl.f.glDeleteProgram)(self.id) };
     }
@@ -521,11 +582,9 @@ impl Texture {
         image: Option<Rc<Image>>,
     ) -> Texture {
         let mut id = 0;
-        // SAFETY: current context; `id` is a valid out-pointer for one name; plain values.
-        unsafe {
-            (gl.f.glGenTextures)(1, &mut id);
-            (gl.f.glBindTexture)(target, id);
-        }
+        // SAFETY: current context; `id` is a valid out-pointer for one name.
+        unsafe { (gl.f.glGenTextures)(1, &mut id) };
+        gl.bind_texture(target, id);
         Texture {
             gl: Rc::clone(gl),
             id,
@@ -663,11 +722,7 @@ impl Texture {
     }
 
     pub fn bind(&self) {
-        // SAFETY: current context; unit 0 and the texture's own name, on its own target.
-        unsafe {
-            (self.gl.f.glActiveTexture)(TEXTURE0);
-            (self.gl.f.glBindTexture)(self.target, self.id);
-        }
+        self.gl.bind_texture(self.target, self.id);
     }
 }
 
@@ -685,6 +740,7 @@ impl Drop for Texture {
     fn drop(&mut self) {
         // SAFETY: current context; one valid name.
         unsafe { (self.gl.f.glDeleteTextures)(1, &self.id) };
+        self.gl.forget_texture(self.id);
     }
 }
 
@@ -881,9 +937,10 @@ impl Mesh {
         unsafe {
             (gl.f.glGenVertexArrays)(1, &mut vao);
             (gl.f.glGenBuffers)(1, &mut vbo);
-            (gl.f.glBindVertexArray)(vao);
-            (gl.f.glBindBuffer)(ARRAY_BUFFER, vbo);
         }
+        gl.bind_vertex_array(vao);
+        // SAFETY: current context; the buffer name just made.
+        unsafe { (gl.f.glBindBuffer)(ARRAY_BUFFER, vbo) };
         let mut offset = 0usize;
         for &(loc, n) in attribs {
             // SAFETY: current context, this mesh's array and buffer bound; the "pointer" is
@@ -901,8 +958,6 @@ impl Mesh {
             }
             offset += n.max(0) as usize;
         }
-        // SAFETY: current context; unbinding.
-        unsafe { (gl.f.glBindVertexArray)(0) };
         Mesh {
             gl: Rc::clone(gl),
             vao,
@@ -936,14 +991,32 @@ impl Mesh {
         if self.vertices == 0 {
             return;
         }
-        // SAFETY: current context; the mesh's array reads only its own buffer, which holds at
-        // least `vertices` whole vertices of `stride` floats (upload), so no attribute of any
-        // drawn vertex lies past its end.
-        unsafe {
-            (self.gl.f.glBindVertexArray)(self.vao);
-            (self.gl.f.glDrawArrays)(TRIANGLES, 0, self.vertices);
-            (self.gl.f.glBindVertexArray)(0);
+        self.gl.bind_vertex_array(self.vao);
+        // SAFETY: current context; the mesh's array, bound, reads only its own buffer, which
+        // holds at least `vertices` whole vertices of `stride` floats (upload), so no
+        // attribute of any drawn vertex lies past its end.
+        unsafe { (self.gl.f.glDrawArrays)(TRIANGLES, 0, self.vertices) };
+    }
+
+    /// Draws `count` of the uploaded vertices from the `first` on (several draws' vertices
+    /// in one buffer); nothing where they are not all there.
+    #[allow(dead_code)] // Home's (ui/home)
+    pub fn draw_range(&self, first: usize, count: usize) {
+        let (Ok(first), Ok(count)) = (GLint::try_from(first), GLsizei::try_from(count)) else {
+            return;
+        };
+        if count == 0
+            || first
+                .checked_add(count)
+                .is_none_or(|end| end > self.vertices)
+        {
+            return;
         }
+        self.gl.bind_vertex_array(self.vao);
+        // SAFETY: current context; the mesh's array, bound, reads only its own buffer, which
+        // holds `vertices` whole vertices (upload), and `first + count` is within them
+        // (checked above), so no attribute of any drawn vertex lies past its end.
+        unsafe { (self.gl.f.glDrawArrays)(TRIANGLES, first, count) };
     }
 }
 
@@ -953,6 +1026,10 @@ impl Drop for Mesh {
         unsafe {
             (self.gl.f.glDeleteVertexArrays)(1, &self.vao);
             (self.gl.f.glDeleteBuffers)(1, &self.vbo);
+        }
+        // GL binds no vertex array in place of a bound one that is deleted
+        if self.gl.bound.vertex_array.get() == self.vao {
+            self.gl.bound.vertex_array.set(0);
         }
     }
 }
