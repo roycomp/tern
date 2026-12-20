@@ -3412,3 +3412,16 @@ for a new session now says `CLAUDE.md` is already loaded.
 - With ui-dev: the loop waking every 1 ms with the display closed mid-move or a submit refused, a
   program made at start and never used, the candidates' memory and the bars in their pictures.
   Fixed here: docs/workflows/build.md's candidate names.
+
+## 2026-12-20 — The third review's points fixed
+
+- 6ad56ba: no 1 ms turns while a frame waits for a buffer set (the display closed mid-move, a submit
+  refused); tests for both. 3c096cd: `merged` also needs an opaque colour; the flat-inside program is
+  made only for a candidate that uses it (what ships starts as before round 5); a frame draws with the
+  merged background swapped into the scene and its own put back, so nothing is copied; the candidates'
+  pictures let go at a rest where no turn can begin, made 200 ms after a move, and checked against the
+  bars at rest (a turn shows the bars as they were at the rest before it); a dropped picture asked for
+  again waits for the answer already coming.
+- Checked by the main session: lock 0 of 15408 differ against record 5, 1951 tests pass, the swap is
+  put back on every path. Candidates as before: `once` 369 frames by at most 3 of 255, `once-wizard`
+  41 by 3, `parts` 783 by 1.
