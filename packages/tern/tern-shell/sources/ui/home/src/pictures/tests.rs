@@ -118,6 +118,14 @@ fn a_drawn_picture_is_asked_at_its_size_times_the_scale_uploaded_two_a_frame_and
     assert_eq!(upload(&mut p, NOW).len(), UPLOADS_PER_FRAME);
     assert_eq!(upload(&mut p, NOW).len(), 1);
     assert!(!p.has_uploads());
+    // the last upload's frame was aimed a flip later: its one picture comes in then, the
+    // two of the upload before it as they were
+    let later = NOW + Duration::from_millis(17);
+    p.restamp(later);
+    let fades = [11, 21, 31].map(|id| p.fade(key(id, (242, 363)), later + FADE_IN / 2));
+    assert_eq!(fades.iter().filter(|f| **f < 0.6).count(), 1, "{fades:?}");
+    assert_eq!(fades.iter().filter(|f| **f > 0.6).count(), 2, "{fades:?}");
+    p.restamp(NOW);
     let stats = p.take_stats();
     assert_eq!((stats.uploads, stats.most_in_a_frame), (3, 2));
     // the fake's poster fits 484x726 at 342x513 (never enlarged)

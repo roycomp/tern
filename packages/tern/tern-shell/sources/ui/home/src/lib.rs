@@ -66,6 +66,7 @@ mod library;
 mod motion;
 mod options;
 mod overlay;
+mod pace;
 mod paint;
 mod pictures;
 mod player;

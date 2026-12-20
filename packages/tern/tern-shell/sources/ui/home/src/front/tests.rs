@@ -123,22 +123,29 @@ impl Rig {
         let display = FakeDisplay::new(output(HZ60, Transfer::Sdr));
         let plane: Box<dyn Plane> = Box::new(display.plane());
         let log = Rc::new(RefCell::new(Log::default()));
+        let mut r = Rig::assemble(display, plane, Box::new(Recorder(log.clone())), settings);
+        r.log = log;
+        r
+    }
+
+    /// A rig of these parts (a test's own plane and painter), the display ready.
+    fn assemble(
+        display: FakeDisplay,
+        plane: Box<dyn Plane>,
+        painter: Box<dyn Painter>,
+        settings: tern_api::settings::Snapshot,
+    ) -> Rig {
         let start = Start {
             roots: FakeCore::roots(),
             settings,
         };
         let fonts = Fonts::load().expect("the baked fonts");
-        let front = Front::new(
-            &start,
-            Box::new(Recorder(log.clone())),
-            fonts,
-            crate::clock::Clock::fixed(None),
-        );
+        let front = Front::new(&start, painter, fonts, crate::clock::Clock::fixed(None));
         let mut r = Rig {
             display,
             plane,
             front,
-            log,
+            log: Rc::new(RefCell::new(Log::default())),
             core: FakeCore::new(),
         };
         r.next(Next::Plane(PlaneEvent::Ready));
@@ -2090,4 +2097,5 @@ fn a_collection_and_a_film_s_versions_through_the_core() {
     assert!(!r.asked_to_play(bay.id));
 }
 
+mod pacing;
 mod wizard;

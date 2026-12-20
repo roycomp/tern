@@ -826,6 +826,31 @@ frame). "Being fetched" waits for the core's word that it is ready; "none" isn't
 again until the item changes (matched again); "busy" is asked again a second later. The
 pictures come premultiplied and are drawn so.
 
+## Frames and flips (2026-12-20)
+
+Every frame is drawn for one flip of the display and its motion is stepped to that flip's
+time, so a frame that takes long never bends a curve: it only decides which flip gets it
+(`ui/home/src/pace.rs`).
+
+- **What a frame takes** is reckoned from the last four frames: the GPU's time (which on the
+  box runs from the renderer's first call to the GPU finishing, so the renderer's CPU time is
+  in it and is not added again) and the front's own time to lay the scene out. One slow frame
+  among the four is not taken for the rule: it costs its own flip, and the frames after it go
+  out as before. The pictures of a frame are uploaded before the frame is aimed, so their
+  time sends the frame to a later flip instead of making it late for the one it was drawn
+  for.
+- **One in flight** (the usual): a frame is drawn when the one before it is on screen, for
+  the next flip. A key's frame is on screen at the next flip.
+- **One ahead**: when a frame takes more than a period from its layout to the GPU finishing
+  it, but the GPU's part alone fits a period, the next frame is drawn while the one before
+  still waits for its flip and handed to the core once that one is on screen (the core keeps
+  one waiting frame). The screen still gets a new frame at every flip; each was drawn a flip
+  earlier, so a key shows a flip later than with one in flight. It begins at the cost of one
+  flip, absorbs a slow frame without losing one, and ends without losing one once the
+  slowest of the last four frames fits a period again with a millisecond to spare.
+- **Every other flip**: when the GPU alone needs more than a period a frame, nothing is drawn
+  ahead (the backlog would only grow) and the frames go out every other flip, evenly.
+
 ## Open, for the user
 
 - **A show's information** (2026-12-18): a film's screen shows its people and file under its buttons; a show's screen is its seasons and episodes list and has no place for its

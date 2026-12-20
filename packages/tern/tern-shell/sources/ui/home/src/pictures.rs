@@ -105,6 +105,8 @@ pub struct Pictures {
     said: Vec<&'static str>,
     /// Textures let go outside a frame (a reset), freed at the next eviction.
     freed: Vec<u32>,
+    /// The pictures the last [`Pictures::upload`] put on the GPU.
+    fresh: Vec<PicKey>,
     pub stats: Stats,
 }
 
@@ -183,6 +185,7 @@ impl Pictures {
             lines: Vec::new(),
             said: Vec::new(),
             freed: Vec::new(),
+            fresh: Vec::new(),
             stats: Stats::default(),
         }
     }
@@ -588,6 +591,7 @@ impl Pictures {
             .map(|(k, e)| (e.used, *k))
             .collect();
         waiting.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.picture.cmp(&b.1.picture)));
+        self.fresh.clear();
         let mut done = 0;
         for (_, key) in waiting.into_iter().take(UPLOADS_PER_FRAME) {
             let Some(e) = self.entries.get_mut(&key) else {
@@ -609,6 +613,7 @@ impl Pictures {
                     self.bytes += u64::from(image.width) * u64::from(image.height) * 4;
                     self.stats.uploads += 1;
                     self.stats.upload_ms.push(ms);
+                    self.fresh.push(key);
                     done += 1;
                 }
                 Err(why) => self.once("upload", format!("FAILED uploading a picture: {why}")),
@@ -616,6 +621,21 @@ impl Pictures {
         }
         self.stats.most_in_a_frame = self.stats.most_in_a_frame.max(done);
         done > 0
+    }
+
+    /// The pictures of the last [`Pictures::upload`] come in at `at`: the frame they are
+    /// first drawn in was aimed at another flip than the one they were uploaded for (the
+    /// front uploads before it aims, the uploads' time being the frame's).
+    pub fn restamp(&mut self, at: Duration) {
+        for key in &self.fresh {
+            if let Some(Entry {
+                state: State::Ready { at: stamped, .. },
+                ..
+            }) = self.entries.get_mut(key)
+            {
+                *stamped = at;
+            }
+        }
     }
 
     /// The least recently drawn let go while the textures take more than [`BUDGET_BYTES`],

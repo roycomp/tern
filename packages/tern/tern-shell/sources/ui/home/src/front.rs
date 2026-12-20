@@ -28,8 +28,7 @@
 //! many were let go. The debug overlay (`crate::overlay`), while the core's switch has it on,
 //! shows the last second of the same and more, over everything.
 
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tern_api::browse::BrowseEvent;
 use tern_api::input::{InputEvent, KeyState};
@@ -51,6 +50,7 @@ use crate::home::{Action, Home};
 use crate::layout;
 use crate::library::{Library, Update};
 use crate::overlay::{self, Facts};
+use crate::pace::{Pace, Part, Stopwatch};
 use crate::paint::{FrameStats, Painter};
 use crate::pictures::{self, Pictures};
 use crate::scene::{Layer, Scene};
@@ -68,16 +68,25 @@ const FRAME_WAIT: Duration = Duration::from_millis(4);
 const IDLE_WAIT: Duration = Duration::from_millis(250);
 /// The smoothness line's period.
 pub const REPORT_EVERY: Duration = Duration::from_secs(10);
-/// A frame aimed at a flip is to be finished this long before it (the core's commit).
-const COMMIT_MARGIN: Duration = Duration::from_micros(1500);
-/// The last frames' GPU times the reckoning looks at.
-const RECKON_FRAMES: usize = 4;
 
 /// A frame submitted and not yet shown.
 #[derive(Clone, Copy, Debug)]
 struct InFlight {
     buffer: BufferId,
     /// Drawn straight after the one before, while moving: a gap in the flips is a miss.
+    continued: bool,
+    /// The flip it was drawn for (none: the next one, before any flip was known).
+    target: Option<u64>,
+}
+
+/// A frame drawn while the one before it still waits for its flip (`crate::pace`): the UI's
+/// own, with its fence, until that one is on screen; submitted then.
+#[derive(Debug)]
+struct Ahead {
+    buffer: BufferId,
+    fence: Option<std::os::fd::OwnedFd>,
+    /// The flip it was drawn for.
+    target: u64,
     continued: bool,
 }
 
@@ -119,6 +128,8 @@ pub struct Front {
     /// The set's buffers, and whether each is the UI's to draw into.
     bufs: Vec<(BufferId, bool)>,
     in_flight: Option<InFlight>,
+    /// The frame drawn ahead of the one in flight, not yet submitted.
+    ahead: Option<Ahead>,
     lend_at: Option<Duration>,
     output: Option<Output>,
     /// Something changed: a frame is due.
@@ -159,9 +170,10 @@ pub struct Front {
     buffer_size: Option<(u32, u32)>,
     /// Where matching with TMDB stands, as the core last said.
     matching: Option<MatchProgress>,
-    /// The last frames' GPU times (ms), newest last: the reckoning's.
-    recent_gpu: VecDeque<f64>,
-    last_cpu_ms: f64,
+    /// What frames cost and how they are paced.
+    pace: Pace,
+    /// The CPU's time as the pacing measures it.
+    stopwatch: Stopwatch,
 }
 
 /// A line for the journal: Home's own (`home-ui: `).
@@ -205,6 +217,7 @@ impl Front {
             set: None,
             bufs: Vec::new(),
             in_flight: None,
+            ahead: None,
             lend_at: Some(Duration::ZERO),
             output: None,
             dirty: true,
@@ -228,8 +241,13 @@ impl Front {
             last_uploads: 0,
             buffer_size: None,
             matching: None,
-            recent_gpu: VecDeque::new(),
-            last_cpu_ms: 0.0,
+            pace: Pace::default(),
+            // the tests' clocks are their own: no wall-clock time enters a decision there
+            stopwatch: if cfg!(test) {
+                Stopwatch::STILL
+            } else {
+                Stopwatch::Real
+            },
         }
     }
 
@@ -754,6 +772,8 @@ impl Front {
                     }
                     self.frames.shown(now, late_by > 0, missed);
                     self.last_shown = Some(flip.sequence);
+                    // the one drawn ahead of it goes to the core now
+                    self.submit_ahead(now, gpu);
                 }
             }
             GpuEvent::Released { buffer, why } => {
@@ -765,6 +785,7 @@ impl Front {
                     // never shown: drawn again
                     self.dirty = true;
                     self.redraw = true;
+                    self.submit_ahead(now, gpu);
                 }
                 match why {
                     Release::OffScreen | Release::Hidden | Release::Replaced => {}
@@ -824,6 +845,7 @@ impl Front {
                         self.set = Some(id);
                         self.bufs = bufs;
                         self.in_flight = None;
+                        self.ahead = None;
                         self.dirty = true;
                         // new buffers (and maybe the pictures' textures let go): nothing of
                         // the last frame is drawn again
@@ -867,11 +889,14 @@ impl Front {
         self.set = None;
         self.bufs.clear();
         self.in_flight = None;
+        // its fence closed with it
+        self.ahead = None;
     }
 
     /// Whether a frame is in flight or one is wanted: the loop then follows the plane closely.
     pub fn busy(&self) -> bool {
         self.in_flight.is_some()
+            || self.ahead.is_some()
             || (self.painter.can_draw() && self.set.is_some() && self.wants_frame())
     }
 
@@ -935,32 +960,34 @@ impl Front {
         }
     }
 
-    /// How long a frame takes from now until the GPU has finished it: the last frames'
-    /// largest GPU time and the last's CPU time; none known, nothing.
-    fn reckoning(&self) -> Duration {
-        let gpu = self.recent_gpu.iter().copied().fold(0.0f64, f64::max);
-        if gpu <= 0.0 {
-            return Duration::ZERO;
-        }
-        Duration::from_secs_f64((gpu + self.last_cpu_ms.max(0.0)) / 1000.0)
-    }
-
-    /// The flip a frame begun now is drawn for: the first it can be finished for (the
-    /// reckoning and the commit's margin before it), at most three on; its target, when it
-    /// is due, the period.
-    fn aim(&self, now: Duration, gpu: &dyn GpuPlane) -> (Target, Duration, Duration) {
-        let (seq, mut at, period) = self.next_flip(now, gpu);
-        let ready = now + self.reckoning() + COMMIT_MARGIN;
-        let mut on = 0;
-        while at < ready && on < 3 && self.reckoning() > Duration::ZERO {
-            at += period;
-            on += 1;
-        }
+    /// The flip a frame begun now is drawn for with nothing in flight, `spent` of CPU time
+    /// gone on it already: the first it can be finished for (`Pace::aim`); its target, when
+    /// it is due, the period.
+    fn aim(&self, now: Duration, spent: f64, gpu: &dyn GpuPlane) -> (Target, Duration, Duration) {
+        let (seq, next, period) = self.next_flip(now, gpu);
+        let (on, at) = self.pace.aim(now, spent, next, period);
         let target = match seq {
             Some(s) => Target::Flip { sequence: s + on },
             None => Target::Next,
         };
         (target, at, period)
+    }
+
+    /// The flip a frame drawn ahead of the one in flight (`flight`) is for: the one after
+    /// the flip that one is shown at, at the earliest; its place in the flips, when it is
+    /// due, the period. None before any flip is known.
+    fn aim_ahead(
+        &self,
+        now: Duration,
+        flight: InFlight,
+        gpu: &dyn GpuPlane,
+    ) -> Option<(u64, Duration, Duration)> {
+        let (seq, next, period) = self.next_flip(now, gpu);
+        let n = seq?;
+        let shown = flight.target.map_or(n, |t| t.max(n));
+        let target = shown + 1;
+        let on = u32::try_from(target - n).ok()?;
+        Some((target, next + period * on, period))
     }
 
     /// The debug overlay as the core's switch has it: begun (its sampler started, the GPU
@@ -1048,10 +1075,7 @@ impl Front {
         for t in self.painter.gpu_times() {
             self.window.gpu.push(t.total);
             self.frames.gpu(now, t);
-            self.recent_gpu.push_back(t.total);
-            if self.recent_gpu.len() > RECKON_FRAMES {
-                self.recent_gpu.pop_front();
-            }
+            self.pace.gpu(t.total);
         }
         self.sync_overlay(now);
         // a file plays with nothing over it (the overlay off): the plane off
@@ -1066,6 +1090,12 @@ impl Front {
                     Ok(()) => {
                         self.hidden = true;
                         self.last_scene = None;
+                        // a frame drawn ahead is not shown: its buffer is the UI's still
+                        if let Some(a) = self.ahead.take()
+                            && let Some(b) = self.bufs.iter_mut().find(|(id, _)| *id == a.buffer)
+                        {
+                            b.1 = true;
+                        }
                     }
                     Err(e) => self.once("hide", &format!("the plane couldn't be taken off: {e:?}")),
                 }
@@ -1091,28 +1121,59 @@ impl Front {
     }
 
     fn draw(&mut self, now: Duration, gpu: &mut dyn GpuPlane) {
-        if !self.painter.can_draw() || self.set.is_none() || self.in_flight.is_some() {
+        if !self.painter.can_draw() || self.set.is_none() || self.ahead.is_some() {
+            return;
+        }
+        let period = self.next_flip(now, gpu).2;
+        if self.in_flight.is_none() && !self.view.animating() {
+            self.pace.rest();
+        }
+        // a frame waits for its flip: the next is drawn now only where frames are drawn one
+        // ahead (`crate::pace`), else once that one is on screen
+        if self.in_flight.is_some() && !self.pace.wants_ahead(period) {
             return;
         }
         let Some(buffer) = self.bufs.iter().find(|(_, ours)| *ours).map(|(b, _)| *b) else {
             return;
         };
-        let (target, at, period) = self.aim(now, gpu);
+        // a couple of pictures to the GPU, timed, before the frame that shows them and
+        // before it is aimed: the time they take is the frame's
+        let whole = self.stopwatch.start(Part::Uploads);
+        let stopwatch = self.stopwatch;
+        let first = self.next_flip(now, gpu).1;
+        let painter = &mut self.painter;
+        let mut uploads = 0;
+        self.pictures.upload(first, |tex, image| {
+            let lap = stopwatch.start(Part::Uploads);
+            painter.upload(tex, image)?;
+            uploads += 1;
+            Ok(lap.ms())
+        });
+        let spent = whole.ms();
+        let (target, at, period) = match self.in_flight {
+            None => self.aim(now, spent, gpu),
+            Some(flight) => {
+                let Some((sequence, at, period)) = self.aim_ahead(now, flight, gpu) else {
+                    return;
+                };
+                if !self.pace.fits(now, spent, at) {
+                    // the GPU would not be done with it in time: once that one is shown
+                    return;
+                }
+                (Target::Flip { sequence }, at, period)
+            }
+        };
+        // the pictures just uploaded come in with the frame's own flip
+        if at != first {
+            self.pictures.restamp(at);
+        }
         let continued = !self.resting;
         if self.resting {
             // the motion starts now: its first frame a period in
             self.view.restart(at.saturating_sub(period));
         }
         self.view.step(at);
-        // a couple of pictures to the GPU, timed, before the frame that shows them
-        let painter = &mut self.painter;
-        let mut uploads = 0;
-        self.pictures.upload(at, |tex, image| {
-            let t0 = Instant::now();
-            painter.upload(tex, image)?;
-            uploads += 1;
-            Ok(t0.elapsed().as_secs_f64() * 1000.0)
-        });
+        let laying = self.stopwatch.start(Part::Layout);
         let mut own = layout::scene_with(
             &self.home,
             &self.view,
@@ -1156,6 +1217,7 @@ impl Front {
             }
             return;
         }
+        let front_ms = laying.ms();
         let rendered = match self.painter.render(buffer, &scene) {
             Ok(r) => r,
             Err(e) => {
@@ -1166,39 +1228,105 @@ impl Front {
         if let Some(e) = rendered.gl_error {
             self.once("gl error", &format!("GL error {e:#06x} drawing a frame"));
         }
+        self.pace.drawn(now, front_ms);
+        let sequence = match target {
+            Target::Flip { sequence } => Some(sequence),
+            Target::Next => None,
+        };
+        let late = gpu.counters().late;
+        let drawn = |f: &mut Front, scene: Scene| {
+            f.dirty = false;
+            f.hidden = false;
+            f.resting = !f.view.animating();
+            if f.window.began.is_none() {
+                f.window.began = Some(now);
+                f.window.core_late_at_start = late;
+            }
+            f.window.drawn += 1;
+            f.window.cpu.push(rendered.cpu_ms);
+            f.frames.drawn(now, rendered.cpu_ms);
+            f.last_stats = rendered.stats;
+            f.last_uploads = uploads;
+            f.last_scene = Some(scene);
+            f.last_overlaid = overlaid;
+            f.redraw = false;
+        };
+        if let (Some(_), Some(target)) = (self.in_flight, sequence) {
+            // drawn ahead: the UI's until the one in flight is on screen
+            if let Some(b) = self.bufs.iter_mut().find(|(id, _)| *id == buffer) {
+                b.1 = false;
+            }
+            drawn(self, scene);
+            self.ahead = Some(Ahead {
+                buffer,
+                fence: rendered.fence,
+                target,
+                continued,
+            });
+            return;
+        }
+        let flight = InFlight {
+            buffer,
+            continued,
+            target: sequence,
+        };
+        if self.submit(now, gpu, flight, rendered.fence) {
+            drawn(self, scene);
+        }
+    }
+
+    /// The frame drawn ahead handed to the core, the one before it being on screen (or
+    /// never to be).
+    fn submit_ahead(&mut self, now: Duration, gpu: &mut dyn GpuPlane) {
+        let Some(a) = self.ahead.take() else {
+            return;
+        };
+        let flight = InFlight {
+            buffer: a.buffer,
+            continued: a.continued,
+            target: Some(a.target),
+        };
+        if !self.submit(now, gpu, flight, a.fence) {
+            // not taken: what it held is drawn again
+            self.dirty = true;
+            self.redraw = true;
+            self.last_scene = None;
+        }
+    }
+
+    /// A drawn buffer handed to the core for its flip: whether it took it. Refused, the
+    /// buffer is the UI's still (or the core's until its release, where it says so), and
+    /// the set is dropped where it is gone.
+    fn submit(
+        &mut self,
+        now: Duration,
+        gpu: &mut dyn GpuPlane,
+        flight: InFlight,
+        fence: Option<std::os::fd::OwnedFd>,
+    ) -> bool {
+        let buffer = flight.buffer;
         let submit = Submit {
             buffer,
-            fence: rendered.fence,
-            target,
+            fence,
+            target: flight
+                .target
+                .map_or(Target::Next, |sequence| Target::Flip { sequence }),
+        };
+        let ours = |f: &mut Front, yes: bool| {
+            if let Some(b) = f.bufs.iter_mut().find(|(id, _)| *id == buffer) {
+                b.1 = yes;
+            }
         };
         match gpu.submit(submit) {
             Ok(()) => {
-                if let Some(b) = self.bufs.iter_mut().find(|(id, _)| *id == buffer) {
-                    b.1 = false;
-                }
-                self.in_flight = Some(InFlight { buffer, continued });
-                self.dirty = false;
-                self.hidden = false;
-                self.resting = !self.view.animating();
-                if self.window.began.is_none() {
-                    self.window.began = Some(now);
-                    self.window.core_late_at_start = gpu.counters().late;
-                }
-                self.window.drawn += 1;
-                self.window.cpu.push(rendered.cpu_ms);
-                self.frames.drawn(now, rendered.cpu_ms);
-                self.last_cpu_ms = rendered.cpu_ms;
-                self.last_stats = rendered.stats;
-                self.last_uploads = uploads;
-                self.last_scene = Some(scene);
-                self.last_overlaid = overlaid;
-                self.redraw = false;
+                ours(self, false);
+                self.in_flight = Some(flight);
+                true
             }
             Err(SubmitError::InUse) => {
                 // the core's until its Released (the CPU path's last frame at the start)
-                if let Some(b) = self.bufs.iter_mut().find(|(id, _)| *id == buffer) {
-                    b.1 = false;
-                }
+                ours(self, false);
+                false
             }
             Err(e @ (SubmitError::NotReady | SubmitError::Revoked | SubmitError::Unknown)) => {
                 self.say(&format!(
@@ -1211,6 +1339,7 @@ impl Front {
                         Some(now + LEND_RETRY)
                     }
                 };
+                false
             }
         }
     }
