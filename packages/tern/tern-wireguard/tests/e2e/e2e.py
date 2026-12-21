@@ -1,533 +1,92 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
-"""tern-wireguard, the real program, between network namespaces. Run it with run.sh only:
-it rewrites /etc/resolv.conf and the like, which is meant for a throwaway container.
+"""tern-wireguard, the real program, between network namespaces (harness.py). The checks
+are in independent groups; run.sh runs each in a container of its own, side by side.
 
-    box     10.7.0.2, fd00:7::2 on eth0: where tern-wireguard runs
-    router  10.7.0.1: the LAN's other host, gateway and name server; watches every packet
-            the box sends
-    inet    203.0.113.20: the WireGuard server; behind it "the internet" (198.51.100.7,
-            2001:db8:100::7), the tunnel's name server 10.200.0.1 and an NTP server
-
-systemd is stood in for: a systemctl that leaves a note, and a supervisor here that starts,
-restarts (also after a crash) and, as the path unit, starts the service for a copied file.
+    e2e.py GROUP | --list
 """
-import ipaddress
 import json
 import os
-import shutil
-import subprocess
-import threading
+import sys
 import time
 
-IP = "/opt/harness/ip"
-TOOL = "/usr/bin/tern-wireguard"         # installed below, as package.mk does
-CONFIG = "/storage/.config/tern-wireguard.conf"
-RUN = "/run/tern-wireguard"
-NOTE = "/run/e2e/systemctl"
-ok = 0
-WEB, WEB6 = "198.51.100.7", "2001:db8:100::7"
-ENDPOINT = "203.0.113.20"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from harness import (CACHE, CONFIG, ENDPOINT, IP, LOG, NAMED, RUN, WEB, WEB6,  # noqa: E402
+                     Box, all_ways, check, clear, connected, leaks, lookup, lookups,
+                     network_up, probe, processes_over, reaches, read, restored, run_tool,
+                     section, sh, sniffed, snapshot, status, tool, wait, wireguard_seen)
+
+KEPT = CACHE + "/handshake"
 
 
-def in_ns(ns):
-    # not "ip netns exec": it mounts /sys, which a rootless container may not
-    return ["nsenter", "--net=/run/netns/" + ns]
-
-
-def check(cond, what):
-    global ok
-    if not cond:
-        print("FAIL: " + what, flush=True)
-        debug()
-        raise SystemExit(1)
-    ok += 1
-
-
-def section(text):
-    print("--- " + text, flush=True)
-
-
-def sh(command, ns=None, data=None, fail=True):
-    args = ["sh", "-c", command]
-    if ns:
-        args = in_ns(ns) + args
-    done = subprocess.run(args, input=data, capture_output=True, timeout=60)
-    if fail and done.returncode:
-        raise SystemExit("%s: %s: %s" % (ns, command, done.stderr.decode()))
-    return done.stdout.decode()
-
-
-def debug():
-    for command in ("ip rule; ip -6 rule", "ip route show table all", "nft list ruleset",
-                    "cat /run/tern-wireguard/status", "cat /etc/resolv.conf",
-                    "wg show all latest-handshakes"):
-        print("## " + command)
-        print(sh(command, "box", fail=False))
-    print("## service log")
-    print(open("/run/e2e/service.log").read()[-4000:])
-    print("## leaks since the last clear")
-    print("\n".join(map(str, sniffed()[-40:])))
-
-
-# --- the service's supervisor --------------------------------------------------------
-
-class Supervisor(threading.Thread):
-    def __init__(self):
-        super().__init__(daemon=True)
-        self.process = None
-        self.lock = threading.RLock()
-        self.restart_at = None
-        self.seen = self.stat()
-        self.enabled = True
-
-    def stat(self):
-        try:
-            s = os.stat(CONFIG)
-            return (s.st_mtime_ns, s.st_size, s.st_ino)
-        except OSError:
-            return None
-
-    def start_service(self):
-        with self.lock:
-            log = open("/run/e2e/service.log", "a")
-            self.process = subprocess.Popen(
-                in_ns("box") + [TOOL, "run"], stdout=log, stderr=log)
-            self.restart_at = None
-
-    def stop_service(self):
-        with self.lock:
-            if self.process and self.process.poll() is None:
-                self.process.terminate()
-                self.process.wait(10)
-            self.process = None
-            self.restart_at = None
-
-    def running(self):
-        return self.process is not None and self.process.poll() is None
-
-    def run(self):
-        while True:
-            time.sleep(0.1)
-            with self.lock:
-                if os.path.exists(NOTE):
-                    os.unlink(NOTE)
-                    self.stop_service()
-                    self.start_service()
-                if not self.enabled:
-                    continue
-                if self.process and self.process.poll() not in (None, 0):
-                    if self.restart_at is None:
-                        self.restart_at = time.monotonic() + 2
-                    elif time.monotonic() >= self.restart_at:
-                        self.start_service()
-                now = self.stat()
-                if now != self.seen:            # the path unit
-                    self.seen = now
-                    if not self.running():
-                        self.start_service()
-
-
-# --- what the box sends --------------------------------------------------------------
-
-SNIFFER = r"""
-import socket, struct, sys, json, ipaddress
-mac = bytes.fromhex(sys.argv[1])
-s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
-s.bind(("lan0", 0))
-out = open("/run/e2e/packets", "a", buffering=1)
-while True:
-    f = s.recv(65535)
-    if f[6:12] != mac:
-        continue
-    kind = struct.unpack("!H", f[12:14])[0]
-    p = f[14:]
-    rec = {"kind": "other-%04x" % kind}
-    if kind == 0x0806:
-        rec = {"kind": "arp"}
-    elif kind in (0x0800, 0x86dd):
-        if kind == 0x0800:
-            ihl, proto = (p[0] & 15) * 4, p[9]
-            src, dst, body = p[12:16], p[16:20], p[ihl:]
-        else:
-            proto, src, dst, body = p[6], p[8:24], p[24:40], p[40:]
-            while proto in (0, 43, 60):
-                proto, body = body[0], body[(body[1] + 1) * 8:]
-        rec = {"kind": "ip", "proto": proto, "dst": str(ipaddress.ip_address(dst))}
-        if proto in (6, 17):
-            rec["sport"], rec["dport"] = struct.unpack("!HH", body[:4])
-            if proto == 17 and rec["dport"] == 53:
-                q, at, labels = body[8:], 12, []
-                while at < len(q) and q[at]:
-                    labels.append(q[at + 1:at + 1 + q[at]].decode("latin1"))
-                    at += 1 + q[at]
-                rec["name"] = ".".join(labels)
-        elif proto in (1, 58):
-            rec["type"] = body[0]
-    out.write(json.dumps(rec) + "\n")
-"""
-
-
-def sniffed():
+def off_notes():
     try:
-        with open("/run/e2e/packets") as f:
-            return [json.loads(line) for line in f if line.endswith("\n")]
+        return [n for n in os.listdir(CACHE) if n.startswith("off-")]
     except OSError:
         return []
 
 
-def clear():
-    time.sleep(0.3)
-    open("/run/e2e/packets", "w").close()
+def link_index():
+    return sh("%s -o link show tern-wg0" % IP, "box", fail=False).split(":")[0]
 
 
-LAN = [ipaddress.ip_network(n) for n in
-       ("10.7.0.0/24", "fd00:7::/64", "fe80::/10", "ff00::/8", "224.0.0.0/4")]
+def rules(version="-4"):
+    return sh("%s %s rule" % (IP, version), "box")
 
 
-def leaks():
-    """What left the box outside the tunnel and should not have."""
-    time.sleep(0.5)
-    bad = []
-    for p in sniffed():
-        if p["kind"] == "arp":
-            continue
-        if p["kind"] != "ip":
-            bad.append(p)
-            continue
-        dst = ipaddress.ip_address(p["dst"])
-        if p["proto"] == 17 and p["dst"] == ENDPOINT and p.get("dport") == 51820:
-            continue                                       # WireGuard's own
-        if p["proto"] == 17 and p.get("dport") == 53 and p.get("name") == "vpn.example.test":
-            continue                                       # the endpoint's lookup
-        if p.get("dport") in (53, 853):
-            bad.append(p)
-        elif not any(dst.version == n.version and dst in n for n in LAN):
-            bad.append(p)
-    return bad
+def service_off():
+    wait("off", 10, lambda: status()["state"] == "off"
+         and not os.path.exists(RUN + "/active"))
 
 
-def lookups():
-    time.sleep(0.3)
-    return sum(1 for p in sniffed() if p.get("name") == "vpn.example.test")
-
-
-def wireguard_seen():
-    time.sleep(0.3)
-    return sum(1 for p in sniffed() if p.get("dport") == 51820)
-
-
-# --- servers -------------------------------------------------------------------------
-
-SERVERS = r"""
-import socket, struct, sys, threading, time, ipaddress, json
-role = sys.argv[1]
-log = open("/run/e2e/%s.log" % role, "a", buffering=1)
-
-def tcp(address, port):
-    fam = socket.AF_INET6 if ":" in address else socket.AF_INET
-    s = socket.socket(fam, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    if fam == socket.AF_INET6:
-        s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-    s.bind((address, port))
-    s.listen(50)
-    while True:
-        c, peer = s.accept()
-        try:
-            c.sendall(peer[0].encode())
-        except OSError:
-            pass
-        c.close()
-
-def udp_echo(address, port):
-    fam = socket.AF_INET6 if ":" in address else socket.AF_INET
-    s = socket.socket(fam, socket.SOCK_DGRAM)
-    s.bind((address, port))
-    while True:
-        data, peer = s.recvfrom(2048)
-        s.sendto(peer[0].encode(), peer)
-
-def dns(address, table):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind((address, 53))
-    while True:
-        q, peer = s.recvfrom(2048)
-        at, labels = 12, []
-        while q[at]:
-            labels.append(q[at + 1:at + 1 + q[at]].decode("latin1"))
-            at += 1 + q[at]
-        name, qtype = ".".join(labels).lower(), struct.unpack("!H", q[at + 1:at + 3])[0]
-        log.write("dns %s %s %d\n" % (peer[0], name, qtype))
-        question = q[12:at + 5]
-        found = table.get(name)
-        flags = 0x8180 if found else 0x8183
-        answer = b""
-        if found and qtype == 1:
-            answer = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 1, 4) + socket.inet_aton(found)
-        s.sendto(q[:2] + struct.pack("!HHHHH", flags, 1, 1 if answer else 0, 0, 0)
-                 + question + answer, peer)
-
-def ntp(address):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind((address, 123))
-    while True:
-        q, peer = s.recvfrom(512)
-        log.write("ntp %s\n" % peer[0])
-        now = time.time() + 100 + 2208988800
-        stamp = struct.pack("!II", int(now), int(now % 1 * 2 ** 32))
-        s.sendto(b"\x24\x02" + bytes(22) + q[40:48] + stamp + stamp, peer)
-
-jobs = []
-if role == "router":
-    jobs = [(tcp, "10.7.0.1", 80), (tcp, "fd00:7::1", 80), (tcp, "10.7.0.53", 80),
-            (dns, "10.7.0.1", {"vpn.example.test": "203.0.113.20",
-                               "web.example.test": "198.51.100.66"})]
-else:
-    for a in ("198.51.100.7", "2001:db8:100::7"):
-        jobs += [(tcp, a, 80), (udp_echo, a, 7)]
-    jobs += [(dns, "10.200.0.1", {"web.example.test": "198.51.100.7",
-                                  "0.pool.ntp.org": "198.51.100.123"}),
-             (ntp, "198.51.100.123"),
-             (dns, "10.7.0.53", {"web.example.test": "198.51.100.77"})]
-for job in jobs:
-    threading.Thread(target=job[0], args=job[1:], daemon=True).start()
-while True:
-    time.sleep(60)
-"""
-
-PROBE = r"""
-import socket, sys
-proto, address, port, dev = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-fam = socket.AF_INET6 if ":" in address else socket.AF_INET
-s = socket.socket(fam, socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM)
-s.settimeout(2)
-try:
-    if dev != "-":
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, dev.encode())
-    s.connect((address, port))
-    if proto == "udp":
-        s.send(b"hello")
-    print("ok " + s.recv(100).decode())
-except OSError as e:
-    print("fail %s" % (e.errno or "timeout"))
-"""
-
-
-def probe(proto, address, port=None, dev="-", ns="box"):
-    port = port or (80 if proto == "tcp" else 7)
-    out = sh("python3 -I /run/e2e/probe.py %s %s %d %s" % (proto, address, port, dev), ns)
-    return out.split()
-
-
-def reaches(address, proto="tcp", **kw):
-    r = probe(proto, address, **kw)
-    return r[1] if r[0] == "ok" else None
-
-
-def all_ways():
-    """Every kind of socket to the internet: {name: the address the server saw, or None}."""
-    out = {}
-    for name, address in (("v4", WEB), ("v6", WEB6)):
-        for proto in ("tcp", "udp"):
-            for dev in ("-", "eth0"):
-                out["%s %s %s" % (name, proto, dev)] = reaches(address, proto, dev=dev)
-    return out
-
-
-# --- the tool ------------------------------------------------------------------------
-
-def tool(*args, data=None, expect=0):
-    done = subprocess.run(in_ns("box") + [TOOL] + list(args), input=data,
-                          capture_output=True, timeout=30)
-    check(done.returncode == expect, "%s: exit %d %s" % (args, done.returncode,
-                                                         done.stderr.decode()))
-    return done.stdout.decode() + done.stderr.decode()
-
-
-def status():
-    return dict(line.split("=", 1) for line in tool("status").splitlines())
-
-
-def wait(what, seconds, cond):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if cond():
-            check(True, what)
-            return
-        time.sleep(0.5)
-    check(False, "%s (waited %d s): %s" % (what, seconds, status()))
-
-
-def connected(seconds=25):
-    # by the status and by the traffic: a status a killed service left is not enough
-    wait("connected", seconds, lambda: status().get("state") == "connected"
-         and reaches(WEB) == "10.200.0.2")
-
-
-def snapshot():
-    return {
-        "rules": sh("ip rule; ip -6 rule", "box"),
-        "routes": sh("%s route show table all | grep -v '^local\\|^broadcast\\|^multicast'"
-                     " | sed 's/ expires.*//;s/ linkdown//' | sort;"
-                     "%s -6 route show table all | grep -v '^local\\|^multicast' | sort"
-                     % (IP, IP), "box"),
-        "links": sh("%s -o link show | cut -d: -f2" % IP, "box"),
-        "nft": sh("nft list ruleset", "box"),
-        "resolv": os.readlink("/run/libreelec/resolv.conf"),
-        "resolv text": open("/etc/resolv.conf").read(),
-        "sysctl": sh("cat /proc/sys/net/ipv4/conf/all/src_valid_mark", "box"),
-    }
-
-
-def network_up():
-    """What ConnMan gives the box: an address, the default routes, host routes."""
-    sh("%s link set eth0 up && %s addr replace 10.7.0.2/24 dev eth0 && "
-       "%s addr replace fd00:7::2/64 dev eth0 nodad && "
-       "%s route replace default via 10.7.0.1 && "
-       "%s -6 route replace default via fd00:7::1" % ((IP,) * 5), "box")
-
-
-def install():
-    lib = "/usr/lib/tern-wireguard"
-    os.makedirs(lib, exist_ok=True)
-    shutil.copyfile("/pkg/scripts/tern-wireguard", lib + "/tern_wireguard.py")
-    sh("python3 -I -m compileall -q -b %s && rm %s/tern_wireguard.py" % (lib, lib))
-    shutil.copyfile("/pkg/scripts/tern-wireguard-launcher", TOOL)
-    os.chmod(TOOL, 0o755)
-
-
-def main():
-    if os.environ.get("container") is None and not os.path.exists("/run/.containerenv"):
-        raise SystemExit("e2e.py: only inside run.sh's container")
-    with open("/proc/self/uid_map") as f:
-        if f.read().split()[1] == "0":
-            raise SystemExit("e2e.py: only rootless: a real root could set the clock")
-
-    for d in ("/run/e2e", "/run/connman", "/run/libreelec", "/storage/.config",
-              "/storage/.cache", RUN):
-        os.makedirs(d, exist_ok=True)
-    install()
-    with open("/run/e2e/probe.py", "w") as f:
-        f.write(PROBE)
-    with open("/usr/bin/systemctl", "w") as f:
-        f.write("#!/bin/sh\necho \"$*\" >>%s\n" % NOTE)
-    os.chmod("/usr/bin/systemctl", 0o755)
-    with open("/run/connman/resolv.conf", "w") as f:
-        f.write("nameserver 10.7.0.1\n")
-    os.symlink("/run/connman/resolv.conf", "/run/libreelec/resolv.conf")
-    subprocess.run(["umount", "/etc/resolv.conf"], capture_output=True)
-    if os.path.lexists("/etc/resolv.conf"):
-        os.unlink("/etc/resolv.conf")
-    os.symlink("/run/libreelec/resolv.conf", "/etc/resolv.conf")
-
-    for ns in ("box", "router", "inet"):
-        sh("%s netns add %s" % (IP, ns))
-        sh("%s link set lo up" % IP, ns)
-    sh("%s link add eth0 netns box type veth peer name lan0 netns router" % IP)
-    sh("%s link add wan0 netns router type veth peer name eth0 netns inet" % IP)
-    sh("echo 1 >/proc/sys/net/ipv4/ip_forward; echo 1 >/proc/sys/net/ipv6/conf/all/forwarding;"
-       # the router answers for any address asked on the LAN: what a socket bound to eth0
-       # and taken to be "on the link" would get out through
-       " echo 1 >/proc/sys/net/ipv4/conf/lan0/proxy_arp", "router")
-    sh("%s link set lan0 up; %s addr add 10.7.0.1/24 dev lan0;"
-       "%s addr add fd00:7::1/64 dev lan0 nodad; %s link set wan0 up;"
-       "%s addr add 203.0.113.1/24 dev wan0; %s addr add 2001:db8:113::1/64 dev wan0 nodad;"
-       "%s route add 198.51.100.0/24 via 203.0.113.20;"
-       "%s route add 2001:db8:100::/64 via 2001:db8:113::20" % ((IP,) * 8), "router")
-    # a host on the LAN whose address is also a name server's behind the tunnel
-    sh("%s addr add 10.7.0.53/24 dev lan0" % IP, "router")
-    sh("%s link set eth0 up; %s addr add 203.0.113.20/24 dev eth0;"
-       "%s addr add 2001:db8:113::20/64 dev eth0 nodad;"
-       "%s route add default via 203.0.113.1; %s -6 route add default via 2001:db8:113::1;"
-       "%s addr add 198.51.100.7/32 dev lo; %s addr add 198.51.100.123/32 dev lo;"
-       "%s addr add 2001:db8:100::7/128 dev lo nodad;"
-       "%s addr add 10.7.0.53/32 dev lo" % ((IP,) * 9), "inet")
-
-    server_key = sh("wg genkey").strip()
-    client_key = sh("wg genkey").strip()
-    server_pub = sh("wg pubkey", data=server_key.encode()).strip()
-    client_pub = sh("wg pubkey", data=client_key.encode()).strip()
-
-    def server_up():
-        sh("%s link add wg0 type wireguard" % IP, "inet")
-        sh("wg set wg0 listen-port 51820 private-key /dev/stdin", "inet",
-           data=server_key.encode())
-        sh("wg set wg0 peer %s allowed-ips 10.200.0.2/32,fd00:200::2/128" % client_pub, "inet")
-        sh("%s addr add 10.200.0.1/24 dev wg0; %s addr add fd00:200::1/64 dev wg0 nodad;"
-           "%s link set wg0 up" % ((IP,) * 3), "inet")
-
-    server_up()
-    mac = sh("%s -o link show eth0" % IP, "box").split("link/ether ")[1].split()[0].replace(":", "")
-    with open("/run/e2e/sniffer.py", "w") as f:
-        f.write(SNIFFER)
-    with open("/run/e2e/servers.py", "w") as f:
-        f.write(SERVERS)
-    background = [subprocess.Popen(in_ns("router") + ["python3", "-I",
-                                    "/run/e2e/sniffer.py", mac])]
-    for role in ("router", "inet"):
-        background.append(subprocess.Popen(
-            in_ns(role) + ["python3", "-I", "/run/e2e/servers.py", role]))
-    # an inbound service on the box (SSH's stand-in)
-    background.append(subprocess.Popen(
-        in_ns("box") + ["python3", "-I", "-c",
-         "import socket\ns=socket.socket()\ns.bind(('0.0.0.0',22))\ns.listen(9)\n"
-         "while True:\n c,_=s.accept(); c.sendall(b'ssh'); c.close()"]))
-    open("/run/e2e/service.log", "w").close()
-    network_up()
-    time.sleep(2)
-    supervisor = Supervisor()
-    supervisor.start()
-
-    def config(allowed="0.0.0.0/0, ::/0", address="10.200.0.2/32, fd00:200::2/128",
-               endpoint="vpn.example.test:51820"):
-        return ("[Interface]\nPrivateKey = %s\nAddress = %s\nDNS = 10.200.0.1\n"
-                "PostUp = touch /run/e2e/postup\n\n[Peer]\nPublicKey = %s\n"
-                "AllowedIPs = %s\nEndpoint = %s\n"
-                % (client_key, address, server_pub, allowed, endpoint)).encode()
-
-    def lan_works(what):
-        check(reaches("10.7.0.1") == "10.7.0.2", "LAN " + what)
-        check(reaches("fd00:7::1") == "fd00:7::2", "LAN v6 " + what)
-        check(reaches("10.7.0.2", ns="router", port=22) == "ssh", "SSH from the LAN " + what)
-
-    section("before: no VPN, everything goes straight out")
-    before = snapshot()
-    check(status() == {"config": "none", "enabled": "no", "state": "off"}, "status none")
+def all_through(what):
+    """The internet by the tunnel only, a bound socket nowhere, nothing on the wire."""
+    clear()
     ways = all_ways()
-    check(all(v in ("10.7.0.2", "fd00:7::2") for v in ways.values()), "direct: %s" % ways)
+    for name, seen in ways.items():
+        if name.endswith("eth0"):
+            check(seen is None, "bound to eth0 %s: %s %s" % (what, name, seen))
+        else:
+            want = "10.200.0.2" if name.startswith("v4") else "fd00:200::2"
+            check(seen == want, "through the tunnel %s: %s %s" % (what, name, seen))
+    check(not leaks(), "nothing outside the tunnel %s: %s" % (what, leaks()[:5]))
+
+
+def direct(what):
+    ways = all_ways()
+    check(all(v in ("10.7.0.2", "fd00:7::2") for v in ways.values()),
+          "direct %s: %s" % (what, ways))
+
+
+# --- the groups ----------------------------------------------------------------------
+
+def tunnel():
+    box = Box()
+    section("before: no VPN, everything goes straight out")
+    check(status() == {"config": "none", "enabled": "no", "state": "off"}, "status none")
+    direct("before")
     check(leaks(), "the watcher sees direct traffic")
-    lan_works("without a config")
+    box.lan_works("without a config")
 
     section("import: connects by itself, everything through the tunnel")
-    tool("import", "-", data=config())
+    tool("import", "-", data=box.config())
     connected()
     s = status()
     check(s["enabled"] == "yes" and s["endpoint"] == "vpn.example.test:51820"
           and s["ignored"] == "PostUp" and "handshake" in s and "problem" not in s, str(s))
     check(not os.path.exists("/run/e2e/postup"), "PostUp never run")
     check(os.stat(CONFIG).st_mode & 0o777 == 0o600, "0600")
-    clear()
-    ways = all_ways()
-    for name, seen in ways.items():
-        if name.endswith("eth0"):
-            check(seen is None, "bound to eth0: %s %s" % (name, seen))
-        else:
-            want = "10.200.0.2" if name.startswith("v4") else "fd00:200::2"
-            check(seen == want, "through the tunnel: %s %s" % (name, seen))
-    check(not leaks(), "nothing outside the tunnel: %s" % leaks()[:5])
+    all_through("after import")
     check(wireguard_seen() > 0, "WireGuard's packets")
-    check("nameserver 10.200.0.1" in open("/etc/resolv.conf").read(), "the config's DNS")
-    out = sh("python3 -I -c \"import socket;print(socket.getaddrinfo('web.example.test',80,"
-             "socket.AF_INET)[0][4][0])\"", "box").strip()
-    check(out == WEB, "names asked through the tunnel: " + out)
+    check("nameserver 10.200.0.1" in read("/etc/resolv.conf"), "the config's DNS")
+    check(lookup() == WEB, "names asked through the tunnel: %s" % lookup())
     clear()
     check(probe("udp", "10.7.0.1", port=53)[0] == "fail", "no DNS to the router")
     check(probe("udp", "10.7.0.1", port=53, dev="eth0")[0] == "fail",
           "nor from a socket bound to eth0 (ConnMan's)")
     check(not leaks(), "no query on the wire: %s" % leaks()[:5])
-    lan_works("with the tunnel up")
+    box.lan_works("with the tunnel up")
     clear()
     sh("python3 -I -c \"import socket;s=socket.socket(2,2);"
        "s.setsockopt(socket.SOL_SOCKET,25,b'eth0');s.sendto(b'x',('224.0.0.251',5353));"
@@ -536,73 +95,71 @@ def main():
     check({p["dst"] for p in sniffed() if p.get("proto") == 17} >= {
         "224.0.0.251", "239.255.255.250"}, "multicast (mDNS, SSDP) stays on the LAN")
     check(sh("wg show tern-wg0 fwmark", "box").strip() == "0xca6c", "fwmark")
-    check(sh("cat /proc/sys/net/ipv4/conf/all/src_valid_mark", "box").strip() == "1", "sysctl")
+    check(sh("cat /proc/sys/net/ipv4/conf/all/src_valid_mark", "box").strip() == "1",
+          "sysctl")
 
     section("nothing new comes in from the tunnel")
     check(probe("tcp", "10.200.0.2", port=22, ns="inet")[0] == "fail", "SSH from the tunnel")
     check(sh("busybox ping -c 1 -W 2 10.200.0.2 >/dev/null && echo yes", "inet",
              fail=False).strip() == "yes", "a ping is answered")
 
-    section("NTP through the tunnel, and the handshake kept")
-    wait("asked NTP", 15, lambda: "ntp 10.200.0.2" in open("/run/e2e/inet.log").read())
-    wait("handshake kept", 5,
-         lambda: os.path.exists("/storage/.cache/tern-wireguard/handshake"))
-    wait("tried to set the clock (refused in a container)", 5,
-         lambda: "could not set the clock" in open("/run/e2e/service.log").read())
+    section("NTP through the tunnel (a big step: two servers), and the handshake kept")
+    for server in ("198.51.100.123", "198.51.100.124"):
+        wait("asked NTP " + server, 15,
+             lambda: "ntp 10.200.0.2 " + server in read("/run/e2e/inet.log"))
+    wait("handshake kept", 5, lambda: os.path.exists(KEPT))
+    wait("tried to set the clock (refused in a container)", 10,
+         lambda: "could not set the clock" in read(LOG))
 
     section("rules and routes hold still (no loop of our own changes)")
     monitor = sh("timeout 6 %s monitor link address route rule || true" % IP, "box")
     check(monitor.strip() == "", "changes while idle: " + monitor[:600])
-    rules = sh("ip rule; ip -6 rule", "box")
-    check(rules.count("fwmark 0xca6c") == 2 and rules.count("suppress_prefixlength") == 2,
-          "one rule each: " + rules)
+    both = sh("ip rule; ip -6 rule", "box")
+    check(both.count("fwmark 0xca6c") == 2 and both.count("suppress_prefixlength") == 2,
+          "one rule each: " + both)
 
     section("ConnMan's doings: its resolv.conf, host routes, a route by the router")
     os.symlink("/run/connman/resolv.conf", "/run/libreelec/r.new")
     os.replace("/run/libreelec/r.new", "/run/libreelec/resolv.conf")
     wait("the override is back", 6,
-         lambda: "nameserver 10.200.0.1" in open("/etc/resolv.conf").read())
+         lambda: "nameserver 10.200.0.1" in read("/etc/resolv.conf"))
     sh("%s route add %s/32 via 10.7.0.1" % (IP, WEB), "box")
     wait("a host route by the router is taken into the tunnel", 8,
          lambda: reaches(WEB) == "10.200.0.2")
     sh("%s route del %s/32" % (IP, WEB), "box")
-    wait("its rule goes with it", 8,
-         lambda: "to %s " % WEB not in sh("ip rule", "box"))
+    wait("its rule goes with it", 8, lambda: "to %s " % WEB not in rules())
+    box.finish()
+
+
+def closed():
+    box = Box()
+    box.start()
 
     section("the server goes away: closed, and nothing on the wire but WireGuard")
-    sh("%s link del wg0" % IP, "inet")
+    box.server_down()
+    box.closed("with the server gone")
     clear()
-    ways = all_ways()
-    check(not any(ways.values()), "all fail: %s" % ways)
     check(probe("udp", "10.7.0.1", port=53)[0] == "fail", "no DNS to the router")
     check(probe("udp", "8.8.8.8", port=53, dev="eth0")[0] == "fail", "no DNS out")
     time.sleep(3)
     check(not leaks(), "leaks: %s" % leaks()[:8])
-    lan_works("with the server gone")
 
     section("kill -9 the service: closed, and it comes back")
-    supervisor.enabled = False
-    supervisor.process.kill()
+    box.supervisor.enabled = False
+    box.supervisor.process.kill()
     time.sleep(1)
-    clear()
-    ways = all_ways()
-    check(not any(ways.values()), "after a crash: %s" % ways)
-    check(not leaks(), "leaks: %s" % leaks()[:8])
-    lan_works("after a crash")
-    server_up()
-    supervisor.enabled = True
+    box.closed("after a crash")
+    box.server_up()
+    box.supervisor.enabled = True
     connected(40)
-    check(reaches(WEB) == "10.200.0.2", "back")
 
     section("control: without the nftables chain a bound socket would get out")
-    supervisor.enabled = False
-    supervisor.stop_service()
+    box.stop_for_good()
     sh("nft delete table inet tern_wireguard", "box")
     clear()
     probe("tcp", WEB, dev="eth0")
     check(leaks(), "routing alone is no guarantee (the chain is what holds it)")
-    supervisor.enabled = True
-    supervisor.start_service()
+    box.go_on()
     connected(40)
     check(reaches(WEB, dev="eth0") is None, "closed again")
 
@@ -614,63 +171,50 @@ def main():
     network_up()
     wait("through again", 40, lambda: reaches(WEB) == "10.200.0.2")
     check(not leaks(), "leaks: %s" % leaks()[:8])
+    box.finish()
+
+
+def boot():
+    box = Box()
+    before = snapshot()
+    box.start()
 
     section("off: everything as before")
     tool("off")
-    wait("off", 10, lambda: status()["state"] == "off" and not os.path.exists(RUN + "/active"))
-    time.sleep(1)
-    after = snapshot()
-    for k in before:
-        check(before[k] == after[k], "%s restored:\n%s\n%s" % (k, before[k], after[k]))
+    service_off()
+    restored(before, "after off")
     check(os.path.exists(CONFIG) and status()["enabled"] == "no", "config kept")
-    check(reaches(WEB) == "10.7.0.2" and reaches(WEB, dev="eth0") == "10.7.0.2", "direct again")
+    check(reaches(WEB) == "10.7.0.2" and reaches(WEB, dev="eth0") == "10.7.0.2",
+          "direct again")
 
     section("on again")
     tool("on")
     connected(40)
-    check(reaches(WEB) == "10.200.0.2", "through")
 
     section("a boot: the guard before the network, then the service")
-    supervisor.enabled = False
-    supervisor.stop_service()
-    sh("%s link del tern-wg0; %s link set eth0 down; %s addr flush dev eth0;"
-       "nft flush ruleset; for f in '' -6; do for p in 90 91 92 93 94 95; do"
-       " while %s $f rule del pref $p 2>/dev/null; do :; done; done;"
-       " %s $f route flush table 200 2>/dev/null; done; true" % ((IP,) * 5), "box")
-    sh("echo 0 >/proc/sys/net/ipv4/conf/all/src_valid_mark", "box")    # as after a boot
-    shutil.rmtree(RUN)
-    os.makedirs(RUN)
-    os.unlink("/run/libreelec/resolv.conf")
-    os.symlink("/run/connman/resolv.conf", "/run/libreelec/resolv.conf")
+    box.reboot()
     tool("guard")
     check(status()["state"] == "connecting", "status after the guard: %s" % status())
     clear()
     network_up()
     time.sleep(2)
-    ways = all_ways()
-    check(not any(ways.values()), "closed before the service runs: %s" % ways)
-    check(not leaks(), "leaks at boot: %s" % leaks()[:8])
-    lan_works("at boot")
-    supervisor.enabled = True
-    supervisor.start_service()
+    box.closed("at boot, before the service runs")
+    box.go_on()
     connected(40)
-    check(reaches(WEB) == "10.200.0.2", "through after boot")
 
     section("a clock behind the last handshake")
-    path = "/storage/.cache/tern-wireguard/handshake"
-    with open(path) as f:
+    with open(KEPT) as f:
         kept = json.load(f)
-    with open(path, "w") as f:
+    with open(KEPT, "w") as f:
         json.dump({k: int(time.time()) + 4000000 for k in kept}, f)
-    open("/run/e2e/service.log", "w").close()
-    supervisor.stop_service()
-    supervisor.start_service()
-    wait("moves the clock up", 15,
-         lambda: "behind the last handshake" in open("/run/e2e/service.log").read())
+    box.new_log()
+    box.supervisor.stop_service()
+    box.supervisor.start_service()
+    wait("moves the clock up", 15, lambda: "behind the last handshake" in read(LOG))
     connected(40)
 
     section("no IPv6 in the config: IPv6 is closed")
-    tool("import", "-", data=config("0.0.0.0/0", "10.200.0.2/32"))
+    tool("import", "-", data=box.config("0.0.0.0/0", "10.200.0.2/32"))
     connected(40)
     clear()
     ways = all_ways()
@@ -678,89 +222,416 @@ def main():
     check(not any(v for k, v in ways.items() if k.startswith("v6") or k.endswith("eth0")),
           "v6 closed: %s" % ways)
     check(not leaks(), "leaks: %s" % leaks()[:8])
+    box.finish()
+
+
+def files():
+    box = Box()
+    before = snapshot()
+    box.start()
 
     section("a broken file copied over: the tunnel stays, the status says so")
-    with open(CONFIG, "w") as f:
-        f.write("[Interface]\nPrivateKey = half\n")
+    Box.put(CONFIG, "[Interface]\nPrivateKey = half\n")
     wait("says invalid", 10, lambda: status().get("config") == "invalid")
     time.sleep(5)
     s = status()
     check(s["reason"] == "bad-private-key" and s["state"] == "connected"
           and s["endpoint"] == "vpn.example.test:51820", str(s))
     check(reaches(WEB) == "10.200.0.2", "the running tunnel")
-    supervisor.stop_service()
-    supervisor.start_service()
+    box.supervisor.stop_service()
+    box.supervisor.start_service()
     time.sleep(5)
     check(status()["state"] == "connected" and reaches(WEB) == "10.200.0.2",
           "and after a restart of the service: %s" % status())
 
+    section("off, a copied file turns it on again")
+    tool("import", "-", data=box.config())
+    connected(40)
+    tool("off")
+    service_off()
+    wait("the service ended", 10, lambda: not box.supervisor.running())
+    Box.put(CONFIG, box.config().decode())
+    time.sleep(3)
+    check(status()["enabled"] == "no", "the file that was switched off stays off")
+    direct("while off")
+    with open("/tmp/new.conf", "wb") as f:
+        f.write(box.config() + b"# new\n")
+    os.chmod("/tmp/new.conf", 0o644)
+    with open("/tmp/new.conf", "rb") as f:
+        Box.put(CONFIG, f.read().decode())
+    os.chmod(CONFIG, 0o644)
+    connected(40)
+    all_through("after the new file")
+    check(os.stat(CONFIG).st_mode & 0o777 == 0o600, "mode put right")
+
+    section("then a file that doesn't parse: still on, also at the next boot")
+    Box.put(CONFIG, "[Interface]\nPrivateKey = half\n")
+    wait("says invalid", 10, lambda: status().get("config") == "invalid")
+    time.sleep(5)
+    check(status()["enabled"] == "yes" and status()["state"] == "connected", str(status()))
+    all_through("with a broken file over an off one")
+    box.supervisor.stop_service()
+    box.supervisor.start_service()
+    time.sleep(5)
+    check(status()["enabled"] == "yes", "after a restart: %s" % status())
+    all_through("after a restart with the broken file")
+    box.reboot()
+    tool("guard")
+    check(status()["enabled"] == "yes", "at boot: %s" % status())
+    clear()
+    network_up()
+    time.sleep(2)
+    box.closed("at a boot with the broken file")
+    box.go_on()
+    time.sleep(6)
+    s = status()
+    check(s["enabled"] == "yes" and s["state"] == "failed" and s["config"] == "invalid", str(s))
+    box.closed("with the service on the broken file")
+    check(not off_notes(), "off's note went once another file was on")
+
+    section("remove: everything as before")
+    tool("import", "-", data=box.config())
+    connected(40)
+    tool("remove")
+    wait("removed", 10, lambda: not os.path.exists(RUN + "/active"))
+    restored(before, "after remove")
+    check(not os.path.exists(CONFIG) and not off_notes() and status() == {
+        "config": "none", "enabled": "no", "state": "off"}, "gone")
+    direct("after remove")
+    box.finish()
+
+
+def endpoint():
+    box = Box()
+    box.start()
+
     section("no such endpoint name")
-    with open(CONFIG, "w") as f:
-        f.write(config(endpoint="nowhere.example.test:51820").decode())
+    Box.put(CONFIG, box.config(endpoint="nowhere.example.test:51820").decode())
     wait("says lookup", 60, lambda: status().get("problem") == "endpoint-lookup"
          and status()["state"] == "failed")
     check(reaches(WEB) is None and reaches(WEB, dev="eth0") is None, "closed")
 
     section("a config whose DNS server has a local host's address")
-    tool("import", "-", data=config(endpoint=ENDPOINT + ":51820").replace(
-        b"DNS = 10.200.0.1", b"DNS = 10.7.0.53"))
+    tool("import", "-", data=box.config(endpoint=NAMED, dns="10.7.0.53"))
     connected(40)
     clear()
-    out = sh("python3 -I -c \"import socket;print(socket.getaddrinfo('web.example.test',80,"
-             "socket.AF_INET)[0][4][0])\"", "box").strip()
-    check(out == "198.51.100.77", "its DNS through the tunnel: " + out)
+    check(lookup() == "198.51.100.77", "its DNS through the tunnel: %s" % lookup())
     check(reaches("10.7.0.53") == "10.7.0.2", "the rest to that address stays on the LAN")
     check(not leaks(), "no query on the wire: %s" % leaks()[:5])
-    rules = sh("ip rule", "box")
-    check(rules.count("to 10.7.0.53") == 2 and "10.200.0.1" not in rules, rules)
+    both = rules()
+    check(both.count("to 10.7.0.53") == 2 and "10.200.0.1" not in both, both)
 
     section("no handshake")
-    sh("%s link del wg0" % IP, "inet")
-    tool("import", "-", data=config(endpoint=ENDPOINT + ":51820"))
+    box.server_down()
+    tool("import", "-", data=box.config(endpoint=NAMED))
     clear()
     wait("says no handshake", 60, lambda: status().get("problem") == "no-handshake"
          and status()["state"] == "failed")
     check(reaches(WEB) is None and reaches(WEB6) is None, "closed")
     check(not leaks(), "leaks: %s" % leaks()[:8])
     check(lookups() == 0, "an address needs no lookup")
-    server_up()
+    box.server_up()
     connected(60)
+    box.finish()
 
-    section("off, a copied file turns it on again; then remove")
-    tool("off")
-    wait("off", 10, lambda: not os.path.exists(RUN + "/active"))
-    wait("the service ended", 10, lambda: not supervisor.running())
-    with open(CONFIG, "w") as f:
-        f.write(config(endpoint=ENDPOINT + ":51820").decode())
-    time.sleep(3)
-    check(status()["enabled"] == "no", "the file that was switched off stays off")
-    with open("/tmp/new.conf", "wb") as f:
-        f.write(config() + b"# new\n")
-    os.chmod("/tmp/new.conf", 0o644)
-    shutil.copyfile("/tmp/new.conf", CONFIG)
-    os.chmod(CONFIG, 0o644)
+
+def netstat(name):
+    """A counter of the box's /proc/net/netstat."""
+    lines = sh("grep '^TcpExt:' /proc/net/netstat", "box").splitlines()
+    return int(dict(zip(lines[0].split(), lines[1].split()))[name])
+
+
+def stray():
+    """A UDP packet from port 53 of an address off the LAN to a port of the lookup's,
+    that the box asked nothing."""
+    sh("%s addr add 198.51.100.99/32 dev lo" % IP, "router")
+    sh("python3 -I -c \"import socket;s=socket.socket(2,2);s.bind(('198.51.100.99',53));"
+       "[s.sendto(b'x',('10.7.0.2',p)) for p in range(61820,61836)]\"", "router")
+    time.sleep(0.5)
+    sh("%s addr del 198.51.100.99/32 dev lo" % IP, "router")
+
+
+def public_dns():
+    box = Box(nameserver="198.51.100.53")
+    check(sh("cat /proc/sys/net/ipv4/conf/eth0/rp_filter", "box").strip() == "2",
+          "the path back is checked")
+    check(sh("cat /proc/sys/net/ipv4/fwmark_reflect", "box").strip() == "0",
+          "no reply takes an arriving packet's mark")
+    box.zones["10.7.0.1"] = None            # the router says nothing: only the public one
+    box.write_zones()
+    before = snapshot()
+
+    section("a name server off the LAN: its answers come in although unrouted")
+    box.start()
+    check("dns 10.7.0.2 vpn.example.test" in read("/run/e2e/inet.log"), "asked directly")
+    all_through("connected by it")
+
+    section("at boot too; only answers to the box's questions are marked")
+    box.reboot()
+    tool("guard")
+    network_up()
+    time.sleep(2)
+    dropped = netstat("IPReversePathFilter")
+    clear()
+    stray()
+    check(netstat("IPReversePathFilter") >= dropped + 16,
+          "packets nothing asked for stay unmarked, and are dropped")
+    check(not leaks(), "they draw nothing out: %s" % leaks()[:5])
+    box.go_on()
     connected(40)
-    check(os.stat(CONFIG).st_mode & 0o777 == 0o600, "mode put right")
-    tool("remove")
-    wait("removed", 10, lambda: not os.path.exists(RUN + "/active"))
-    time.sleep(1)
-    after = snapshot()
-    for k in before:
-        check(before[k] == after[k], "%s restored after remove:\n%s\n%s"
-              % (k, before[k], after[k]))
-    check(not os.path.exists(CONFIG) and status() == {
-        "config": "none", "enabled": "no", "state": "off"}, "gone")
-    ways = all_ways()
-    check(all(v in ("10.7.0.2", "fd00:7::2") for v in ways.values()), "direct: %s" % ways)
+    stray()
+    all_through("after stray packets")
+    tool("off")
+    service_off()
+    restored(before, "after off")
+    box.finish()
 
-    text = open("/run/e2e/service.log").read()
-    check(client_key not in text and server_pub not in text and "Traceback" not in text,
-          "no keys and no traceback in the log")
-    supervisor.enabled = False
-    supervisor.stop_service()
-    for p in background:
-        p.kill()
-    print("all %d checks passed" % ok)
+
+def overlap():
+    box = Box()
+    box.server_down()
+    box.server_up("10.7.0.200/32,fd00:200::2/128")
+    sh("%s route add 10.7.0.200/32 dev wg0" % IP, "inet")
+
+    section("a tunnel address whose prefix covers the LAN")
+    tool("import", "-", data=box.config(address="10.7.0.200/24, fd00:200::2/64",
+                                        endpoint=NAMED))
+    connected(40, source="10.7.0.200")
+
+    def holds(what):
+        box.lan_works(what)
+        check(lookup() == WEB, "DNS through the tunnel %s: %s" % (what, lookup()))
+        clear()
+        check(reaches(WEB) == "10.7.0.200", "the internet through the tunnel " + what)
+        check(not leaks(), "leaks %s: %s" % (what, leaks()[:5]))
+
+    holds("with the overlap")
+    section("the LAN address given again (a new lease)")
+    sh("%s addr del 10.7.0.2/24 dev eth0" % IP, "box")
+    network_up()
+    time.sleep(5)
+    holds("after the LAN address came again")
+    shown = sh("%s -o addr show dev tern-wg0" % IP, "box")
+    check("10.7.0.200/32" in shown and "fd00:200::2/128" in shown, "single hosts: " + shown)
+    box.finish()
+
+
+def holds_on(box, what, seconds=12):
+    """The tunnel neither ends nor flaps."""
+    pid, index = box.supervisor.process.pid, link_index()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        check(box.supervisor.running() and box.supervisor.process.pid == pid
+              and link_index() == index, "no flap " + what)
+        time.sleep(1)
+    check(reaches(WEB) == "10.200.0.2", "through " + what)
+
+
+def restart(box):
+    box.new_log()
+    box.supervisor.stop_service()
+    box.supervisor.start_service()
+
+
+def storage():
+    sh("mkdir -p /storage && mount -t tmpfs -o size=1m tmpfs /storage"
+       " && mkdir -p /storage/.config /storage/.cache")
+    box = Box()
+    box.start()
+    wait("handshake kept", 10, lambda: os.path.exists(KEPT))
+
+    section("/storage full: what only records fails, once, and ends nothing")
+    os.chmod(CONFIG, 0o644)
+    sh("dd if=/dev/zero of=/storage/fill bs=4096 2>/dev/null || true")
+    restart(box)
+    connected(40)
+    wait("says it", 10, lambda: "could not keep the last handshake's time" in read(LOG))
+    holds_on(box, "on a full disk")
+    check(read(LOG).count("could not keep the last handshake's time") == 1, read(LOG))
+    tool("off")
+    service_off()
+    tool("on")
+    connected(40)
+    os.unlink("/storage/fill")
+
+    section("/storage read-only")
+    os.chmod(CONFIG, 0o644)
+    sh("mount -o remount,ro /storage")
+    restart(box)
+    connected(40)
+    wait("says it", 10, lambda: "could not keep the last handshake's time" in read(LOG))
+    holds_on(box, "on a read-only disk")
+    for said in ("could not keep the last handshake's time",
+                 "could not protect the config's file"):
+        check(read(LOG).count(said) == 1, "%s: %s" % (said, read(LOG)))
+    tool("off", expect=1)
+    check(status()["enabled"] == "yes", "off can't be kept: still on")
+    check(reaches(WEB) == "10.200.0.2", "and through")
+    sh("mount -o remount,rw /storage")
+
+    section("the status can't be written either")
+    sh("mount --bind %s %s && mount -o remount,bind,ro %s" % (RUN, RUN, RUN))
+    wait("says it", 10, lambda: "could not write the status" in read(LOG))
+    holds_on(box, "with /run/tern-wireguard read-only")
+    check(read(LOG).count("could not write the status") == 1, read(LOG))
+    sh("umount %s" % RUN)
+
+    section("the guard closes although it can't note anything")
+    box.reboot()
+    sh("mount --bind %s %s && mount -o remount,bind,ro %s" % (RUN, RUN, RUN))
+    tool("guard")
+    network_up()
+    time.sleep(2)
+    box.closed("after a guard that could write nothing")
+    sh("umount %s" % RUN)
+    before_off = run_tool("off")
+    check(before_off.returncode == 0, "off")
+    box.go_on()
+    wait("undone without the note", 10, lambda: "table inet tern_wireguard" not in
+         sh("nft list tables", "box") and "lookup 200" not in rules())
+    direct("after off")
+    box.finish()
+
+
+def shim(name, text):
+    """A script the program finds before the real tool: it sets its own PATH, so in
+    /usr/sbin."""
+    path = "/usr/sbin/" + name
+    if os.path.islink(path):
+        os.unlink(path)                  # busybox's ip is a link to busybox itself
+    Box.put(path, "#!/bin/sh\n" + text)
+    os.chmod(path, 0o755)
+
+
+def rules_group():
+    shim("ip", "if [ -e /run/e2e/refuse ]; then case \"$*\" in $(cat /run/e2e/refuse))"
+         " exit 2;; esac; fi\nexec /usr/bin/busybox ip \"$@\"\n")
+    box = Box()
+
+    def refuse(pattern):
+        if pattern:
+            Box.put("/run/e2e/refuse", pattern)
+        else:
+            os.unlink("/run/e2e/refuse")
+
+    def none_without_main(version):
+        listed = rules(version)
+        check("suppress_prefixlength" not in listed and "95:" not in listed,
+              "no tunnel rule without main's (%s): %s" % (version, listed))
+
+    section("main's rule can't be added: no tunnel rule, LAN and SSH work, internet closed")
+    refuse("*add*suppress_prefixlength*")
+    tool("import", "-", data=box.config())
+    wait("says failed", 30, lambda: status().get("problem") == "internal")
+    for version in ("-4", "-6"):
+        none_without_main(version)
+    box.closed("without main's rules")
+    refuse(None)
+    connected(40)
+
+    section("one family only, and a rule that goes while running")
+    refuse("-6*add*suppress_prefixlength*")
+    sh("%s -6 rule del pref 94" % IP, "box")
+    wait("its tunnel rule goes", 8, lambda: "95:" not in rules("-6"))
+    none_without_main("-6")
+    check("95:" in rules("-4") and "suppress_prefixlength" in rules("-4"), rules("-4"))
+    clear()
+    check(reaches("fd00:7::1") == "fd00:7::2", "LAN v6")
+    check(reaches(WEB6) is None and reaches(WEB6, dev="eth0") is None, "v6 closed")
+    check(reaches(WEB) == "10.200.0.2", "v4 through the tunnel")
+    check(not leaks(), "leaks: %s" % leaks()[:8])
+    refuse(None)
+    wait("back", 15, lambda: "95:" in rules("-6") and reaches(WEB6) == "fd00:200::2")
+
+    section("the same from the guard at boot")
+    box.reboot()
+    refuse("*add*suppress_prefixlength*")
+    tool("guard", expect=1)
+    network_up()
+    time.sleep(2)
+    for version in ("-4", "-6"):
+        none_without_main(version)
+    box.closed("after a guard without main's rules")
+    refuse(None)
+    box.go_on()
+    connected(40)
+    box.finish()
+
+
+def written():
+    """The status file's own time, which the service's loop sets."""
+    for line in read(RUN + "/status").splitlines():
+        if line.startswith("written="):
+            return int(line[8:])
+    return None
+
+
+def quiet():
+    shim("wg", "[ -e /run/e2e/no-setconf ] && [ \"$1\" = setconf ] && exit 1\n"
+         "exec /usr/bin/wg \"$@\"\n")
+    box = Box()
+    # one time server only: its answer is a big step, which one alone doesn't get
+    del box.zones["10.200.0.1"]["1.pool.ntp.org"]
+    box.write_zones()
+
+    section("a tunnel that can't be raised: tried again now and then, said once")
+    Box.put("/run/e2e/no-setconf", "")
+    tool("import", "-", data=box.config())
+    time.sleep(25)
+    check(status().get("problem") == "internal", str(status()))
+    check(read(LOG).count("wg did not take the config") == 1, read(LOG)[-2000:])
+    box.closed("while it can't be raised")
+    os.unlink("/run/e2e/no-setconf")
+    connected(40)
+
+    section("one NTP server doesn't move the clock far")
+    wait("says so", 30, lambda: "do not agree on a big step" in read(LOG))
+    check("could not set the clock" not in read(LOG), "not set")
+
+    section("connected and idle: what it costs")
+    time.sleep(12)
+    count, cpu = processes_over(30, box.supervisor.process.pid)
+    print("%d processes and threads in 30 s, %.2f CPU s" % (count, cpu))
+    check(count <= 45, "%d processes and threads in 30 s" % count)
+
+    section("a tunnel whose name server is silent: the loop, status and off stay prompt")
+    box.zones["10.200.0.1"] = None
+    box.write_zones()
+    restart(box)
+    wait("connected", 40, lambda: status().get("state") == "connected")
+    seen, gap, last = written(), 0, time.monotonic()
+    while time.monotonic() - last < 100:
+        now = written()
+        if now != seen:
+            gap = max(gap, time.monotonic() - last)
+            seen, last = now, time.monotonic()
+        if "dns 10.200.0.2 3.pool.ntp.org" in read("/run/e2e/inet.log"):
+            break
+        time.sleep(0.2)
+    check("dns 10.200.0.2 3.pool.ntp.org" in read("/run/e2e/inet.log"), "the time was asked")
+    check(gap < 5, "the loop was held up for %.1f s" % gap)
+    start = time.monotonic()
+    status()
+    check(time.monotonic() - start < 2, "status")
+    start = time.monotonic()
+    tool("off")
+    service_off()
+    check(time.monotonic() - start < 8, "off took %.1f s" % (time.monotonic() - start))
+    box.finish()
+
+
+GROUPS = {"tunnel": tunnel, "closed": closed, "boot": boot, "files": files,
+          "endpoint": endpoint, "public_dns": public_dns, "overlap": overlap,
+          "storage": storage, "rules": rules_group, "quiet": quiet}
+
+
+def main():
+    if sys.argv[1:] == ["--list"]:
+        print(" ".join(GROUPS))
+    elif len(sys.argv) == 2 and sys.argv[1] in GROUPS:
+        GROUPS[sys.argv[1]]()
+    else:
+        raise SystemExit("usage: e2e.py %s | --list" % "|".join(GROUPS))
 
 
 if __name__ == "__main__":
