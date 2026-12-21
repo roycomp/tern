@@ -3425,3 +3425,37 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Checked by the main session: lock 0 of 15408 differ against record 5, 1951 tests pass, the swap is
   put back on every path. Candidates as before: `once` 369 frames by at most 3 of 255, `once-wizard`
   41 by 3, `parts` 783 by 1.
+- 2026-12-21: handover note written (docs/logs/handoff-next.md).
+
+## 2026-12-21 — Agents pinned to Opus 5.6 and Sonnet 5.6
+
+`.claude/agents/*.md`: the aliases `opus` and `sonnet` replaced by `claude-opus-5-6` (4 agents) and
+`claude-sonnet-5-6` (6 agents), then `fable` by `claude-fable-5-2` (`tern-reviewer`). The table in `docs/README.md` brought
+in line with the files, efforts included. Not committed yet.
+Then `media-dev`, `shell-dev` and `ui-dev` from xhigh back to high, as the user asked: no agent is on
+xhigh now.
+
+## 2026-12-21 — Agents' efforts up
+
+Every agent that was on high is on xhigh, `coder` too (it was medium), `tern-reviewer` on Fable 5.2
+xhigh; `package-builder`, `image-inspector` and `pi-inspector` stay on medium. Not committed yet.
+
+## 2026-12-21 — WireGuard for the whole box
+
+ADR-0020 (791ba91). One standard config, from the phone's page, over SSH (`tern-wireguard import`, or a
+file copied to `/storage/.config/tern-wireguard.conf`); on at once and at every boot; everything but the
+local network through the tunnel, closed while it is down. How to use it: `docs/workflows/wireguard.md`.
+
+- System side: 4d12e2d (`packages/tern/tern-wireguard`: guard before ConnMan, the service, path watch),
+  5236593 (no time zone lookup while on). Its own NTP through the tunnel, since ConnMan's would ask the
+  router; the clock is moved past the last handshake before connecting (the box started 47 days behind).
+- Program: 4a97161 (tern-api), dce7ecb (tern-host, the setup page, the LAN's address with a tunnel up).
+- UI: 26c24e3 (Settings > LibreELEC: Network; the phone screen; the wizard's 7th section). Pixel lock
+  6 (`docs/logs/2026-12-21-ui-pixel-lock-6.txt`) replaces 5: only the section's row count changed.
+- Checked by the main session: 1980 tests pass, 10 ignored; helper 137, time zone 61; end to end 506 of
+  506 in podman (real handshakes and firewall; systemd, ConnMan and setting the clock stood in for). The
+  guard, undo, clock and loop code read; the diff searched for private details.
+- Not run on a Pi yet: boot order, scp's path watch, ConnMan beside the rules, the clock's jump, a real
+  provider, a phone's file picker, `status` every 2 s (17 ms on the PC).
+- Known: names only the router knows don't resolve while on; SSH from another subnet stops; nothing new
+  comes in from the tunnel. Not reviewed by `tern-reviewer` (last reviewed 3448282, 10 commits since).

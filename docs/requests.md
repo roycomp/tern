@@ -921,3 +921,23 @@ After trying image `bac9910-home`:
 
 - "Let's focus on things we can do without needing me to test in person" (the wizard's page turn from the box's figures, the flaky Explore test, the
   batched review).
+
+## 2026-12-21 — Agents on Opus 5.6 and Sonnet 5.6
+
+- "make sure all agents currently using opus are set to use opus 5.6, and all those using sonnet are
+  set to use sonnet 5.6."
+- "those using fable should be using fable 5.2"
+- "change all xhigh agents to just high"
+
+## 2026-12-21 — WireGuard for the whole box
+
+- (Work that needs no look at the TV.) "I need
+  wireguard support for tern. i need to be able to add a wireguard config through both the ui and ssh
+  and if wireguard is enabled, tern should always use it after boot. it shoul auto enable and auto
+  connect to the wireguard connection given to it. the vpn should act on the whole of the tern box, as
+  in all connections to and from the internet should be routed through the wireguard vpn."
+
+## 2026-12-21 — Agents' efforts up
+
+- "Increase efforts of any agents currently on high to xhigh and tern-reviewer to fable5.2 xhigh.
+  Also set the coder agent effort to xhigh"

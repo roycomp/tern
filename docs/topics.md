@@ -103,6 +103,8 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | A smaller start for new sessions: trimmed agent descriptions and README, connectors off | `journal.md:2518` 2026-12-17 — A smaller start for new sessions | [README](README.md) | |
 | The 2026-12-17 late-evening handoff | `journal.md:2533` 2026-12-17 — A second handoff | [handoff.md](handoff.md) | |
 | /team: table of the subagents with model and effort | `journal.md:3208` 2026-12-20 — /team | — | — |
+| Subagent models pinned: Opus 5.6, Sonnet 5.6, Fable 5.2 | `journal.md:3430` 2026-12-21 — Agents pinned to Opus 5.6 and Sonnet 5.6 | [README](README.md#project-subagents) | |
+| WireGuard for the whole box: config from phone or SSH, on at boot, closed while down, LAN direct | `journal.md:3443` 2026-12-21 — WireGuard for the whole box | [0020](decisions/0020-wireguard-for-the-whole-box.md), [how to](workflows/wireguard.md) | `docs/logs/2026-12-21-wireguard-os.md`, `-shell.md`, `-ui.md`<br>`docs/logs/2026-12-21-wireguard-ui/` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

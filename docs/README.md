@@ -39,15 +39,15 @@ Defined in `.claude/agents/` (each file has its scope, rules, model and effort i
 frontmatter; the harness lists their descriptions, so this table is not repeated there). Formed
 2026-12-12 for `tern-shell` and a LibreELEC base with no Kodi
 ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)); `ui-dev` joined 2026-12-13
-([ADR-0011](decisions/0011-core-and-ui-apart.md)); models set 2026-12-17 to spend fewer tokens.
+([ADR-0011](decisions/0011-core-and-ui-apart.md)); models set 2026-12-17 to spend fewer tokens,
+pinned by full model ID 2026-12-21 (Opus 5.6, Sonnet 5.6, Fable 5.2).
 
 | Model, effort | Agents |
 |---|---|
-| Opus, high | `media-dev`, `shell-dev`, `libreelec-sync` (timing, bindings, the API, the database, the base) |
-| Opus, medium | `ui-dev` (most work by volume, checked by tests and screenshots) |
-| Sonnet, high | `os-dev`, `reference-reader` |
-| Sonnet, medium | `package-builder`, `image-inspector`, `pi-inspector`, `coder` |
-| Fable 5.2, high | `tern-reviewer` (`model: fable`; the last guard for secrets, private details and Kodi code) |
+| Opus 5.6, xhigh | `media-dev`, `shell-dev` (timing, bindings, the API, the database), `ui-dev`, `libreelec-sync` (the base) |
+| Sonnet 5.6, xhigh | `os-dev`, `reference-reader`, `coder` |
+| Sonnet 5.6, medium | `package-builder`, `image-inspector`, `pi-inspector` |
+| Fable 5.2, xhigh | `tern-reviewer` (the last guard for secrets, private details and Kodi code) |
 
 Every agent carries the rules: full findings go to `docs/logs/`, the reply is terse with
 `file:line` refs, nothing is pushed, the Pi is only read, the big KB files are not read. `coder`
