@@ -8,7 +8,9 @@
 //! dark on a white square (its quiet zone included, whatever the UI's theme: a reader needs
 //! the contrast), each module a whole number of pixels, a dark run of a row one quad: a few
 //! hundred quads in one draw, no texture. The new SSH password's step shows Settings'
-//! keyboard panel. The wizard's parts on the TV are Settings' pane (`settings_pane`).
+//! keyboard panel. The wizard's parts on the TV are Settings' pane (`settings_pane`). The
+//! phone's step also shows alone (WireGuard's config, from Settings): the same code, address
+//! and time left, then what to do on the page and that one section's result.
 
 use std::time::Duration;
 
@@ -50,6 +52,20 @@ const RIGHT_W: f32 = PANE_X + PANE_W - 72.0 - RIGHT_X;
 /// The phone's buttons, side by side under its right column.
 const PHONE_BUTTON_W: f32 = 300.0;
 const PHONE_BUTTONS_Y: f32 = PANE_Y + PANE_H - 64.0 - BUTTON_H;
+
+/// Under the code: a heading, then the page's sections a row each, their results in a
+/// column at `SECTION_WORDS`. As many rows as [`Section::ALL`] has fit above the buttons.
+const SECTIONS_TOP: f32 = PANE_Y + 500.0;
+const SECTION_PITCH: f32 = 35.0;
+const SECTION_WORDS: f32 = 250.0;
+const _: () = assert!(
+    SECTIONS_TOP + 36.0 + Section::ALL.len() as f32 * SECTION_PITCH <= PHONE_BUTTONS_Y,
+    "the page's sections run into the buttons"
+);
+/// The phone's screen alone: what to do on the page, and the way without a phone.
+const ALONE: &str = "Choose the config from your VPN provider (a file ending in .conf) or paste \
+                     its text, then Save and connect.";
+const ALONE_SSH: &str = "Or over SSH: tern-wireguard import my-vpn.conf";
 
 /// A dark module's ink, and the light's.
 const DARK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -109,8 +125,15 @@ pub fn qr_shapes(qr: &QrMatrix, x: f32, y: f32, max: f32) -> (Vec<Shape>, f32) {
 }
 
 /// The step's title.
-fn title(step: Step) -> &'static str {
-    match step {
+fn title(home: &Home, w: &wizard::Wizard) -> &'static str {
+    if w.only.is_some() {
+        return if home.settings.wireguard.has_config() {
+            "Replace the WireGuard config"
+        } else {
+            "Add a WireGuard config"
+        };
+    }
+    match w.step {
         Step::Welcome => "Welcome to Tern",
         Step::Choice => "How would you like to set up Tern?",
         Step::Phone => "Set up from your phone",
@@ -241,50 +264,24 @@ fn phone(
         }
         Session::Closed(why) => placeholder(l, fonts, why, WARN),
     }
-    // the sections, as the phone saves them
-    let top = PANE_Y + 512.0;
-    text(
-        l,
-        fonts,
-        Face::Heading,
-        "From the phone",
-        RIGHT_X,
-        top,
-        WHITE,
-    );
-    for (i, s) in Section::ALL.iter().enumerate() {
-        let ry = top + 16.0 + i as f32 * 40.0;
-        let result = w.phone.iter().find(|(x, _)| x == s).map(|(_, r)| r);
-        let (mark, words) = wizard::section_words(*s, result);
-        let cy = ry + 22.0;
-        l.shapes.push(
-            Shape::new(Kind::Fill, RIGHT_X + 2.0, cy - 7.0, 14.0, 14.0, 7.0)
-                .color(mark_color(mark)),
-        );
-        text(
-            l,
-            fonts,
-            Face::Label,
-            wizard::section_name(*s),
-            RIGHT_X + 34.0,
-            cy + 9.0,
-            WHITE,
-        );
-        let ink = match mark {
-            Mark::Waiting => grey(1.0, 0.50),
-            Mark::Ok => grey(1.0, 0.86),
-            Mark::Warn | Mark::Failed => WARN,
-        };
-        fitted(
-            l,
-            fonts,
-            Face::Body,
-            &words,
-            RIGHT_X + 250.0,
-            cy + 9.0,
-            RIGHT_W - 250.0,
-            ink,
-        );
+    match w.only {
+        Some(s) => alone(l, fonts, w, s),
+        None => {
+            // the sections, as the phone saves them
+            text(
+                l,
+                fonts,
+                Face::Heading,
+                "From the phone",
+                RIGHT_X,
+                SECTIONS_TOP,
+                WHITE,
+            );
+            for (i, s) in Section::ALL.iter().enumerate() {
+                let cy = SECTIONS_TOP + 36.0 + i as f32 * SECTION_PITCH;
+                section(l, fonts, w, *s, cy);
+            }
+        }
     }
     // the buttons, side by side
     let buttons = w.buttons();
@@ -321,6 +318,75 @@ fn phone(
         let lx = RIGHT_X + view.wiz.lens.value * (bw + gap);
         lens_at(l, lx, PHONE_BUTTONS_Y, bw, BUTTON_H);
     }
+}
+
+/// A section of the page and how its save went, centred on `cy`.
+fn section(l: &mut Layer, fonts: &Fonts, w: &wizard::Wizard, s: Section, cy: f32) {
+    let result = w.phone.iter().find(|(x, _)| *x == s).map(|(_, r)| r);
+    let (mark, words) = wizard::section_words(s, result);
+    l.shapes.push(
+        Shape::new(Kind::Fill, RIGHT_X + 2.0, cy - 7.0, 14.0, 14.0, 7.0).color(mark_color(mark)),
+    );
+    text(
+        l,
+        fonts,
+        Face::Label,
+        wizard::section_name(s),
+        RIGHT_X + 34.0,
+        cy + 9.0,
+        WHITE,
+    );
+    let ink = match mark {
+        Mark::Waiting => grey(1.0, 0.50),
+        Mark::Ok => grey(1.0, 0.86),
+        Mark::Warn | Mark::Failed => WARN,
+    };
+    fitted(
+        l,
+        fonts,
+        Face::Body,
+        &words,
+        RIGHT_X + SECTION_WORDS,
+        cy + 9.0,
+        RIGHT_W - SECTION_WORDS,
+        ink,
+    );
+}
+
+/// The phone's screen alone, under the code: what to do on the page, how the section's save
+/// went, and that it can be done over SSH too.
+fn alone(l: &mut Layer, fonts: &Fonts, w: &wizard::Wizard, s: Section) {
+    text(
+        l,
+        fonts,
+        Face::Heading,
+        "On the page, under WireGuard VPN",
+        RIGHT_X,
+        SECTIONS_TOP,
+        WHITE,
+    );
+    let mut y = SECTIONS_TOP + 44.0;
+    for line in fonts.wrap(Face::Body, ALONE, RIGHT_W, 2) {
+        text(l, fonts, Face::Body, &line, RIGHT_X, y, grey(1.0, 0.86));
+        y += LINE;
+    }
+    section(l, fonts, w, s, SECTIONS_TOP + 152.0);
+    let result = w.phone.iter().find(|(x, _)| *x == s).map(|(_, r)| r);
+    let last = match wizard::section_words(s, result).0 {
+        // the state is on the rows: this screen doesn't follow it
+        Mark::Ok => "Done shows in Settings whether it is connected.",
+        Mark::Waiting | Mark::Warn | Mark::Failed => ALONE_SSH,
+    };
+    fitted(
+        l,
+        fonts,
+        Face::Small,
+        last,
+        RIGHT_X,
+        SECTIONS_TOP + 216.0,
+        RIGHT_W,
+        grey(1.0, 0.62),
+    );
 }
 
 /// Words where the QR code goes, while there is none.
@@ -495,7 +561,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, now: Duration, a: f32) ->
         &mut pane,
         fonts,
         Face::Title,
-        title(w.step),
+        title(home, w),
         X0,
         PANE_Y + 110.0,
         PANE_W - 160.0,
@@ -587,6 +653,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, now: Duration, a: f32) ->
     }
     // the hint at the bottom right: Back's way
     let back = match (w.step, w.from_settings) {
+        _ if w.only.is_some() => "Back returns to Settings",
         (Step::Welcome, true) => "Back returns to Settings",
         (Step::Welcome, false) => "",
         _ => "Back goes a step back",

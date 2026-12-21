@@ -577,8 +577,8 @@ pub enum Action {
     /// Tern's entry on an instance: what an install would add, or the user's Add, Update or
     /// Remove (`crate::requests::HookDialog`).
     Hook(crate::requests::Arr, crate::requests::HookAsk),
-    /// A setup request, as it goes to the core (the wizard's, Settings' SSH and "Setup
-    /// wizard"); never logged with its password.
+    /// A setup request, as it goes to the core (the wizard's, Settings' SSH, WireGuard and
+    /// "Setup wizard"); never logged with its password.
     Setup(tern_api::setup::SetupRequest),
 }
 
@@ -1898,6 +1898,11 @@ impl Home {
             .filter(|_| self.overlay == Some(Overlay::Settings));
         let title = self.requests.deadline().filter(|_| self.request_showing());
         let wizard = self.wizard.as_ref().and_then(|w| w.deadline(now));
+        let wireguard = self
+            .settings
+            .wireguard
+            .deadline()
+            .filter(|_| self.wireguard_shows());
         let collection = self
             .collection
             .as_ref()
@@ -1916,6 +1921,7 @@ impl Home {
             pick,
             title,
             wizard,
+            wireguard,
         ]
         .into_iter()
         .flatten()
@@ -2324,6 +2330,9 @@ impl Home {
         }
         if let Some(ask) = out.setup {
             return vec![self.ssh_ask(ask)];
+        }
+        if let Some(ask) = out.wireguard {
+            return self.wireguard_ask(ask);
         }
         if let Some(name) = out.browse {
             // the source's folder, Settings behind it until the browser closes

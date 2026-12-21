@@ -235,6 +235,10 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                 | RowId::SetupWizard
                 | RowId::Ssh
                 | RowId::SshPassword
+                | RowId::WireGuard
+                | RowId::WireGuardAdd
+                | RowId::WireGuardServer
+                | RowId::WireGuardRemove
                 | RowId::WizardNext => {}
             }
         }
@@ -1281,6 +1285,10 @@ fn the_sections_names_alone_are_the_sections_and_name_the_one_shown() {
             name.as_deref() == Some(requests::SECTION)
         );
         assert_eq!(r.view.on_ssh(), name.as_deref() == Some(ssh::SECTION));
+        assert_eq!(
+            r.view.on_wireguard(),
+            name.as_deref() == Some(wireguard::SECTION)
+        );
         // its rows are that section's
         let rows = name.map_or_else(Vec::new, |n| r.view.rows_of(&n, LIVE));
         assert_eq!(r.view.rows(LIVE), rows, "section {i}");
@@ -1299,7 +1307,7 @@ fn the_sections_names_alone_are_the_sections_and_name_the_one_shown() {
         r.view.enter_scope(part, LIVE);
         assert_eq!(r.view.section_names(), names(&r.view));
         assert_eq!(r.view.section_names(), [part.section()]);
-        assert!(!r.view.on_ssh());
+        assert!(!r.view.on_ssh() && !r.view.on_wireguard());
         r.view.leave_scope();
     }
 }

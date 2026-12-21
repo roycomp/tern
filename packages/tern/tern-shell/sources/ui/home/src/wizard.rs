@@ -18,6 +18,10 @@
 //! (`SetupRequest::End`), and a session that opens after its screen was left is ended at
 //! once, so the core's server never outlives the screen. Nothing is forced: every part but
 //! SSH's choice can be skipped, and the default SSH password kept (the summary warns).
+//!
+//! The phone's screen also shows alone ([`Wizard::alone`]), for one section of the page:
+//! Settings' "Add a config from your phone" (WireGuard). No other step, `setup.done` as it
+//! is; Done or Back ends the session and returns to the rows it was opened from.
 
 use std::time::Duration;
 
@@ -30,6 +34,7 @@ use crate::keyboard::Press;
 use crate::requests;
 use crate::sources as media;
 use crate::ssh::{self, PasswordEntry, SetupIds, Typed};
+use crate::wireguard;
 
 /// A part of the setup done on the TV, through Settings' rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,6 +206,8 @@ pub struct Wizard {
     trail: Vec<(Step, usize)>,
     /// Opened from Settings' button (Back from Welcome returns there).
     pub from_settings: bool,
+    /// The phone's screen alone, for this section of the page: no other step.
+    pub only: Option<Section>,
     pub session: Session,
     /// The sections the phone saved this time, the last result of each, in the page's order.
     pub phone: Vec<(Section, SectionResult)>,
@@ -244,6 +251,20 @@ pub fn refused(e: SetupError) -> String {
     }
 }
 
+/// [`refused`] on the phone's screen alone, where the TV has no other way to offer.
+fn refused_alone(e: SetupError) -> String {
+    match e {
+        SetupError::NoAddress => "The box has no address on your network for a phone to reach: \
+                                  check its network, then try again"
+            .to_string(),
+        SetupError::Busy
+        | SetupError::NoSession
+        | SetupError::Unavailable
+        | SetupError::Failed
+        | SetupError::Backlog => refused(e),
+    }
+}
+
 /// A section of the page, by name.
 pub fn section_name(s: Section) -> &'static str {
     match s {
@@ -277,6 +298,11 @@ pub fn section_words(s: Section, r: Option<&SectionResult>) -> (Mark, String) {
     };
     match r {
         None => (Mark::Waiting, "Not yet".to_string()),
+        // switched or removed: nothing was checked; a config kept connects now
+        Some(SectionResult::Saved) if s == Section::WireGuard => (Mark::Ok, "Saved".to_string()),
+        Some(SectionResult::SavedUnchecked) if s == Section::WireGuard => {
+            (Mark::Ok, wireguard::SAVED_CONNECTING.to_string())
+        }
         Some(SectionResult::Saved) => (Mark::Ok, "Saved and checked".to_string()),
         Some(SectionResult::SavedUnchecked) => (Mark::Ok, "Saved".to_string()),
         Some(SectionResult::CheckFailed(f)) => (
@@ -293,7 +319,9 @@ pub fn section_words(s: Section, r: Option<&SectionResult>) -> (Mark, String) {
                 SectionRefusal::Invalid => "Not saved: Tern doesn't take that value".to_string(),
                 SectionRefusal::Sources(e) => format!("Not saved: {}", media::refusal(e)),
                 SectionRefusal::Ssh(e) => format!("Not saved: {}", ssh::error(e)),
-                SectionRefusal::WireGuard(_) => "Not saved: the phone's page says why".to_string(),
+                SectionRefusal::WireGuard(e) => {
+                    format!("Not saved: {}", wireguard::not_saved(*e))
+                }
                 SectionRefusal::Mismatch => "Not saved: the two passwords differed".to_string(),
                 SectionRefusal::Failed => "Not saved: the box couldn't keep it".to_string(),
             },
@@ -320,6 +348,7 @@ impl Wizard {
             focus: 0,
             trail: Vec::new(),
             from_settings,
+            only: None,
             session: Session::None,
             phone: Vec::new(),
             ssh_on_phone: false,
@@ -332,11 +361,28 @@ impl Wizard {
         }
     }
 
+    /// The phone's screen alone, for `section` of the page (Settings opened it), and its
+    /// session asked.
+    pub fn alone(section: Section, ids: &mut SetupIds) -> (Wizard, Out) {
+        let mut w = Wizard {
+            step: Step::Phone,
+            only: Some(section),
+            ..Wizard::new(true)
+        };
+        let mut out = Out::default();
+        w.start(ids, &mut out);
+        (w, out)
+    }
+
     /// The step's buttons, in order.
     pub fn buttons(&self) -> Vec<Button> {
         match self.step {
             Step::Welcome => vec![Button::Begin],
             Step::Choice => vec![Button::Phone, Button::Tv],
+            Step::Phone if self.only.is_some() => match self.session {
+                Session::Closed(_) => vec![Button::Again, Button::Done],
+                Session::None | Session::Starting(_) | Session::Open { .. } => vec![Button::Done],
+            },
             Step::Phone => match self.session {
                 Session::Closed(_) => vec![Button::Again, Button::Tv, Button::Done],
                 Session::None | Session::Starting(_) | Session::Open { .. } => {
@@ -396,14 +442,7 @@ impl Wizard {
     /// entered; what the step needs asked.
     fn go(&mut self, to: Step, focus: usize, ids: &mut SetupIds, out: &mut Out) {
         if self.step == Step::Phone && to != Step::Phone {
-            match self.session {
-                Session::Starting(_) | Session::Open { .. } => {
-                    out.setup.push(SetupRequest::End { id: ids.next() });
-                }
-                Session::None | Session::Closed(_) => {}
-            }
-            self.session = Session::None;
-            self.shown_left = None;
+            self.end(ids, out);
         }
         if to == Step::Phone && self.step != Step::Phone {
             self.start(ids, out);
@@ -416,6 +455,18 @@ impl Wizard {
         self.focus = focus;
         self.message = None;
         self.waiting = None;
+    }
+
+    /// The phone's screen left: its session, open or opening, ended.
+    fn end(&mut self, ids: &mut SetupIds, out: &mut Out) {
+        match self.session {
+            Session::Starting(_) | Session::Open { .. } => {
+                out.setup.push(SetupRequest::End { id: ids.next() });
+            }
+            Session::None | Session::Closed(_) => {}
+        }
+        self.session = Session::None;
+        self.shown_left = None;
     }
 
     /// Forward to `to`, this step kept for Back.
@@ -437,7 +488,12 @@ impl Wizard {
         let mut out = Out::default();
         match self.trail.pop() {
             Some((step, focus)) => self.go(step, focus, ids, &mut out),
-            None => out.close = self.from_settings,
+            None => {
+                if self.only.is_some() {
+                    self.end(ids, &mut out);
+                }
+                out.close = self.from_settings;
+            }
         }
         out
     }
@@ -491,6 +547,10 @@ impl Wizard {
             Button::Begin => self.forward(Step::Choice, ids, out),
             Button::Phone => self.forward(Step::Phone, ids, out),
             Button::Tv => self.forward(Step::Tv(TvPart::Sources), ids, out),
+            Button::Done if self.only.is_some() => {
+                self.end(ids, out);
+                out.close = true;
+            }
             Button::Done => self.forward(self.after_phone(), ids, out),
             Button::Again => {
                 self.start(ids, out);
@@ -590,7 +650,11 @@ impl Wizard {
                         self.session = Session::Starting(id);
                         out.setup.push(SetupRequest::Start { id });
                     } else {
-                        self.session = Session::Closed(refused(*error));
+                        self.session = Session::Closed(if self.only.is_some() {
+                            refused_alone(*error)
+                        } else {
+                            refused(*error)
+                        });
                         self.focus = 0;
                     }
                 } else if self.waiting.is_some_and(|(w, _)| w == *id) {
@@ -638,7 +702,7 @@ impl Wizard {
                     (Wait::Finish, _) => {}
                 }
             }
-            // the wizard asks nothing of WireGuard
+            // the wizard asks nothing of WireGuard: Settings' rows do
             SetupEvent::WireGuard { .. } => {}
         }
         out

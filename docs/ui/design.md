@@ -753,6 +753,30 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   keyboard's title), a second that differs starts over. Done the second time asks the core
   (`SshPassword`); its answer is said for a moment ("SSH's password is changed", or why
   not). The status is asked each time the section comes into view; nothing else asks it.
+- **WireGuard** (2026-12-21, ADR-0020; LibreELEC: Network, its own category, first in the
+  section; the catalogue had no old VPN row to take over). Nothing of a config but its
+  server's address and the names of its unused lines ever shows. Its rows:
+  - **WireGuard**, a switch with its state in words before it: "Not set up", "Off", "On,
+    connecting…", "On, connected", and in the warm red "On, not connected"; "Turning on…",
+    "Turning off…", "Removing…" while a change is on its way (the rows dimmed), "Checking…"
+    before the core's first answer (this row alone then). OK switches it (off keeps the
+    config); with no config it opens the phone's screen, as the next row does. Under it, in
+    the warm red, why it isn't connected as soon as that is known, and what that means: "No
+    answer from the VPN server. The internet is blocked until it connects; your local network
+    works."; a config that can't be used says what is wrong with it, and that on a second
+    line. Its line under the rows says what the state means, and while connected that things
+    at home are reached by address: names only the router knows aren't found.
+  - **Add a config from your phone** (**Replace the config…** once there is one): the phone's
+    screen alone (below).
+  - **Server**: the config's, to read only. Under it, quiet, "Lines of the config Tern
+    doesn't use: PostUp, PostDown", when there are any.
+  - **Remove**: OK twice ("Press OK again to remove" in the warm red, as a media source's;
+    any other key lets it be).
+
+  The state moves by itself, so it is asked as the section comes into view and again 2 s
+  after each answer while the section shows with nothing over it, one request at a time;
+  never otherwise. An answer that says what shows draws no frame. The journal has the state's
+  changes only, never the server.
 
 ## The setup wizard (2026-12-18, ADR-0017)
 
@@ -775,9 +799,10 @@ first start it does nothing; opened from Settings it returns there). The steps:
    computer on the same network:"), "The page asks for this code:" and the code large in two
    groups of three, the time left beside it ("9:41 left", a frame a second, nothing else
    moving), then **From the phone**: each section of the page (Media sources, TMDB key,
-   MDBList key, Radarr, Sonarr, SSH) with a dot and its last result ("Not yet" grey; "Saved
-   and checked", "Saved" green; "Saved, but the key was refused", "…doesn't answer", "…that
-   isn't Radarr" amber dot, warm red words; "Not saved: …" red). Its buttons side by side
+   MDBList key, Radarr, Sonarr, SSH, WireGuard) with a dot and its last result ("Not yet"
+   grey; "Saved and checked", "Saved", WireGuard's "Saved. Connecting…" green; "Saved, but
+   the key was refused", "…doesn't answer", "…that isn't Radarr" amber dot, warm red words;
+   "Not saved: …" red); seven rows 35 px apart, clear of the buttons. Its buttons side by side
    under them: **Done** (focused) and **Continue on the TV**. "Opening the setup page…"
    stands where the code goes until the core answers; a page that closed by itself (10
    minutes, 5 wrong codes, a failure) or couldn't open (no address on the network, another
@@ -786,6 +811,13 @@ first start it does nothing; opened from Settings it returns there). The steps:
    shows: leaving it by any way (Back, Done, Continue on the TV, the wizard closing) ends it
    (`SetupRequest::End`), and a session the core opens after the screen was left is ended
    at once. Done goes on to SSH, or to the summary when the phone saved SSH's section.
+   **The screen alone** (Settings' WireGuard rows): titled "Add a WireGuard config"
+   ("Replace the WireGuard config"), the same code, address and time left; instead of the
+   list "On the page, under WireGuard VPN" and what to do there, WireGuard's result alone,
+   and in small type "Or over SSH: tern-wireguard import my-vpn.conf" (once saved: "Done
+   shows in Settings whether it is connected."). Its one button is **Done** (**Open the page
+   again** before it once the page closed); Done and Back end the session and return to the
+   rows, the focus where it was. No other step, and `setup.done` stays as it is.
 4. **On the TV**: Settings' own pane with its rows, scoped to one part at a time: **Media
    sources** (the list, its editor, Add a source, Browse), **TMDB and MDBList** (the two key
    rows of Media > Library only), **Radarr and Sonarr** (the whole section, status rows and

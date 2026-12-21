@@ -271,7 +271,8 @@ pub enum SetupShot {
     /// "How would you like to set up Tern?", the phone focused.
     Choice,
     /// The phone's screen: the QR code (the API's fake's made-up address), the code, the time
-    /// left, two sections the phone saved (TMDB's checked, Radarr's not answering).
+    /// left, three sections the phone saved (TMDB's checked, Radarr's not answering,
+    /// WireGuard's connecting).
     Phone,
     /// A part on the TV: the media sources, Settings' rows scoped, Next last.
     Tv,
@@ -286,6 +287,31 @@ pub enum SetupShot {
     /// Settings > LibreELEC: Services: SSH on with the default password, the warning, the
     /// focus on "Change SSH password".
     Services,
+    /// Settings > LibreELEC: Network: WireGuard's rows, or its config's phone screen.
+    WireGuard(WireGuardShot),
+}
+
+/// WireGuard's shots (a made-up server's documentation name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireGuardShot {
+    /// No config: "Not set up", the focus on the switch.
+    None,
+    Connecting,
+    Connected,
+    /// No answer from the server: why and what it means, in the warm red.
+    Failed,
+    /// Connected, two of the config's lines not used, named.
+    Ignored,
+    /// Remove chosen once: "Press OK again to remove".
+    Remove,
+    /// The phone's screen alone, the page open.
+    Phone,
+    /// The same, the phone's config saved.
+    PhoneSaved,
+    /// The same, the phone's config refused.
+    PhoneRefused,
+    /// The same for a box with a config, its page closed after its time.
+    PhoneClosed,
 }
 
 /// Where a title's details are opened from, for [`Shot::Slide`].
@@ -441,6 +467,26 @@ impl Shot {
             "wizard-password" => Some(Shot::Setup(SetupShot::Password)),
             "wizard-summary" => Some(Shot::Setup(SetupShot::Summary)),
             "settings-ssh" => Some(Shot::Setup(SetupShot::Services)),
+            "wireguard-none" => Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::None))),
+            "wireguard-connecting" => {
+                Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::Connecting)))
+            }
+            "wireguard-connected" => {
+                Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::Connected)))
+            }
+            "wireguard-failed" => Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::Failed))),
+            "wireguard-ignored" => Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::Ignored))),
+            "wireguard-remove" => Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::Remove))),
+            "wireguard-phone" => Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::Phone))),
+            "wireguard-phone-saved" => {
+                Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::PhoneSaved)))
+            }
+            "wireguard-phone-refused" => Some(Shot::Setup(SetupShot::WireGuard(
+                WireGuardShot::PhoneRefused,
+            ))),
+            "wireguard-phone-closed" => Some(Shot::Setup(SetupShot::WireGuard(
+                WireGuardShot::PhoneClosed,
+            ))),
             _ => None,
         }
     }
@@ -1338,8 +1384,103 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
     later
 }
 
+/// Settings on WireGuard's rows in a state, or its config's phone screen (`session` open).
+fn wireguard(home: &mut Home, which: WireGuardShot, session: Option<&SetupSession>, now: Duration) {
+    use crate::settings::RowId;
+    use tern_api::setup::{
+        EndReason, Section, SectionRefusal, SectionResult, SetupEvent, SetupId, SetupRequest,
+        WireGuardConfig, WireGuardError, WireGuardProblem, WireGuardState, WireGuardStatus,
+        WireGuardTrouble,
+    };
+    let state = |state, trouble| WireGuardStatus {
+        config: WireGuardConfig::Ok,
+        enabled: true,
+        state,
+        trouble,
+        endpoint: Some("vpn.example.com:51820".to_string()),
+        handshake: None,
+        ignored: Vec::new(),
+    };
+    let connected = state(WireGuardState::Connected, None);
+    let status = match which {
+        WireGuardShot::None
+        | WireGuardShot::Phone
+        | WireGuardShot::PhoneSaved
+        | WireGuardShot::PhoneRefused => WireGuardStatus::none(),
+        WireGuardShot::Connecting => state(WireGuardState::Connecting, None),
+        WireGuardShot::Connected | WireGuardShot::Remove | WireGuardShot::PhoneClosed => connected,
+        WireGuardShot::Failed => state(WireGuardState::Failed, Some(WireGuardTrouble::NoHandshake)),
+        WireGuardShot::Ignored => WireGuardStatus {
+            ignored: vec!["PostUp".to_string(), "PostDown".to_string()],
+            ..connected
+        },
+    };
+    open_sources(home, now);
+    home.key(Key::Back, false, now);
+    if let Some(i) = home
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == crate::wireguard::SECTION)
+    {
+        home.settings.section = i;
+    }
+    home.key(Key::Right, false, now);
+    home.on_wireguard(SetupId(900), &Ok(status), now);
+    let focus = |home: &mut Home, id: RowId| {
+        let rows = home.settings.rows(home.frost_now());
+        if let Some(i) = rows.iter().position(|r| r.id == id) {
+            home.settings.row = i;
+        }
+    };
+    let saved = match which {
+        WireGuardShot::None
+        | WireGuardShot::Connecting
+        | WireGuardShot::Connected
+        | WireGuardShot::Failed
+        | WireGuardShot::Ignored => {
+            focus(home, RowId::WireGuard);
+            return;
+        }
+        WireGuardShot::Remove => {
+            focus(home, RowId::WireGuardRemove);
+            home.key(Key::Select, false, now);
+            return;
+        }
+        WireGuardShot::Phone | WireGuardShot::PhoneClosed => None,
+        WireGuardShot::PhoneSaved => Some(SectionResult::SavedUnchecked),
+        WireGuardShot::PhoneRefused => Some(SectionResult::Refused(SectionRefusal::WireGuard(
+            WireGuardError::Refused(WireGuardProblem::BadPrivateKey),
+        ))),
+    };
+    focus(home, RowId::WireGuardAdd);
+    let asked = home.key(Key::Select, false, now);
+    let start = asked.iter().find_map(|a| {
+        if let Action::Setup(SetupRequest::Start { id }) = a {
+            Some(*id)
+        } else {
+            None
+        }
+    });
+    if let (Some(id), Some(session)) = (start, session) {
+        let session = session.clone();
+        home.on_setup(
+            &SetupEvent::Started { id, session },
+            now - Duration::from_secs(19),
+        );
+    }
+    if let Some(result) = saved {
+        let section = Section::WireGuard;
+        home.on_setup(&SetupEvent::Section { section, result }, now);
+    }
+    if which == WireGuardShot::PhoneClosed {
+        let (by, reason) = (None, EndReason::Expired);
+        home.on_setup(&SetupEvent::Ended { by, reason }, now);
+    }
+}
+
 /// The setup's shots: the wizard at a step (the phone's with `session` open), or Settings'
-/// SSH rows; SSH on with the image's password, as on a new box.
+/// SSH or WireGuard rows; SSH on with the image's password, as on a new box.
 fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now: Duration) {
     use crate::wizard::Step;
     use tern_api::setup::{
@@ -1377,6 +1518,10 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
         }
         return;
     }
+    if let SetupShot::WireGuard(which) = which {
+        wireguard(home, which, session, now);
+        return;
+    }
     // the sources listed (the summary and the TV's part say them)
     open_sources(home, now);
     home.overlay = None;
@@ -1388,7 +1533,7 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
         }
     };
     match which {
-        SetupShot::Welcome | SetupShot::Services => {}
+        SetupShot::Welcome | SetupShot::Services | SetupShot::WireGuard(_) => {}
         SetupShot::Choice => {
             home.key(Key::Select, false, now);
         }
@@ -1416,6 +1561,7 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
                         Section::Radarr,
                         SectionResult::CheckFailed(CheckFailure::Unreachable),
                     ),
+                    (Section::WireGuard, SectionResult::SavedUnchecked),
                 ] {
                     home.on_setup(&SetupEvent::Section { section, result }, now);
                 }

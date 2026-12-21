@@ -48,6 +48,7 @@ use tern_api::plane::{Plane, PlaneError, PlaneEvent, Transfer};
 use tern_api::settings::{
     Refusal, SettingKey, SettingsEvent, SettingsId, SettingsRequest, Snapshot, Value,
 };
+use tern_api::setup::{SetupEvent, SetupRequest, WireGuardError};
 use tern_api::ui::{Next, Start};
 use tern_api::{CoreEvent, Request};
 
@@ -165,6 +166,8 @@ pub struct Front {
     output: Option<Output>,
     /// Something changed: a frame is due.
     dirty: bool,
+    /// WireGuard's state as the journal last had it: said again only once it changed.
+    wireguard_said: Option<String>,
     /// The time of day where the box is.
     clock: crate::clock::Clock,
     /// The plane is taken off (a file plays, nothing over it).
@@ -299,6 +302,7 @@ impl Front {
             lend_at: Some(Duration::ZERO),
             output: None,
             dirty: true,
+            wireguard_said: None,
             hidden: false,
             resting: true,
             last_flip: None,
@@ -381,6 +385,11 @@ impl Front {
     }
 
     fn act(&mut self, actions: Vec<Action>) {
+        // WireGuard's state asked again changes nothing on screen: no frame for it
+        let quiet = !actions.is_empty()
+            && actions
+                .iter()
+                .all(|a| matches!(a, Action::Setup(SetupRequest::WireGuardStatus { .. })));
         for a in actions {
             match a {
                 Action::Playback(r) => self.requests.push(r.into()),
@@ -447,6 +456,10 @@ impl Front {
                     self.say(&format!("arr: {} entry, {ask:?} asked", arr.name()));
                     self.library.ask_hook(arr.app(), ask);
                 }
+                // WireGuard's state, asked every 2 s while it shows: not in the journal
+                Action::Setup(r @ SetupRequest::WireGuardStatus { .. }) => {
+                    self.requests.push(Request::Setup(r));
+                }
                 Action::Setup(r) => {
                     // its kind only: never a password, nor the page's code
                     self.say(&format!("setup: {} asked", setup_word(&r)));
@@ -466,7 +479,7 @@ impl Front {
                 }
             }
         }
-        self.dirty = true;
+        self.dirty |= !quiet;
     }
 
     /// Something read from the link (not the stop, which the loop handles).
@@ -533,6 +546,19 @@ impl Front {
             CoreEvent::Tv(_) => {}
             CoreEvent::Sources(e) => {
                 if self.home.on_sources(e, now) {
+                    self.dirty = true;
+                }
+            }
+            // asked every 2 s while it shows: in the journal once it changed (a busy core
+            // says nothing of it), never the server; drawn once what shows changed
+            CoreEvent::Setup(SetupEvent::WireGuard { id, status }) => {
+                let busy = matches!(status, Err(WireGuardError::Busy | WireGuardError::Backlog));
+                let said = crate::wireguard::journal(&status);
+                if !busy && self.wireguard_said.as_ref() != Some(&said) {
+                    self.say(&format!("setup: {said}"));
+                    self.wireguard_said = Some(said);
+                }
+                if self.home.on_wireguard(id, &status, now) {
                     self.dirty = true;
                 }
             }
@@ -1847,7 +1873,7 @@ fn setup_news(e: &tern_api::setup::SetupEvent) -> String {
         E::Section { section, result } => format!("{section:?} saved: {result:?}"),
         E::Done { done, .. } => format!("set up: {done}"),
         E::Ssh { status, .. } => format!("SSH: {status:?}"),
-        E::WireGuard { status, .. } => format!("WireGuard: {status:?}"),
+        E::WireGuard { status, .. } => crate::wireguard::journal(status),
         E::Refused { error, .. } => format!("refused: {error:?}"),
     }
 }

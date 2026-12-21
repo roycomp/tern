@@ -2049,6 +2049,97 @@ fn the_wizard_s_phone_screen_says_the_address_code_time_and_saves() {
 }
 
 #[test]
+fn wireguard_s_words_are_whole_on_the_rows_and_on_the_phone_s_screen() {
+    use tern_api::setup::{
+        Section, SectionRefusal, SectionResult, SetupEvent, SetupId, WireGuardConfig,
+        WireGuardError, WireGuardProblem, WireGuardState, WireGuardStatus, WireGuardTrouble,
+    };
+    let f = fonts();
+    // every reason a config isn't kept, on the phone's screen: nothing cut
+    let mut h = wizard_on_phone();
+    for p in WireGuardProblem::ALL {
+        let result = SectionResult::Refused(SectionRefusal::WireGuard(WireGuardError::Refused(p)));
+        let words = crate::wizard::section_words(Section::WireGuard, Some(&result)).1;
+        let section = Section::WireGuard;
+        h.on_setup(&SetupEvent::Section { section, result }, NOW);
+        assert!(said(&h, &f).contains(&words), "{words}");
+    }
+    // Settings: why it isn't connected and the lines not used, whole
+    let mut h = home(4);
+    h.overlay = Some(crate::home::Overlay::Settings);
+    h.settings.section = h
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == crate::wireguard::SECTION)
+        .expect("the section");
+    let mut show = |s: WireGuardStatus, id: u64| {
+        h.on_wireguard(SetupId(id), &Ok(s), NOW);
+        let words = said(&h, &f);
+        let v = &h.settings.wireguard;
+        for line in v.warnings().into_iter().chain(v.ignored()) {
+            assert!(words.contains(&line), "{line}: {words:?}");
+        }
+        assert!(words.iter().any(|w| w == v.state().0), "{words:?}");
+        v.warnings().len()
+    };
+    let failed = WireGuardStatus {
+        config: WireGuardConfig::Ok,
+        enabled: true,
+        state: WireGuardState::Failed,
+        trouble: None,
+        endpoint: Some("[2001:db8::1]:51820".to_string()),
+        handshake: None,
+        ignored: [
+            "PreUp",
+            "PostUp",
+            "PreDown",
+            "PostDown",
+            "SaveConfig",
+            "Table",
+            "FwMark",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+    };
+    assert_eq!(show(failed.clone(), 1), 1);
+    for (i, t) in [
+        WireGuardTrouble::NoNetwork,
+        WireGuardTrouble::EndpointLookup,
+        WireGuardTrouble::NoHandshake,
+        WireGuardTrouble::Internal,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let trouble = Some(t);
+        assert_eq!(
+            show(
+                WireGuardStatus {
+                    trouble,
+                    ..failed.clone()
+                },
+                10 + i as u64
+            ),
+            1
+        );
+    }
+    for (i, p) in WireGuardProblem::ALL.into_iter().enumerate() {
+        let config = WireGuardConfig::Invalid(p);
+        assert_eq!(
+            show(
+                WireGuardStatus {
+                    config,
+                    ..failed.clone()
+                },
+                20 + i as u64
+            ),
+            2
+        );
+    }
+}
+
+#[test]
 fn the_wizard_never_draws_a_password_and_the_summary_warns_while_the_default_stands() {
     use tern_api::input::Key as K;
     use tern_api::setup::{SetupEvent, SetupId, SshPassword, SshStatus};

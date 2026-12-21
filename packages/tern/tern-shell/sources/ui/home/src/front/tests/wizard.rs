@@ -16,11 +16,11 @@ use crate::home::Overlay;
 use crate::settings::{RowId, RowKind};
 use crate::wizard::{Button, Session, Step, TvPart};
 
-fn step(r: &Rig) -> Option<Step> {
+pub(super) fn step(r: &Rig) -> Option<Step> {
     r.front.home.wizard.as_ref().map(|w| w.step)
 }
 
-fn setup_asked(r: &Rig, f: fn(&SetupRequest) -> bool) -> usize {
+pub(super) fn setup_asked(r: &Rig, f: fn(&SetupRequest) -> bool) -> usize {
     r.core
         .requests()
         .iter()
@@ -29,13 +29,13 @@ fn setup_asked(r: &Rig, f: fn(&SetupRequest) -> bool) -> usize {
 }
 
 /// A key, the requests carried to the fake core and its answers back.
-fn press(r: &mut Rig, k: Key) {
+pub(super) fn press(r: &mut Rig, k: Key) {
     r.key(k);
     r.turn();
 }
 
 /// Up to the button `b` of the step shown, and OK.
-fn choose(r: &mut Rig, b: Button) {
+pub(super) fn choose(r: &mut Rig, b: Button) {
     let at = r
         .front
         .home
@@ -266,7 +266,7 @@ fn the_tv_s_parts_are_settings_rows_with_skip_and_back_is_a_step_back() {
 }
 
 /// Settings open on `section`, its rows entered.
-fn settings_on(r: &mut Rig, section: &str) {
+pub(super) fn settings_on(r: &mut Rig, section: &str) {
     let h = &mut r.front.home;
     h.overlay = Some(Overlay::Settings);
     h.settings.open();
@@ -281,7 +281,7 @@ fn settings_on(r: &mut Rig, section: &str) {
     r.turn();
 }
 
-fn focus_row(r: &mut Rig, id: &RowId) {
+pub(super) fn focus_row(r: &mut Rig, id: &RowId) {
     let live = r.front.home.frost_now();
     let at = r
         .front

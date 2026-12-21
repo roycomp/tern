@@ -3,17 +3,20 @@
 
 //! Home and the setup (docs/decisions/0017-phone-setup-first-boot-and-ssh.md): the wizard
 //! opened, its keys, its parts on the TV shown as Settings' rows, the core's setup news handed
-//! to the wizard and to Settings' SSH rows, and the requests' ids minted.
+//! to the wizard and to Settings' SSH and WireGuard rows, and the requests' ids minted.
 
 use std::time::Duration;
 
 use tern_api::input::Key;
 use tern_api::settings::{Snapshot, Value};
-use tern_api::setup::{SETUP_DONE, SetupEvent, SetupRequest};
+use tern_api::setup::{
+    SETUP_DONE, Section, SetupEvent, SetupId, SetupRequest, WireGuardError, WireGuardStatus,
+};
 
 use super::{Action, Cmd, Home, Item, Overlay};
 use crate::keyboard::Press;
 use crate::ssh::{Change, SshAsk};
+use crate::wireguard;
 use crate::wizard::{Out, Step, Wizard};
 
 /// Whether the core says the box isn't set up yet (`setup.done` off). A core without the
@@ -58,6 +61,52 @@ impl Home {
         })
     }
 
+    /// What a WireGuard row asked: a request, its id minted, or the phone's screen alone for
+    /// a config (Settings' rows as they are, behind it).
+    pub(super) fn wireguard_ask(&mut self, ask: wireguard::Ask) -> Vec<Action> {
+        let ids = &mut self.setup_ids;
+        let v = &mut self.settings.wireguard;
+        let request = match ask {
+            wireguard::Ask::Phone => {
+                let (w, out) = Wizard::alone(Section::WireGuard, ids);
+                self.wizard = Some(w);
+                return self.wizard_out(out, Duration::ZERO);
+            }
+            wireguard::Ask::Switch(on) => {
+                let id = ids.next();
+                v.asked(id, Some(wireguard::Change::Switch(on)));
+                SetupRequest::WireGuardSwitch { id, on }
+            }
+            wireguard::Ask::Remove => {
+                let id = ids.next();
+                v.asked(id, Some(wireguard::Change::Remove));
+                SetupRequest::WireGuardRemove { id }
+            }
+        };
+        vec![Action::Setup(request)]
+    }
+
+    /// The core's answer to a WireGuard request: whether what shows changed (the state asked
+    /// again and again says the same most times, and nothing is drawn then).
+    pub fn on_wireguard(
+        &mut self,
+        id: SetupId,
+        status: &Result<WireGuardStatus, WireGuardError>,
+        now: Duration,
+    ) -> bool {
+        let live = self.frost_now();
+        let (changed, said) = self.settings.wireguard_answered(id, status, now, live);
+        if let Some(said) = said {
+            self.toast(&said, now);
+        }
+        changed
+    }
+
+    /// Whether WireGuard's rows show, and nothing over them: its state is asked only then.
+    pub(super) fn wireguard_shows(&self) -> bool {
+        self.overlay == Some(Overlay::Settings) && self.settings.on_wireguard()
+    }
+
     /// Settings shows what the wizard's step needs: its part's rows on the TV, else nothing
     /// (the wizard draws itself over Home).
     fn sync_wizard(&mut self) {
@@ -82,9 +131,13 @@ impl Home {
         let actions: Vec<Action> = out.setup.into_iter().map(Action::Setup).collect();
         if out.close || out.done {
             let from_settings = self.wizard.as_ref().is_some_and(|w| w.from_settings);
+            let alone = self.wizard.as_ref().is_some_and(|w| w.only.is_some());
             self.wizard = None;
             self.sync_wizard();
-            if from_settings {
+            if alone {
+                // the rows it was opened from, the focus where it was
+                self.overlay = Some(Overlay::Settings);
+            } else if from_settings {
                 self.settings.open();
                 self.overlay = Some(Overlay::Settings);
             } else {
@@ -151,27 +204,46 @@ impl Home {
         }
         let ids = &mut self.setup_ids;
         let Some(w) = self.wizard.as_mut() else {
-            return Vec::new();
+            // a page that opened after its screen went (the phone's screen alone) is ended
+            return match e {
+                SetupEvent::Started { .. } => {
+                    vec![Action::Setup(SetupRequest::End { id: ids.next() })]
+                }
+                SetupEvent::Ended { .. }
+                | SetupEvent::Section { .. }
+                | SetupEvent::Done { .. }
+                | SetupEvent::Ssh { .. }
+                | SetupEvent::WireGuard { .. }
+                | SetupEvent::Refused { .. } => Vec::new(),
+            };
         };
         let out = w.on_event(e, now, ids);
         self.wizard_out(out, now)
     }
 
     /// The time moved on: the phone's time left (whether it changed what shows), SSH's
-    /// status asked as its section comes into view.
+    /// status asked as its section comes into view, WireGuard's then and again while its
+    /// section shows (`crate::wireguard`).
     pub(super) fn setup_tick(&mut self, now: Duration, changed: &mut bool) -> Vec<Action> {
         if let Some(w) = self.wizard.as_mut() {
             *changed |= w.tick(now);
         }
+        let mut out = Vec::new();
+        let shows = self.wireguard_shows();
+        if self.settings.wireguard.due(shows, now) {
+            let id = self.setup_ids.next();
+            self.settings.wireguard.asked(id, None);
+            out.push(Action::Setup(SetupRequest::WireGuardStatus { id }));
+        }
         let shown = self.overlay == Some(Overlay::Settings) && self.settings.on_ssh();
         if !shown {
             self.settings.ssh.asked = false;
-            return Vec::new();
+            return out;
         }
-        if self.settings.ssh.asked {
-            return Vec::new();
+        if !self.settings.ssh.asked {
+            self.settings.ssh.asked = true;
+            out.push(self.ssh_ask(SshAsk::Status));
         }
-        self.settings.ssh.asked = true;
-        vec![self.ssh_ask(SshAsk::Status)]
+        out
     }
 }

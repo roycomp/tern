@@ -51,6 +51,10 @@
 //! quality profile or root folder opens a pick list of the instance's own ([`requests::Pick`]),
 //! fetched as it opens: Up and Down move over what can be picked, OK picks (its default empties
 //! the setting; "Type it instead", offered when the instance can't answer, opens the keyboard).
+//!
+//! LibreELEC: Network starts with WireGuard's rows ([`crate::wireguard`]): its switch with the
+//! state in words, why it isn't connected under it, a config from the phone (the setup page's
+//! screen alone), the server, what of the config isn't used, and Remove (OK twice).
 
 pub mod catalogue;
 pub mod words;
@@ -62,6 +66,7 @@ use tern_api::settings::{
     AutoGroup, Kind, Lock, Refusal, Setting, SettingKey, SettingsId, Snapshot, TextRule, Value,
 };
 
+use tern_api::setup::{SetupId, WireGuardConfig, WireGuardError, WireGuardStatus};
 use tern_api::sources::{SourceName, SourcesEvent, SourcesRequest};
 
 use crate::frost::{self, Frost};
@@ -69,6 +74,7 @@ use crate::keyboard::{self, Keyboard, Press, Step};
 use crate::requests::{self, Arr, ArrPoll, HookAsk, HookDialog, Pick, PickItem, PickOf};
 use crate::sources::{self as media, Dot, SourcesView};
 use crate::ssh::{self, Change, PasswordEntry, SshAsk, SshView, Typed};
+use crate::wireguard::{self, WireGuardView};
 use crate::wizard::TvPart;
 pub use catalogue::Catalogue;
 
@@ -97,6 +103,8 @@ pub enum RowKind {
     Old,
     /// A warning line, in the warm red (SSH on with the image's password).
     Warn,
+    /// A line of information, quiet (the lines of a config Tern doesn't use).
+    Info,
 }
 
 /// What a row shows at its right.
@@ -113,6 +121,13 @@ pub enum Control {
     Opens,
     /// A media source's state: the value in words after a dot of its colour.
     State(Dot),
+    /// A switch with the value in words before it (in the warm red when it says a failure).
+    SwitchState {
+        on: bool,
+        warn: bool,
+    },
+    /// OK was pressed once and asks for OK again: the label in the warm red.
+    Sure,
 }
 
 /// Which row it is, kept across snapshots.
@@ -139,6 +154,14 @@ pub enum RowId {
     Ssh,
     /// "Change SSH password".
     SshPassword,
+    /// WireGuard on or off (LibreELEC: Network › WireGuard).
+    WireGuard,
+    /// A WireGuard config from the phone: the first, or one in its place.
+    WireGuardAdd,
+    /// The VPN's server: nothing to change.
+    WireGuardServer,
+    /// WireGuard's config removed (OK twice).
+    WireGuardRemove,
     /// A wizard's part on the TV: its Skip or Next, last.
     WizardNext,
 }
@@ -163,7 +186,11 @@ impl Row {
     pub fn focusable(&self) -> bool {
         match self.kind {
             RowKind::Setting | RowKind::Auto | RowKind::Old => true,
-            RowKind::Heading | RowKind::Category | RowKind::Group | RowKind::Warn => false,
+            RowKind::Heading
+            | RowKind::Category
+            | RowKind::Group
+            | RowKind::Warn
+            | RowKind::Info => false,
         }
     }
 
@@ -293,6 +320,8 @@ pub struct Outcome {
     pub hook: Option<(Arr, HookAsk)>,
     /// An SSH request (`crate::ssh`): its id is Home's to mint.
     pub setup: Option<SshAsk>,
+    /// A WireGuard row's request, or the phone's screen for a config (`crate::wireguard`).
+    pub wireguard: Option<wireguard::Ask>,
     /// "Setup wizard": the wizard again (`SetupRequest::Again`).
     pub wizard: bool,
     /// A wizard's part on the TV ended by its Skip or Next.
@@ -350,6 +379,8 @@ pub struct SettingsView {
     pub ssh: SshView,
     /// A new SSH password typed twice, over the rows.
     pub ssh_entry: Option<PasswordEntry>,
+    /// WireGuard as the core last said it, a change on its way (LibreELEC: Network).
+    pub wireguard: WireGuardView,
     /// The wizard's part on the TV shown: only its rows, Skip or Next at their end.
     pub scope: Option<Scope>,
     pending: Vec<Pending>,
@@ -579,6 +610,7 @@ impl SettingsView {
             pick: None,
             ssh: SshView::default(),
             ssh_entry: None,
+            wireguard: WireGuardView::default(),
             scope: None,
             pending: Vec::new(),
         }
@@ -594,6 +626,7 @@ impl SettingsView {
         self.hook = None;
         self.pick = None;
         self.ssh_entry = None;
+        self.wireguard.sure = false;
         if self.reset == Reset::Sure {
             self.reset = Reset::Idle;
         }
@@ -612,6 +645,11 @@ impl SettingsView {
     /// Whether the section shown is SSH's (LibreELEC: Services), not a wizard's part.
     pub fn on_ssh(&self) -> bool {
         self.scope.is_none() && self.section_name() == Some(ssh::SECTION)
+    }
+
+    /// Whether the section shown is WireGuard's (LibreELEC: Network), not a wizard's part.
+    pub fn on_wireguard(&self) -> bool {
+        self.scope.is_none() && self.section_name() == Some(wireguard::SECTION)
     }
 
     /// Shows the wizard's `part`: its rows entered, on the first.
@@ -985,7 +1023,8 @@ impl SettingsView {
     }
 
     /// Rows of Home's own in `section`, not the core's settings, by category: System's
-    /// "Setup wizard" (first), SSH's in LibreELEC: Services.
+    /// "Setup wizard" (first), WireGuard's in LibreELEC: Network (first), SSH's in LibreELEC:
+    /// Services.
     fn own_rows(&self, section: &str) -> Vec<(&'static str, Vec<Row>)> {
         if section == SETUP_PLACE.0 {
             return vec![(
@@ -1006,7 +1045,121 @@ impl SettingsView {
         if section == ssh::SECTION {
             return vec![(ssh::CATEGORY, self.ssh_rows())];
         }
+        if section == wireguard::SECTION {
+            return vec![(wireguard::CATEGORY, self.wireguard_rows())];
+        }
         Vec::new()
+    }
+
+    /// WireGuard's rows: its switch with the state in words, why it isn't connected and what
+    /// that means, the config from the phone, the server, the config's lines not used, and
+    /// Remove. Before the core's first answer the switch's alone.
+    fn wireguard_rows(&self) -> Vec<Row> {
+        let v = &self.wireguard;
+        let changing = v.changing().is_some();
+        let (value, warn) = v.state();
+        let row = |id: RowId, label: &str, control: Control, note: String| Row {
+            id,
+            kind: RowKind::Setting,
+            label: label.to_string(),
+            value: String::new(),
+            detail: String::new(),
+            control,
+            dim: changing,
+            indent: false,
+            note,
+        };
+        let line = |id: String, kind: RowKind, label: String| Row {
+            id: RowId::Heading(id),
+            ..Row::heading(kind, &label, String::new())
+        };
+        let control = match &v.status {
+            Some(s) if !changing => Control::SwitchState {
+                on: s.enabled,
+                warn,
+            },
+            Some(_) | None => Control::Text,
+        };
+        let mut out = vec![Row {
+            value: value.to_string(),
+            ..row(RowId::WireGuard, wireguard::CATEGORY, control, v.note())
+        }];
+        let Some(status) = &v.status else {
+            return out;
+        };
+        for (i, w) in v.warnings().into_iter().enumerate() {
+            out.push(line(format!("wireguard-warn-{i}"), RowKind::Warn, w));
+        }
+        out.push(row(
+            RowId::WireGuardAdd,
+            if v.has_config() {
+                wireguard::REPLACE
+            } else {
+                wireguard::ADD
+            },
+            Control::Opens,
+            wireguard::ADD_NOTE.to_string(),
+        ));
+        if let Some(server) = &status.endpoint {
+            out.push(Row {
+                value: server.clone(),
+                ..row(
+                    RowId::WireGuardServer,
+                    "Server",
+                    Control::Text,
+                    wireguard::SERVER_NOTE.to_string(),
+                )
+            });
+        }
+        if let Some(names) = v.ignored() {
+            out.push(line("wireguard-ignored".to_string(), RowKind::Info, names));
+        }
+        if v.has_config() {
+            let (label, control) = if v.sure {
+                (media::SURE, Control::Sure)
+            } else {
+                (wireguard::REMOVE, Control::None)
+            };
+            out.push(row(
+                RowId::WireGuardRemove,
+                label,
+                control,
+                wireguard::REMOVE_NOTE.to_string(),
+            ));
+        }
+        out
+    }
+
+    /// The core's answer to a WireGuard request: whether what shows changed, and a line to
+    /// say. Rows that came or went leave the focus on its row, or on the switch when its own
+    /// went (the config removed).
+    pub fn wireguard_answered(
+        &mut self,
+        id: SetupId,
+        status: &Result<WireGuardStatus, WireGuardError>,
+        now: Duration,
+        live: Frost,
+    ) -> (bool, Option<String>) {
+        let shows = self.on_wireguard();
+        let before = shows.then(|| self.rows(live));
+        let said = self.wireguard.answered(id, status, now);
+        let Some(before) = before else {
+            return (said.is_some(), said);
+        };
+        let rows = self.rows(live);
+        if rows == before {
+            return (said.is_some(), said);
+        }
+        let at = before.get(self.row).and_then(|f| {
+            rows.iter()
+                .position(|r| r.id == f.id)
+                .or_else(|| rows.iter().position(|r| r.id == RowId::WireGuard))
+        });
+        if let Some(i) = at {
+            self.row = i;
+        }
+        self.fit(&rows);
+        (true, said)
     }
 
     /// SSH's rows: its switch, the warning while it is on with the image's password, the
@@ -1144,8 +1297,9 @@ impl SettingsView {
             .filter(|(_, rows)| !rows.is_empty())
             .collect();
         for (i, own) in self.own_rows(section).into_iter().enumerate() {
-            // the wizard's button first in System; SSH's after the core's
-            if section == SETUP_PLACE.0 {
+            // the wizard's button first in System, WireGuard first in Network; SSH's after
+            // the core's
+            if section == SETUP_PLACE.0 || section == wireguard::SECTION {
                 active.insert(i, own);
             } else {
                 active.push(own);
@@ -1480,6 +1634,8 @@ impl SettingsView {
                 if sure {
                     self.reset = Reset::Idle;
                 }
+                // and WireGuard's Remove the same
+                let remove = std::mem::take(&mut self.wireguard.sure);
                 match nav {
                     Nav::Up => {
                         self.adjust = false;
@@ -1505,6 +1661,14 @@ impl SettingsView {
                         None => self.adjust = true,
                     },
                     Nav::Ok if row.id == RowId::ResetArtwork => out = self.act_reset(sure),
+                    Nav::Ok if row.id == RowId::WireGuardRemove => {
+                        if remove {
+                            out.wireguard = Some(wireguard::Ask::Remove);
+                        } else {
+                            // not while a change is on its way
+                            self.wireguard.sure = self.wireguard.pending.is_none();
+                        }
+                    }
                     Nav::Ok => out = self.act(row),
                 }
             }
@@ -1547,6 +1711,10 @@ impl SettingsView {
             | RowId::SetupWizard
             | RowId::Ssh
             | RowId::SshPassword
+            | RowId::WireGuard
+            | RowId::WireGuardAdd
+            | RowId::WireGuardServer
+            | RowId::WireGuardRemove
             | RowId::WizardNext => false,
         }
     }
@@ -1724,9 +1892,31 @@ impl SettingsView {
                     self.ssh_entry = Some(PasswordEntry::new());
                 }
             }
-            // the old settings, the headings and a status: nothing to change; the reset is
-            // `act_reset`'s
-            RowId::Old(_) | RowId::Heading(_) | RowId::ResetArtwork | RowId::ArrState(_) => {}
+            RowId::WireGuard => match (self.wireguard.pending, &self.wireguard.status) {
+                (Some(_), _) => {}
+                (None, None) => {
+                    let why = self.wireguard.unread.clone();
+                    out.toast = Some(why.unwrap_or_else(|| wireguard::NOT_KNOWN.to_string()));
+                }
+                // nothing to switch on yet: a config first
+                (None, Some(s)) if s.config == WireGuardConfig::None => {
+                    out.wireguard = Some(wireguard::Ask::Phone);
+                }
+                (None, Some(s)) => out.wireguard = Some(wireguard::Ask::Switch(!s.enabled)),
+            },
+            RowId::WireGuardAdd => {
+                if self.wireguard.pending.is_none() {
+                    out.wireguard = Some(wireguard::Ask::Phone);
+                }
+            }
+            // the old settings, the headings, a status and a server: nothing to change; the
+            // reset is `act_reset`'s, WireGuard's Remove `key_at`'s
+            RowId::Old(_)
+            | RowId::Heading(_)
+            | RowId::ResetArtwork
+            | RowId::ArrState(_)
+            | RowId::WireGuardServer
+            | RowId::WireGuardRemove => {}
         }
         out
     }

@@ -58,6 +58,8 @@ const LIST_H: f32 = LIST_BOTTOM - LIST_TOP;
 pub const ROW_H: f32 = 58.0;
 const ROW_PITCH: f32 = 64.0;
 const INDENT: f32 = 32.0;
+/// The room for a line between the rows (a warning, a line of information).
+pub const LINE_W: f32 = LIST_W - 56.0;
 /// The room kept below the focused row when the list scrolls.
 const EDGE: f32 = 24.0;
 /// A list over the rows.
@@ -108,7 +110,7 @@ fn height(r: &Row) -> f32 {
     match r.kind {
         RowKind::Heading => 64.0,
         RowKind::Category => 46.0,
-        RowKind::Group | RowKind::Warn => 46.0,
+        RowKind::Group | RowKind::Warn | RowKind::Info => 46.0,
         RowKind::Setting | RowKind::Auto | RowKind::Old => ROW_PITCH,
     }
 }
@@ -1095,7 +1097,12 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                     );
                 }
             }
-            RowKind::Warn => {
+            RowKind::Warn | RowKind::Info => {
+                let ink = if r.kind == RowKind::Warn {
+                    WARN
+                } else {
+                    grey(1.0, 0.62)
+                };
                 fitted(
                     &mut list,
                     fonts,
@@ -1103,8 +1110,8 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                     &r.label,
                     LIST_X + 28.0,
                     ry + 32.0,
-                    LIST_W - 56.0,
-                    scale(WARN, f),
+                    LINE_W,
+                    scale(ink, f),
                 );
             }
             RowKind::Setting | RowKind::Auto | RowKind::Old => {
@@ -1127,6 +1134,20 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                     Control::Switch(on) => {
                         switch(&mut controls, on, right, cy, ink_a);
                         SWITCH_W
+                    }
+                    Control::SwitchState { on, warn } => {
+                        switch(&mut controls, on, right, cy, ink_a);
+                        let ink = if warn { WARN } else { grey(1.0, 0.86) };
+                        let vw = right_aligned(
+                            &mut list,
+                            fonts,
+                            Face::Label,
+                            &r.value,
+                            right - SWITCH_W - 20.0,
+                            base,
+                            scale(ink, ink_a),
+                        );
+                        SWITCH_W + 20.0 + vw
                     }
                     Control::Slider(done) => {
                         let adjusting = focused && s.adjust;
@@ -1176,7 +1197,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                         }
                         used
                     }
-                    Control::Text | Control::Opens | Control::None => {
+                    Control::Text | Control::Opens | Control::Sure | Control::None => {
                         let a = if r.control == Control::Opens {
                             0.86
                         } else {
@@ -1194,6 +1215,11 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                         )
                     }
                 };
+                let ink = if r.control == Control::Sure {
+                    WARN
+                } else {
+                    grey(1.0, 1.0)
+                };
                 fitted(
                     &mut list,
                     fonts,
@@ -1202,7 +1228,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                     x + 28.0,
                     base,
                     w - 28.0 - 26.0 - used - 28.0,
-                    grey(1.0, ink_a),
+                    scale(ink, ink_a),
                 );
             }
         }
