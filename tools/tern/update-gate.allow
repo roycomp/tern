@@ -6,3 +6,7 @@
 # Examples:
 #   usr/bin/some-dropped-tool
 #   usr/lib/systemd/system/some-dropped.service*
+
+# the measuring tools of an audit image (TERN_AUDIT=yes), which a normal image doesn't have
+usr/bin/tern-home-audit
+usr/bin/tern-home-audit-before
