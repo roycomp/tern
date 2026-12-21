@@ -28,6 +28,7 @@ spec = importlib.util.spec_from_loader("ttz", loader)
 m = importlib.util.module_from_spec(spec)
 loader.exec_module(m)
 m.log = lambda text: None
+m.WIREGUARD_CONFIG = m.WIREGUARD_LINK = "/nonexistent"
 ok = 0
 
 
@@ -114,6 +115,42 @@ with tempfile.TemporaryDirectory() as d:
     m.SERVICES = ("https://first/x",)
     check(m.settle(get, paths) == (None, False), "no answer: nothing set")
     check(m.current(link, zi) == "Europe/Paris", "the zone stays")
+
+    # WireGuard on: nothing asked, the zone in place stays; a zone by hand still counts
+    m.SERVICES = ("https://third/x",)
+    m.apply("Etc/GMT+5", link, store, zi)
+    asked.clear()
+    check(m.settle(get, paths, lambda: True) == ("Etc/GMT+5", False), "tunnelled")
+    check(asked == [] and m.current(link, zi) == "Etc/GMT+5", "nothing asked")
+    with open(paths["manual"], "w") as f:
+        f.write("UTC\n")
+    check(m.settle(get, paths, lambda: True) == ("UTC", True), "by hand through a tunnel")
+    os.unlink(paths["manual"])
+    answers = [False, True]
+    check(m.settle(get, paths, lambda: answers.pop(0)) == ("UTC", False),
+          "switched on during the lookup: the answer dropped")
+    check(len(asked) == 1 and m.current(link, zi) == "UTC", "not applied")
+    check(m.settle(get, paths, lambda: False) == ("Europe/Paris", False), "off: again")
+
+    # on or off, as tern-wireguard's status says; on when it can't say
+    config = os.path.join(d, "wg.conf")
+    interface = os.path.join(d, "tern-wg0")
+    tool = os.path.join(d, "tern-wireguard")
+
+    def says(text, code=0):
+        with open(tool, "w") as f:
+            f.write("#!/bin/sh\nprintf '%s\\n'\nexit %d\n" % (text, code))
+        os.chmod(tool, 0o755)
+        return m.tunnelled(tool, config, interface)
+
+    check(not says("enabled=yes"), "no config")
+    open(config, "w").close()
+    check(says("config=ok\\nenabled=yes\\nstate=connecting"), "on, before the tunnel")
+    check(not says("config=ok\\nenabled=no\\nstate=off"), "off")
+    check(says("enabled=no", 1), "a failing status")
+    check(m.tunnelled(os.path.join(d, "none"), config, interface), "no tool")
+    open(interface, "w").close()
+    check(says("enabled=no"), "the tunnel not yet down")
 
 # fetching: only https, no redirect followed (to http or anywhere), the answer capped in
 # size and in time. A server on the loopback address plays the service over plain HTTP:

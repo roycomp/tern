@@ -29,6 +29,11 @@ renamed over the old):
 - /var/run/localtime: the link /etc/localtime points to, to the zone's file, so the change
   shows at once.
 
+While WireGuard is on (tern-wireguard, docs/decisions/0020-wireguard-for-the-whole-box.md,
+point 9) nothing is looked up: a service would see the tunnel's far end and name its zone.
+That holds from boot, before the tunnel is up. The zone in place stays, a zone by hand
+still counts, and the lookup is made again within a minute of its being switched off.
+
 The zone's file holds its rules (summer time and the like), so nothing more is needed
 when the clocks change. A box that has moved is found at the next daily lookup, or at a
 restart.
@@ -36,6 +41,7 @@ restart.
 import os
 import re
 import ssl
+import subprocess
 import sys
 import time
 import urllib.error
@@ -45,6 +51,9 @@ ZONEINFO = "/usr/share/zoneinfo"
 MANUAL = "/storage/.config/tern-timezone"
 STORED = "/storage/.cache/timezone"
 LINK = "/var/run/localtime"
+WIREGUARD = "/usr/bin/tern-wireguard"
+WIREGUARD_CONFIG = "/storage/.config/tern-wireguard.conf"
+WIREGUARD_LINK = "/sys/class/net/tern-wg0"
 
 # Each answers a plain GET with the zone's name somewhere in a short body (JSON or text).
 SERVICES = (
@@ -158,6 +167,20 @@ def lookup(services=SERVICES, get=fetch, zoneinfo=ZONEINFO):
     return None
 
 
+def tunnelled(tool=WIREGUARD, config=WIREGUARD_CONFIG, interface=WIREGUARD_LINK):
+    """Whether WireGuard is on, or its tunnel still there: the box's public address is
+    then not where the box is."""
+    if os.path.exists(interface):
+        return True
+    if not os.path.lexists(config):
+        return False
+    try:
+        done = subprocess.run([tool, "status"], capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return done.returncode != 0 or b"enabled=no" not in done.stdout.split()
+
+
 def current(link=LINK, zoneinfo=ZONEINFO):
     """The zone the link points to; none when it points nowhere known."""
     try:
@@ -211,15 +234,21 @@ def apply(zone, link=LINK, store=STORED, zoneinfo=ZONEINFO):
     return changed
 
 
-def settle(get=fetch, paths=None):
-    """One round: the zone now set (the user's, or the one looked up), or none."""
+def settle(get=fetch, paths=None, tunnel=tunnelled):
+    """One round: the zone now set (the user's, or the one looked up), or none. Through a
+    tunnel nothing is looked up: the zone in place is the answer."""
     p = {"manual": MANUAL, "link": LINK, "store": STORED, "zoneinfo": ZONEINFO}
     p.update(paths or {})
     zone = manual(p["manual"], p["zoneinfo"])
     how = "set by hand"
     if zone is None:
+        if tunnel():
+            return current(p["link"], p["zoneinfo"]), False
         zone = lookup(SERVICES, get, p["zoneinfo"])
         how = "looked up"
+        # switched on while the answer was on its way: it may name the far end
+        if tunnel():
+            return current(p["link"], p["zoneinfo"]), False
     if zone is None:
         return None, False
     if apply(zone, p["link"], p["store"], p["zoneinfo"]):
@@ -241,8 +270,12 @@ def watch():
         # sooner when the user writes one by hand meanwhile
         until = time.monotonic() + (MANUAL_CHECK if by_hand else DAILY)
         seen = manual()
+        through = tunnelled()
         while time.monotonic() < until and manual() == seen:
             time.sleep(MANUAL_CHECK)
+            if through and not tunnelled():
+                break
+            through = tunnelled()
 
 
 def main(argv):

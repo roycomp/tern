@@ -13,8 +13,8 @@ PKG_TOOLCHAIN="manual"
 # tern-timezone asks a lookup service which time zone the box's public address is in and
 # makes it the system's (LibreELEC's /storage/.cache/timezone and /var/run/localtime), so
 # clocks show the local time, summer time included. A zone written by hand in
-# /storage/.config/tern-timezone is used instead, and nothing is asked (the tool's
-# docstring).
+# /storage/.config/tern-timezone is used instead, and nothing is asked. Nothing is asked
+# either while WireGuard is on (tern-wireguard; the tool's docstring).
 
 makeinstall_target() {
   mkdir -p ${INSTALL}/usr/bin
