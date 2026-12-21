@@ -20,28 +20,32 @@
 //! address and port as `Host` (none in HTTP/1.0; else `400`: [`crate::host_header`], against
 //! DNS rebinding). Only `/setup` (`404`
 //! else), `GET` (the page) and `POST` (a section's form, `application/x-www-form-urlencoded`,
-//! at most [`MAX_BODY`]: `413` past it, `411` without a length, `415` another type; `405`
-//! for another method). Every request carries the code (a `GET`'s query, a `POST`'s
-//! field): none gives the code's form; a wrong one counts, and [`WRONG_CODES`] of them end
-//! the session. Every answer says `Cache-Control: no-store`, a policy that lets nothing load
-//! from anywhere (`default-src 'none'`, its style inline, forms posted to itself only) and
-//! `Referrer-Policy: no-referrer` (the code is in the address).
+//! or `multipart/form-data` for the one that takes a file, WireGuard's config:
+//! [`multipart`]; at most [`MAX_BODY`]: `413` past it, `411` without a length, `415` another
+//! type; `405` for another method). Every request carries the code (a `GET`'s query, a
+//! `POST`'s field): none gives the code's form; a wrong one counts, and [`WRONG_CODES`] of
+//! them end the session. Every answer says `Cache-Control: no-store`, a policy that lets
+//! nothing load from anywhere (`default-src 'none'`, its style inline, forms posted to
+//! itself only) and `Referrer-Policy: no-referrer` (the code is in the address).
 //!
 //! **Saving.** A section's form becomes what a UI would ask, carried out by the loop
 //! ([`SetupNote::Call`]: the settings' keeper, the sources' keeper, so the store, the files,
 //! the library's and the requests' threads follow as for a UI's change), or SSH's helper
-//! ([`crate::ssh::SshGate`]); then checked here, off the loop: TMDB's key by TMDB's
-//! answer to it, Radarr's and Sonarr's by their status (`tern_library::arr::status`, the
-//! call `ArrStatus` makes). The outcome goes to the UI ([`SetupNote::Tell`]:
+//! ([`crate::ssh::SshGate`]) or WireGuard's ([`crate::wireguard::WireGuardGate`]); then
+//! checked here, off the loop: TMDB's key by TMDB's answer to it, Radarr's and Sonarr's by
+//! their status (`tern_library::arr::status`, the call `ArrStatus` makes). A WireGuard config
+//! isn't waited for: the page answers once it is kept, says it is connecting, and has a
+//! button that shows the state then. The outcome goes to the UI ([`SetupNote::Tell`]:
 //! `SetupEvent::Section`, never a value) and onto the page. The thread never waits on the
 //! loop for long ([`LOOP_ANSWER`]) and never blocks the loop: its notes are dropped when the
 //! loop's queue is full (the page says the box is busy).
 //!
-//! **Secrets.** No key or password is written into the page, a log line or an event; a
+//! **Secrets.** No key, password or config is written into the page, a log line or an event; a
 //! request's bytes and its fields are zeroed once used (`crate::ssh::Wiped`, [`page::Form`]).
 //! The journal gets the session's start (the port, not the address or the code), its end
 //! and why, each section saved and how, and refusals counted by kind.
 
+pub(crate) mod multipart;
 pub(crate) mod page;
 
 use std::io::{self, Read, Write};
@@ -57,7 +61,7 @@ use std::time::{Duration, Instant};
 use tern_api::settings::{Refusal, Value};
 use tern_api::setup::{
     CODE_DIGITS, CheckFailure, EndReason, QrMatrix, SETUP_PORT, Section, SectionRefusal,
-    SectionResult, SetupError, SetupEvent, SetupSession, SshError, WRONG_CODES,
+    SectionResult, SetupError, SetupEvent, SetupSession, SshError, WRONG_CODES, WireGuardError,
 };
 use tern_api::sources::{
     SecretText, SourceDraft, SourceInfo, SourceKind, SourceName, SourcesError, SourcesId,
@@ -69,7 +73,9 @@ use tern_library::arr::{self, Service, Status};
 use crate::library::MakeTransport;
 use crate::library::arr::MakeArr;
 use crate::ssh::{SshGate, Wiped};
-use page::{Form, PageData};
+use crate::wireguard::WireGuardGate;
+use multipart::Parts;
+use page::{Form, PageData, WireGuardAction};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
@@ -81,6 +87,9 @@ pub(crate) const PER_REQUEST: Duration = Duration::from_secs(10);
 pub(crate) const MAX_BODY: usize = 64 * 1024;
 /// A request's head at most.
 const MAX_HEAD: usize = 8 * 1024;
+/// How much of a body too large is still read, and dropped, so that the browser gets to the
+/// answer (a photo picked for the config).
+const MAX_DRAIN: u64 = 32 * 1024 * 1024;
 /// How often the thread looks for a connection or its end.
 const POLL: Duration = Duration::from_millis(50);
 /// How long the thread waits for the loop's answer.
@@ -155,56 +164,100 @@ fn kernel_random() -> io::Result<u32> {
     Ok(u32::from_ne_bytes(b))
 }
 
-/// The box's private address for a phone on the LAN: the one its route out takes (a UDP
-/// socket "connected" to a documentation address: nothing is sent), else a private IPv4
-/// address the kernel has as local (`/proc/net/fib_trie`), else a unique local IPv6 one
+/// The box's private address for a phone on the LAN, the same with a VPN's tunnel up or down
+/// (the route to the internet may be the tunnel's then, so it isn't asked): its address
+/// toward the router ([`lan_address`]), else a unique local IPv6 one of a LAN's interface
 /// (`/proc/net/if_inet6`).
 pub(crate) fn box_address() -> Option<IpAddr> {
-    let routed = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-        .and_then(|s| {
-            s.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
-            s.local_addr()
-        })
+    let v4 = std::fs::read_to_string("/proc/net/route")
         .ok()
-        .map(|a| a.ip())
-        .filter(|ip| private(*ip) && !ip.is_unspecified());
-    routed
-        .or_else(|| {
-            let text = std::fs::read_to_string("/proc/net/fib_trie").ok()?;
-            fib_locals(&text)
-                .into_iter()
-                .find(|a| a.is_private())
-                .map(IpAddr::V4)
-        })
-        .or_else(|| {
-            let text = std::fs::read_to_string("/proc/net/if_inet6").ok()?;
-            inet6_ula(&text).map(IpAddr::V6)
-        })
+        .and_then(|text| lan_address(&text, &on_a_lan, &source_toward));
+    v4.map(IpAddr::V4).or_else(|| {
+        let text = std::fs::read_to_string("/proc/net/if_inet6").ok()?;
+        inet6_ula(&text, &on_a_lan).map(IpAddr::V6)
+    })
 }
 
-/// The local IPv4 addresses in `/proc/net/fib_trie`'s text (a `|-- <address>` line followed
-/// by `/32 host LOCAL`).
-pub(crate) fn fib_locals(text: &str) -> Vec<Ipv4Addr> {
-    let mut out = Vec::new();
-    let mut last: Option<Ipv4Addr> = None;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(a) = line.strip_prefix("|-- ") {
-            last = a.trim().parse().ok();
-        } else if line.starts_with("/32 host LOCAL")
-            && let Some(a) = last
-            && !out.contains(&a)
-        {
-            out.push(a);
+/// Whether the interface is one of a LAN: wired, Wi-Fi or a bridge, which have an Ethernet
+/// link layer (`ARPHRD_ETHER`, 1). A tunnel (WireGuard's, tun) has none (65534) whatever its
+/// name, and the loopback is 772.
+fn on_a_lan(interface: &str) -> bool {
+    // a name from the kernel's own tables; never a path
+    !interface.contains('/')
+        && std::fs::read_to_string(format!("/sys/class/net/{interface}/type"))
+            .is_ok_and(|t| t.trim() == "1")
+}
+
+/// The box's own address on the way to `to` (a UDP socket "connected" to it: nothing is
+/// sent).
+fn source_toward(to: Ipv4Addr) -> Option<Ipv4Addr> {
+    let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    s.connect((to, 9)).ok()?;
+    match s.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
+}
+
+/// The box's private IPv4 address on its LAN, from the main table's routes
+/// (`/proc/net/route`'s text): its `source` toward the default route's router (on the lowest
+/// metric), else toward a subnet it is connected to; only by interfaces of a LAN (`on_lan`).
+/// The router and the connected subnets are reached directly with a tunnel up too, and the
+/// main table keeps its default route then (ADR-0020, points 2 and 3).
+pub(crate) fn lan_address(
+    routes: &str,
+    on_lan: &dyn Fn(&str) -> bool,
+    source: &dyn Fn(Ipv4Addr) -> Option<Ipv4Addr>,
+) -> Option<Ipv4Addr> {
+    const UP: u32 = 1;
+    const GATEWAY: u32 = 2;
+    // an address there is the network's bytes, printed as one number of this machine's
+    let ip = |hex: &str| {
+        let n = u32::from_str_radix(hex, 16).ok()?;
+        Some(Ipv4Addr::from(n.to_ne_bytes()))
+    };
+    let mut routers = Vec::new();
+    let mut subnets = Vec::new();
+    for line in routes.lines().skip(1) {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let (Some(name), Some(to), Some(via), Some(flags), Some(metric), Some(mask)) = (
+            f.first(),
+            f.get(1).and_then(|h| ip(h)),
+            f.get(2).and_then(|h| ip(h)),
+            f.get(3).and_then(|h| u32::from_str_radix(h, 16).ok()),
+            f.get(6).and_then(|n| n.parse::<u32>().ok()),
+            f.get(7).and_then(|h| ip(h)),
+        ) else {
+            continue;
+        };
+        if flags & UP == 0 || !on_lan(name) {
+            continue;
+        }
+        if flags & GATEWAY != 0 {
+            if to.is_unspecified() && mask.is_unspecified() {
+                routers.push((metric, via));
+            }
+        } else if to.is_private() {
+            // any address in it: its first
+            subnets.push((metric, Ipv4Addr::from(u32::from(to) | 1)));
         }
     }
-    out
+    routers.sort_by_key(|(metric, _)| *metric);
+    subnets.sort_by_key(|(metric, _)| *metric);
+    routers
+        .into_iter()
+        .chain(subnets)
+        .filter_map(|(_, to)| source(to))
+        .find(Ipv4Addr::is_private)
 }
 
-/// The first unique local address in `/proc/net/if_inet6`'s text.
-pub(crate) fn inet6_ula(text: &str) -> Option<Ipv6Addr> {
+/// The first unique local address in `/proc/net/if_inet6`'s text on an interface of a LAN
+/// (its last column).
+pub(crate) fn inet6_ula(text: &str, on_lan: &dyn Fn(&str) -> bool) -> Option<Ipv6Addr> {
     text.lines().find_map(|line| {
-        let hex = line.split_whitespace().next()?;
+        let mut columns = line.split_whitespace();
+        let hex = columns.next()?;
+        columns.next_back().filter(|name| on_lan(name))?;
         let n = u128::from_str_radix(hex, 16)
             .ok()
             .filter(|_| hex.len() == 32)?;
@@ -271,8 +324,16 @@ pub(crate) enum SetupNote {
     Tell { serial: u64, event: SetupEvent },
     /// The server ended the session.
     End { serial: u64, reason: EndReason },
-    /// An SSH request's answer (`crate::ssh::SshWorker`).
-    Ssh(SetupEvent),
+    /// The answer to a UI's request to a helper (`crate::ssh::SshWorker`,
+    /// `crate::wireguard::WireGuardWorker`).
+    Answer(SetupEvent),
+}
+
+/// The root helpers the page's sections go to (none: that section says it can't be changed).
+#[derive(Clone, Default)]
+pub(crate) struct Helpers {
+    pub(crate) ssh: Option<Arc<SshGate>>,
+    pub(crate) wireguard: Option<Arc<WireGuardGate>>,
 }
 
 /// How the server gives the loop its notes: false when the loop's queue had no room.
@@ -306,7 +367,7 @@ impl Session {
         serial: u64,
         now: Duration,
         post: Post,
-        ssh: Option<Arc<SshGate>>,
+        helpers: Helpers,
     ) -> Result<(Session, SetupSession), SetupError> {
         let ip = (cfg.address)().ok_or(SetupError::NoAddress)?;
         let code = make_code(&*cfg.random).map_err(|e| {
@@ -343,7 +404,7 @@ impl Session {
             wrong: 0,
             cfg: cfg.clone(),
             post,
-            ssh,
+            helpers,
             shared: shared.clone(),
             until: Instant::now() + cfg.session_for,
             ids: 0,
@@ -423,7 +484,7 @@ struct Server {
     wrong: u32,
     cfg: SetupConfig,
     post: Post,
-    ssh: Option<Arc<SshGate>>,
+    helpers: Helpers,
     shared: Arc<Shared>,
     /// The thread's own end, should the loop's never come.
     until: Instant,
@@ -465,13 +526,20 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// How a form's body is written.
+enum FormType {
+    UrlEncoded,
+    /// With its boundary.
+    Multipart(String),
+}
+
 /// A request's head, read.
 struct Head {
     method: String,
     path: String,
     query: String,
     length: Option<usize>,
-    form_type: bool,
+    form_type: Option<FormType>,
     /// HTTP/1.0 (else 1.1 or later 1.x).
     http10: bool,
     /// The `Host` header's value; how many there were.
@@ -491,7 +559,7 @@ fn parse_head(head: &[u8]) -> Option<Head> {
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut length = None;
-    let mut form_type = false;
+    let mut form_type = None;
     let mut host = None;
     let mut hosts = 0;
     for line in lines {
@@ -505,10 +573,15 @@ fn parse_head(head: &[u8]) -> Option<Head> {
         } else if name.eq_ignore_ascii_case("content-length") {
             length = Some(value.parse().ok()?);
         } else if name.eq_ignore_ascii_case("content-type") {
-            form_type = value.split(';').next().is_some_and(|t| {
+            let urlencoded = value.split(';').next().is_some_and(|t| {
                 t.trim()
                     .eq_ignore_ascii_case("application/x-www-form-urlencoded")
             });
+            form_type = if urlencoded {
+                Some(FormType::UrlEncoded)
+            } else {
+                multipart::boundary(value).map(FormType::Multipart)
+            };
         }
     }
     Some(Head {
@@ -602,19 +675,17 @@ impl Server {
         limit: usize,
         done: impl Fn(&[u8]) -> bool,
     ) -> Result<(), &'static str> {
-        let mut chunk = [0u8; 4096];
+        let mut chunk = Wiped(vec![0; 4096]);
         while !done(buf) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
-                crate::ssh::wipe(&mut chunk);
                 return Err("408 Request Timeout");
             }
-            match s.read(&mut chunk) {
+            match s.read(&mut chunk.0) {
                 Ok(0) => return Err("400 Bad Request"),
                 Ok(n) => {
-                    buf.extend_from_slice(&chunk[..n]);
+                    buf.extend_from_slice(&chunk.0[..n]);
                     if buf.len() > limit {
-                        crate::ssh::wipe(&mut chunk);
                         return Err("413 Content Too Large");
                     }
                 }
@@ -622,12 +693,32 @@ impl Server {
                 Err(_) => return Err("408 Request Timeout"),
             }
         }
-        crate::ssh::wipe(&mut chunk);
         Ok(())
     }
 
+    /// Reads what the browser still sends, and drops it: closed with bytes unread, the
+    /// connection is reset and the browser shows an error of its own, not the answer. By
+    /// `deadline`, [`MAX_DRAIN`] at most.
+    fn drain(s: &mut TcpStream, deadline: Instant) {
+        let _ = s.shutdown(Shutdown::Write);
+        let mut chunk = [0u8; 4096];
+        let mut left = MAX_DRAIN;
+        while left > 0 {
+            let time = deadline.saturating_duration_since(Instant::now());
+            if time.is_zero() || s.set_read_timeout(Some(time)).is_err() {
+                break;
+            }
+            match s.read(&mut chunk) {
+                Ok(n) if n > 0 => left = left.saturating_sub(n as u64),
+                _ => break,
+            }
+        }
+        crate::ssh::wipe(&mut chunk);
+    }
+
     fn handle(&mut self, s: &mut TcpStream, deadline: Instant, local: SocketAddr) -> Flow {
-        let mut buf = Wiped::default();
+        // room for the largest request at once: grown, it would leave copies behind
+        let mut buf = Wiped(Vec::with_capacity(MAX_HEAD + MAX_BODY + 4096));
         let at = match Self::read_until(s, &mut buf.0, deadline, MAX_HEAD + MAX_BODY, |b| {
             head_end(b).is_some() || b.len() > MAX_HEAD
         }) {
@@ -674,28 +765,50 @@ impl Server {
                 };
                 if length > MAX_BODY {
                     log!("setup: a form too large refused");
-                    respond(s, "413 Content Too Large", "");
+                    respond(s, "413 Content Too Large", &page::too_large_page());
+                    Self::drain(s, deadline);
                     return Flow::Go;
                 }
-                if !head.form_type {
+                let Some(form_type) = head.form_type else {
                     respond(s, "415 Unsupported Media Type", "");
                     return Flow::Go;
-                }
+                };
                 if let Err(status) = Self::read_until(s, &mut buf.0, deadline, at + length, |b| {
                     b.len() >= at + length
                 }) {
                     respond(s, status, "");
                     return Flow::Go;
                 }
-                let Some(form) = Form::parse(&buf.0[at..at + length]) else {
-                    respond(s, "400 Bad Request", "");
-                    return Flow::Go;
-                };
-                drop(buf);
-                if let Err(flow) = self.code(s, form.get("code")) {
-                    return flow;
+                let body = &buf.0[at..at + length];
+                match form_type {
+                    FormType::UrlEncoded => {
+                        let Some(form) = Form::parse(body) else {
+                            respond(s, "400 Bad Request", "");
+                            return Flow::Go;
+                        };
+                        drop(buf);
+                        if let Err(flow) = self.code(s, form.get("code")) {
+                            return flow;
+                        }
+                        self.save(s, &form);
+                    }
+                    FormType::Multipart(boundary) => {
+                        let Some(parts) = Parts::parse(body, &boundary) else {
+                            respond(s, "400 Bad Request", "");
+                            return Flow::Go;
+                        };
+                        drop(buf);
+                        if let Err(flow) = self.code(s, parts.text("code")) {
+                            return flow;
+                        }
+                        // the one form with a file
+                        if parts.text("section") != Some("wireguard") {
+                            respond(s, "400 Bad Request", "");
+                            return Flow::Go;
+                        }
+                        self.wireguard_import(s, &parts);
+                    }
                 }
-                self.save(s, &form);
                 Flow::Go
             }
             _ => {
@@ -759,7 +872,8 @@ impl Server {
             );
             return;
         };
-        data.ssh = self.ssh.as_ref().and_then(|g| g.status().ok());
+        data.ssh = self.helpers.ssh.as_ref().and_then(|g| g.status().ok());
+        data.wireguard = (self.helpers.wireguard.as_ref()).and_then(|g| g.status().ok());
         respond(s, "200 OK", &page::page(&data, &self.code, notice));
     }
 
@@ -777,6 +891,7 @@ impl Server {
             Some("radarr") => Section::Radarr,
             Some("sonarr") => Section::Sonarr,
             Some("ssh") => Section::Ssh,
+            Some("wireguard") => return self.wireguard_change(s, form),
             _ => {
                 respond(s, "400 Bad Request", "");
                 return;
@@ -789,20 +904,75 @@ impl Server {
             Section::Radarr => self.arr(form, Service::Radarr),
             Section::Sonarr => self.arr(form, Service::Sonarr),
             Section::Ssh => Some(self.ssh(form)),
-            Section::WireGuard => None,
+            Section::WireGuard => None, // answered above
         };
         let notice = match result {
             None => "<p>Nothing to save.</p>".to_string(),
             Some(result) => {
-                log!("setup: {section:?} from the phone: {result:?}");
                 let notice = page::notice(section, &result);
-                (self.post)(SetupNote::Tell {
-                    serial: self.serial,
-                    event: SetupEvent::Section { section, result },
-                });
+                self.tell(section, result);
                 notice
             }
         };
+        self.page(s, &notice);
+    }
+
+    /// A section's outcome told to the UI.
+    fn tell(&self, section: Section, result: SectionResult) {
+        log!("setup: {section:?} from the phone: {result:?}");
+        (self.post)(SetupNote::Tell {
+            serial: self.serial,
+            event: SetupEvent::Section { section, result },
+        });
+    }
+
+    /// WireGuard's config from its form: the file when one was picked, else the text.
+    fn wireguard_import(&mut self, s: &mut TcpStream, parts: &Parts) {
+        let given = |name| parts.get(name).filter(|b| !b.trim_ascii().is_empty());
+        let Some(config) = given("file").or_else(|| given("config")) else {
+            return self.page(s, "<p>Nothing to save.</p>");
+        };
+        let config = Wiped(config.to_vec());
+        self.wireguard(s, WireGuardAction::Import, |g| {
+            g.import(&config).map(|_| ())
+        });
+    }
+
+    /// WireGuard switched on or off, or removed (once said to be sure).
+    fn wireguard_change(&mut self, s: &mut TcpStream, form: &Form) {
+        match form.get("action") {
+            Some("on") => {
+                self.wireguard(s, WireGuardAction::On, |g| g.switch(true).map(|_| ()));
+            }
+            Some("off") => {
+                self.wireguard(s, WireGuardAction::Off, |g| g.switch(false).map(|_| ()));
+            }
+            Some("remove") if form.get("sure") == Some("1") => {
+                self.wireguard(s, WireGuardAction::Remove, |g| g.remove().map(|_| ()));
+            }
+            _ => self.page(s, "<p>Nothing changed.</p>"),
+        }
+    }
+
+    /// `change` made by WireGuard's helper, its outcome told and shown.
+    fn wireguard(
+        &mut self,
+        s: &mut TcpStream,
+        action: WireGuardAction,
+        change: impl FnOnce(&WireGuardGate) -> Result<(), WireGuardError>,
+    ) {
+        let done = match &self.helpers.wireguard {
+            Some(gate) => change(gate),
+            None => Err(WireGuardError::Unavailable),
+        };
+        let notice = page::wireguard_notice(action, done, &self.code);
+        let result = match (done, action) {
+            // kept, and still connecting: nothing checked it
+            (Ok(()), WireGuardAction::Import) => SectionResult::SavedUnchecked,
+            (Ok(()), _) => SectionResult::Saved,
+            (Err(e), _) => SectionResult::Refused(SectionRefusal::WireGuard(e)),
+        };
+        self.tell(Section::WireGuard, result);
         self.page(s, &notice);
     }
 
@@ -955,7 +1125,7 @@ impl Server {
     /// was (never on with the old one because of this form).
     fn ssh(&mut self, form: &Form) -> SectionResult {
         let refused = |e| SectionResult::Refused(SectionRefusal::Ssh(e));
-        let Some(gate) = self.ssh.clone() else {
+        let Some(gate) = self.helpers.ssh.clone() else {
             return refused(SshError::Unavailable);
         };
         let on = form.get("ssh") == Some("on");

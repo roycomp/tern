@@ -377,6 +377,8 @@ struct Options {
     setup: Option<crate::setup::SetupConfig>,
     /// SSH's helper (a fake); none by default.
     ssh: Option<Arc<crate::ssh::SshGate>>,
+    /// WireGuard's helper (a fake); none by default.
+    wireguard: Option<Arc<crate::wireguard::WireGuardGate>>,
 }
 
 impl Default for Options {
@@ -405,6 +407,7 @@ impl Default for Options {
             sources: None,
             setup: None,
             ssh: None,
+            wireguard: None,
         }
     }
 }
@@ -571,6 +574,7 @@ impl Rig {
             sources: o.sources,
             setup: o.setup,
             ssh: o.ssh,
+            wireguard: o.wireguard,
         };
         let ui = TestUi::default();
         let shell = match Shell::start(input, open, make, Box::new(ui.clone()), cfg) {

@@ -9,9 +9,10 @@
 //!   start with its priority), `player-events`.
 //! - **Inherited:** Linux starts a thread, and a child process, with the priority of the
 //!   thread that starts it. `library-arr` starts `library-hook`, `library-search` starts
-//!   `library-search-tmdb`; `time-zone` runs `tern-timezone`, `ssh-helper` and `setup-page`
-//!   run `tern-ssh`: short work of the same kind, rightly at its starter's priority (the
-//!   service `tern-ssh` starts is systemd's child, not ours). Nothing of playback or the
+//!   `library-search-tmdb`; `time-zone` runs `tern-timezone`, `ssh-helper`,
+//!   `wireguard-helper` and `setup-page` run `tern-ssh` and `tern-wireguard`: short work of
+//!   the same kind, rightly at its starter's priority (the services these start are
+//!   systemd's children, not ours). Nothing of playback or the
 //!   display starts from a lowered thread but the panic hook's `panic-sdr`, when a lowered
 //!   thread is the one that panics.
 //! - **Never raised:** a thread that inherited a lower priority than its own keeps it
@@ -42,7 +43,8 @@ pub(crate) fn tier(name: &str) -> Option<libc::c_int> {
         "library" | "library-pictures" | "lister" => Some(ANSWERS),
         // searches; Explore's lists and the rounds of matching, the versions' lengths asked
         // among them; the requests to Radarr and Sonarr; a file's information (the probe
-        // itself is library-ffprobe); the phone's page, SSH and the time zone
+        // itself is library-ffprobe); the phone's page, SSH, WireGuard and the
+        // time zone
         "library-search"
         | "library-search-tmdb"
         | "library-tmdb"
@@ -50,6 +52,7 @@ pub(crate) fn tier(name: &str) -> Option<libc::c_int> {
         | "library-probe"
         | "setup-page"
         | "ssh-helper"
+        | "wireguard-helper"
         | "time-zone" => Some(ASKED),
         // an instance's calls; the settings' file
         "library-hook" | "settings-saver" => Some(UNSEEN),
@@ -106,7 +109,7 @@ mod tests {
     use crate::threads;
 
     /// Every thread's priority, as the module's comment gives it.
-    const THREADS: [(&str, libc::c_int); 19] = [
+    const THREADS: [(&str, libc::c_int); 20] = [
         ("ui", 0),
         ("screen", 0),
         ("player-events", 0),
@@ -120,6 +123,7 @@ mod tests {
         ("library-probe", 10),
         ("setup-page", 10),
         ("ssh-helper", 10),
+        ("wireguard-helper", 10),
         ("time-zone", 10),
         ("library-hook", 15),
         ("settings-saver", 15),

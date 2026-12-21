@@ -2,7 +2,9 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 use super::*;
-use std::sync::mpsc::Receiver;
+use crate::helper::QUEUE;
+use std::sync::mpsc::{self, Receiver};
+use tern_api::setup::SetupId;
 
 /// A helper for the tests: answers as set, records each call (a password's length only).
 #[derive(Default)]
@@ -119,10 +121,11 @@ fn the_helper_s_output_and_refusals_are_read() {
 
 /// A scratch folder with a stand-in helper script (sh builtins only: the helper runs with no
 /// environment).
-struct Script(PathBuf);
+pub(crate) struct Script(pub(crate) PathBuf);
 
 impl Script {
-    fn new(line: u32, body: &str) -> Script {
+    /// `line` tells the tests' folders apart.
+    pub(crate) fn new(line: u32, body: &str) -> Script {
         let dir = std::env::temp_dir().join(format!("tern-ssh-test-{}-{line}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
@@ -131,14 +134,18 @@ impl Script {
         Script(dir)
     }
 
+    pub(crate) fn program(&self) -> PathBuf {
+        self.0.join("tern-ssh")
+    }
+
     fn helper(&self) -> BoxHelper {
         BoxHelper {
-            program: self.0.join("tern-ssh"),
+            program: self.program(),
             within: Duration::from_secs(10),
         }
     }
 
-    fn read(&self, name: &str) -> Option<String> {
+    pub(crate) fn read(&self, name: &str) -> Option<String> {
         std::fs::read_to_string(self.0.join(name)).ok()
     }
 }
@@ -280,7 +287,7 @@ fn a_password_is_checked_before_the_helper_and_the_worker_answers_each_request()
     fake.state.lock().expect("state").gate = Some(held);
     let mut refused = 0;
     for n in 0..(QUEUE as u64 + 3) {
-        if worker.ask(SetupId(10 + n), SshJob::Status) == Err(SshError::Busy) {
+        if worker.ask(SetupId(10 + n), SshJob::Status) == Err(NotAsked::Busy) {
             refused += 1;
         }
     }

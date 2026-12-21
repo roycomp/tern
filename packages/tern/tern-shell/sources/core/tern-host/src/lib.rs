@@ -25,6 +25,7 @@
 
 mod api;
 mod front;
+mod helper;
 mod host_header;
 mod library;
 mod lister;
@@ -48,6 +49,7 @@ mod stand_in;
 mod threads;
 mod timezone;
 mod wake;
+mod wireguard;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -237,6 +239,9 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         sources: Some(sources::SourcesKeeper::new(sources_cfg)),
         setup: Some(setup::SetupConfig::on_the_box()),
         ssh: Some(ssh::SshGate::new(Box::new(ssh::BoxHelper::on_the_box()))),
+        wireguard: Some(wireguard::WireGuardGate::new(Box::new(
+            wireguard::BoxWireGuard::on_the_box(),
+        ))),
     };
     match shell::Shell::start(input, open, make, ui, cfg) {
         Ok(shell) => shell.run(&signals),

@@ -3,13 +3,18 @@
 
 //! The setup page's HTML and its forms (docs/decisions/0017-phone-setup-first-boot-and-ssh.md,
 //! point 1): one small page, its style inline, no script, no picture, nothing from elsewhere;
-//! every section a form posted to `/setup` with the code in it. Every value written into it
-//! is escaped ([`html`]); a key or a password is never written into it, only whether it is
-//! set (a key's last 4 characters when the core shows them).
+//! every section a form posted to `/setup` with the code in it (WireGuard's with a file:
+//! `super::multipart`; its state looked at again by a form that gets the page). Every value written into it
+//! is escaped ([`html`]); a key, a password or a config is never written into it, only
+//! whether it is set (a key's last 4 characters when the core shows them; WireGuard's server).
 
 use tern_api::settings::Value;
 use tern_api::setup::{CheckFailure, PasswordProblem, Section, SectionRefusal, SectionResult};
 use tern_api::setup::{SshError, SshPassword, SshStatus};
+use tern_api::setup::{
+    WireGuardConfig, WireGuardError, WireGuardProblem, WireGuardState, WireGuardStatus,
+    WireGuardTrouble,
+};
 use tern_api::sources::{SourceInfo, SourceKind, SourceState, SourcesError};
 
 use crate::ssh::wipe_string;
@@ -18,7 +23,7 @@ const HEAD: &str = "<!doctype html><html lang=en><head><meta charset=utf-8>\
 <meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Tern setup</title>\
 <style>body{font:16px system-ui,sans-serif;max-width:34em;margin:auto;padding:0 1em 2em}\
 fieldset{margin:1em 0;border:1px solid #999;border-radius:6px}\
-label{display:block;margin:.4em 0}input,select{font:inherit;width:100%;box-sizing:border-box}\
+label{display:block;margin:.4em 0}input,select,textarea{font:inherit;width:100%;box-sizing:border-box}\
 input[type=checkbox],input[type=radio]{width:auto}button{font:inherit;padding:.3em 1em}\
 .ok{color:#060}.bad{color:#a00}small{color:#555}</style></head><body><h1>Tern setup</h1>";
 const TAIL: &str = "</body></html>";
@@ -46,6 +51,7 @@ pub(crate) struct PageData {
     pub(crate) values: Vec<(String, Value)>,
     pub(crate) sources: Option<Vec<SourceInfo>>,
     pub(crate) ssh: Option<SshStatus>,
+    pub(crate) wireguard: Option<WireGuardStatus>,
 }
 
 impl PageData {
@@ -90,6 +96,14 @@ pub(crate) fn code_page(wrong: bool) -> String {
 /// The page that says the session is over.
 pub(crate) fn ended_page() -> String {
     format!("{HEAD}<p class=bad>This setup is closed. Start it again on the TV.</p>{TAIL}")
+}
+
+/// The page for a form over the limit: in practice, a file that isn't a config.
+pub(crate) fn too_large_page() -> String {
+    format!(
+        "{HEAD}<p class=bad>That is too large to be a WireGuard config. Go back and pick the \
+.conf file your VPN gave you.</p>{TAIL}"
+    )
 }
 
 fn form(code: &str, section: &str) -> String {
@@ -254,6 +268,204 @@ least 8 characters; leave both empty to keep it.</p>\
     );
 }
 
+/// What the WireGuard section did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WireGuardAction {
+    Import,
+    On,
+    Off,
+    Remove,
+}
+
+/// A button that loads the page again, at WireGuard's section: the state as it is then.
+fn wireguard_look(code: &str) -> String {
+    format!(
+        "<form method=get action=/setup#wireguard><input type=hidden name=code value=\"{}\">\
+<button>Show the state now</button></form>",
+        html(code)
+    )
+}
+
+fn wireguard_trouble(t: Option<WireGuardTrouble>) -> &'static str {
+    match t {
+        None => "",
+        Some(WireGuardTrouble::NoNetwork) => ": this box has no network",
+        Some(WireGuardTrouble::EndpointLookup) => ": the VPN server's name can't be found",
+        Some(WireGuardTrouble::NoHandshake) => {
+            ": the VPN server doesn't answer. If this stays, get a new config from your VPN"
+        }
+        Some(WireGuardTrouble::Internal) => {
+            ": something failed on this box. Turn it off and on again"
+        }
+    }
+}
+
+/// WireGuard's state in words, and whether it is as it should be.
+fn wireguard_state(w: &WireGuardStatus) -> (bool, String) {
+    match (w.config, w.enabled, w.state) {
+        (WireGuardConfig::None, false, _) => (true, "Not set up".into()),
+        (WireGuardConfig::None, true, _) => (false, "On, but its config is gone".into()),
+        (WireGuardConfig::Invalid(p), on, _) => (
+            false,
+            format!(
+                "{}, but its config can't be used: {}",
+                if on { "On" } else { "Off" },
+                wireguard_problem(p)
+            ),
+        ),
+        (WireGuardConfig::Ok, false, _) => (true, "Off".into()),
+        (WireGuardConfig::Ok, true, WireGuardState::Connected) => (true, "On, connected".into()),
+        (WireGuardConfig::Ok, true, WireGuardState::Connecting | WireGuardState::Off) => (
+            w.trouble.is_none(),
+            format!("On, connecting{}", wireguard_trouble(w.trouble)),
+        ),
+        (WireGuardConfig::Ok, true, WireGuardState::Failed) => (
+            false,
+            format!("On, not connected{}", wireguard_trouble(w.trouble)),
+        ),
+    }
+}
+
+fn wireguard_section(p: &mut String, d: &PageData, code: &str) {
+    p.push_str(
+        "<fieldset id=wireguard><legend>WireGuard VPN (optional)</legend><p>With a config from \
+your VPN, everything between this box and the internet goes through it, from every start. While \
+it can't connect, the box has no internet. Your home network always works.</p>",
+    );
+    match &d.wireguard {
+        None => p.push_str("<p class=bad>WireGuard's state can't be read now.</p>"),
+        Some(w) => {
+            let (ok, words) = wireguard_state(w);
+            p.push_str(&format!(
+                "<p class={}>Now: {words}.</p>",
+                if ok { "ok" } else { "bad" }
+            ));
+            if let Some(e) = &w.endpoint {
+                p.push_str(&format!("<p>Server: {}</p>", html(e)));
+            }
+            if !w.ignored.is_empty() {
+                p.push_str(&format!(
+                    "<p><small>Lines of the config this box doesn't use: {}</small></p>",
+                    html(&w.ignored.join(", "))
+                ));
+            }
+            if w.enabled {
+                p.push_str(&wireguard_look(code));
+            }
+            if w.enabled || w.config != WireGuardConfig::None {
+                p.push_str(&form(code, "wireguard"));
+                if w.enabled {
+                    p.push_str("<button name=action value=off>Turn off</button>");
+                } else if w.config == WireGuardConfig::Ok {
+                    p.push_str("<button name=action value=on>Turn on</button>");
+                }
+                p.push_str(
+                    "<label><input type=checkbox name=sure value=1> Remove it (its config is \
+deleted)</label><button name=action value=remove>Remove</button></form>",
+                );
+            }
+        }
+    }
+    // no `accept` on the file: a phone that knows no type for .conf would let none be picked
+    p.push_str(&format!(
+        "<form method=post action=/setup enctype=multipart/form-data>\
+<input type=hidden name=code value=\"{}\"><input type=hidden name=section value=wireguard>\
+<label>New config: the .conf file<input type=file name=file></label>\
+<label>Or its text<textarea name=config rows=6 autocomplete=off autocapitalize=off \
+spellcheck=false placeholder=\"[Interface]\"></textarea></label>\
+<button>Save and connect</button></form></fieldset>",
+        html(code)
+    ));
+}
+
+/// What is wrong with a config, and what to do about it.
+fn wireguard_problem(p: WireGuardProblem) -> &'static str {
+    match p {
+        WireGuardProblem::TooBig => {
+            "it is too large to be a WireGuard config. Pick the .conf file your VPN gave you"
+        }
+        WireGuardProblem::NotAConfig => {
+            "this isn't a WireGuard config. It should start with [Interface]: pick the .conf \
+file your VPN gave you, or paste all of its text"
+        }
+        WireGuardProblem::BadPrivateKey => {
+            "its PrivateKey is missing or incomplete. Copy the whole config again, or get a new \
+one from your VPN"
+        }
+        WireGuardProblem::BadAddress => {
+            "its Address is missing or isn't valid. Copy the whole config again"
+        }
+        WireGuardProblem::NoPeer => {
+            "its [Peer] part, the VPN's server, is missing. Copy the whole config again"
+        }
+        WireGuardProblem::ManyPeers => {
+            "it has more than one [Peer]. This box connects to one server: get a config for one"
+        }
+        WireGuardProblem::BadPublicKey => {
+            "the server's PublicKey is missing or incomplete. Copy the whole config again"
+        }
+        WireGuardProblem::BadPresharedKey => {
+            "its PresharedKey is incomplete. Copy the whole config again"
+        }
+        WireGuardProblem::BadEndpoint => {
+            "its Endpoint, the server's address, is missing or isn't valid. It should look like \
+vpn.example.com:51820"
+        }
+        WireGuardProblem::NotAllTraffic => {
+            "this config doesn't send all traffic through the VPN: AllowedIPs must include \
+0.0.0.0/0"
+        }
+        WireGuardProblem::BadValue => {
+            "one of its lines has a value that isn't valid. Copy the whole config again"
+        }
+        WireGuardProblem::Other => "this box can't use this config. Get a new one from your VPN",
+    }
+}
+
+fn wireguard_words(e: WireGuardError) -> &'static str {
+    match e {
+        WireGuardError::Refused(p) => wireguard_problem(p),
+        WireGuardError::NoConfig => "there is no config yet. Add one first",
+        WireGuardError::Unavailable => "WireGuard can't be used on this system",
+        WireGuardError::Failed => "the box couldn't do it. Try again",
+        WireGuardError::Busy | WireGuardError::Backlog => "the box is busy. Try again",
+    }
+}
+
+/// What the WireGuard section's action came to, in words.
+pub(crate) fn wireguard_notice(
+    action: WireGuardAction,
+    done: Result<(), WireGuardError>,
+    code: &str,
+) -> String {
+    let connecting = |what: &str| {
+        format!(
+            "<p class=ok>WireGuard: {what}. Connecting: this takes a few seconds.</p>{}",
+            wireguard_look(code)
+        )
+    };
+    match (done, action) {
+        (Ok(()), WireGuardAction::Import) => connecting("Saved"),
+        (Ok(()), WireGuardAction::On) => connecting("Turned on"),
+        (Ok(()), WireGuardAction::Off) => {
+            "<p class=ok>WireGuard: Turned off. The box uses the internet without the VPN now.</p>"
+                .into()
+        }
+        (Ok(()), WireGuardAction::Remove) => {
+            "<p class=ok>WireGuard: Removed. The box uses the internet without the VPN now.</p>"
+                .into()
+        }
+        (Err(e), WireGuardAction::Import) => format!(
+            "<p class=bad>WireGuard: not saved: {}.</p>",
+            wireguard_words(e)
+        ),
+        (Err(e), _) => format!(
+            "<p class=bad>WireGuard: not done: {}.</p>",
+            wireguard_words(e)
+        ),
+    }
+}
+
 fn section_name(s: Section) -> &'static str {
     match s {
         Section::Sources => "Media sources",
@@ -327,7 +539,9 @@ pub(crate) fn notice(section: Section, result: &SectionResult) -> String {
         SectionResult::Refused(SectionRefusal::Ssh(e)) => {
             (false, format!("not done: {}.", ssh_words(e)))
         }
-        SectionResult::Refused(SectionRefusal::WireGuard(_)) => (false, "not done.".into()),
+        SectionResult::Refused(SectionRefusal::WireGuard(e)) => {
+            (false, format!("not done: {}.", wireguard_words(*e)))
+        }
     };
     format!(
         "<p class={}>{what}: {text}</p>",
@@ -358,6 +572,7 @@ shown again, only whether they are set. Everything can be changed later in Setti
     arr_section(&mut p, d, code, "radarr", "Radarr");
     arr_section(&mut p, d, code, "sonarr", "Sonarr");
     ssh_section(&mut p, d, code);
+    wireguard_section(&mut p, d, code);
     p.push_str(TAIL);
     p
 }

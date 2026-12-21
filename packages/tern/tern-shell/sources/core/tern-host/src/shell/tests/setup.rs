@@ -482,3 +482,76 @@ fn ssh_s_requests_go_through_the_helper_and_no_password_is_told() {
     );
     assert!(!format!("{:?}{calls:?}", r.core_events()).contains(PASSWORD));
 }
+
+#[test]
+fn wireguard_s_requests_go_through_the_helper_and_no_config_is_told() {
+    use crate::wireguard::WireGuardGate;
+    use crate::wireguard::tests::{CONFIG, FakeWireGuard, SECRETS};
+    use tern_api::setup::{WireGuardError, WireGuardProblem, WireGuardState};
+    let helper = Arc::new(FakeWireGuard::default());
+    let mut r = Rig::new(Options {
+        wireguard: Some(WireGuardGate::new(Box::new(helper.clone()))),
+        ..Options::default()
+    });
+    let import = |n| SetupRequest::WireGuardImport {
+        id: SetupId(n),
+        config: SecretText::new(CONFIG),
+    };
+    let mut answers = Vec::new();
+    let mut ask = |r: &mut Rig, request: SetupRequest| {
+        let id = request.id();
+        answers.push(id);
+        r.ask(request);
+        r.until("its answer", |r| setup_told(r).len() == answers.len());
+        match setup_told(r).pop() {
+            Some(SetupEvent::WireGuard { id: to, status }) => {
+                assert_eq!(to, id);
+                status.map(|s| (s.enabled, s.state))
+            }
+            other => panic!("wireguard: {other:?}"),
+        }
+    };
+    let status = |n| SetupRequest::WireGuardStatus { id: SetupId(n) };
+    assert_eq!(ask(&mut r, status(1)), Ok((false, WireGuardState::Off)));
+    helper.lock().refuse = Some(WireGuardProblem::NotAllTraffic);
+    assert_eq!(
+        ask(&mut r, import(2)),
+        Err(WireGuardError::Refused(WireGuardProblem::NotAllTraffic))
+    );
+    helper.lock().refuse = None;
+    assert_eq!(
+        ask(&mut r, import(3)),
+        Ok((true, WireGuardState::Connecting))
+    );
+    // it connects by itself: a UI that asks again sees it
+    helper.lock().status.state = WireGuardState::Connected;
+    assert_eq!(
+        ask(&mut r, status(4)),
+        Ok((true, WireGuardState::Connected))
+    );
+    let off = SetupRequest::WireGuardSwitch {
+        id: SetupId(5),
+        on: false,
+    };
+    assert_eq!(ask(&mut r, off), Ok((false, WireGuardState::Off)));
+    let remove = SetupRequest::WireGuardRemove { id: SetupId(6) };
+    assert_eq!(ask(&mut r, remove), Ok((false, WireGuardState::Off)));
+    // nothing asks the helper by itself, however long
+    let calls = helper.lock().calls.len();
+    r.wait(Duration::from_secs(3600));
+    assert_eq!(helper.lock().calls.len(), calls);
+    let told = format!("{:?}", r.core_events());
+    for secret in SECRETS.iter().chain(&["example.test"]) {
+        assert!(!told.contains(secret), "{secret}");
+    }
+    // no helper at all
+    let mut r = Rig::new(Options::default());
+    r.ask(import(7));
+    assert_eq!(
+        setup_told(&r).last(),
+        Some(&SetupEvent::WireGuard {
+            id: SetupId(7),
+            status: Err(WireGuardError::Unavailable)
+        })
+    );
+}

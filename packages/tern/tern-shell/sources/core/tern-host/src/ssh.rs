@@ -3,7 +3,8 @@
 
 //! SSH's choice (docs/decisions/0017-phone-setup-first-boot-and-ssh.md, point 4), through the
 //! root helper `tern-ssh` (packages/tern/tern-ssh; its script's header is the interface): run
-//! by its absolute path with no shell, one command a call, within [`ANSWER_WITHIN`].
+//! as `crate::helper` runs one (its absolute path, no shell, no environment), one command a
+//! call, within [`ANSWER_WITHIN`].
 //!
 //! - `tern-ssh status`: `ssh=on|off` and `password=default|changed` on its output, exit 0;
 //!   `password=unknown` with exit 1 when the shadow file has no root entry it can read (the
@@ -18,19 +19,17 @@
 //! written ([`Wiped`]), it is never logged, kept or put in an error, and a line of the
 //! helper's error output that held it would not be logged either. A UI's requests run on a
 //! thread of their own ([`SshWorker`], `ssh-helper`), one at a time from a queue of
-//! [`QUEUE`] (more: `Busy`), so the loop never waits on the helper; the setup page's server
+//! `helper::QUEUE` (more: `Busy`), so the loop never waits on the helper; the setup page's server
 //! calls the helper on its own thread. [`SshGate`] keeps the two from running it at once.
 //! Tests give a fake helper ([`SshHelper`]).
 
-use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tern_api::setup::{PasswordProblem, SetupEvent, SetupId, SshError, SshPassword, SshStatus};
+use tern_api::setup::{PasswordProblem, SetupEvent, SshError, SshPassword, SshStatus};
+
+use crate::helper::{self, NotAsked, NotRun, Worker};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
@@ -40,9 +39,6 @@ macro_rules! log {
 pub(crate) const HELPER: &str = "/usr/bin/tern-ssh";
 /// How long a call may take: the helper starts or stops a service at most.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(20);
-/// A UI's SSH requests waiting at most.
-pub(crate) const QUEUE: usize = 2;
-const POLL: Duration = Duration::from_millis(10);
 
 /// Bytes zeroed when dropped (a password, a request's body).
 #[derive(Default)]
@@ -148,54 +144,12 @@ impl BoxHelper {
         verb: &str,
         input: Option<&[u8]>,
     ) -> Result<(Option<i32>, String, String), SshError> {
-        let mut child = Command::new(&self.program)
-            .arg(verb)
-            .env_clear()
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
+        helper::run("ssh", &self.program, &[verb], input, self.within)
+            .map(|r| (r.code, r.out, r.err))
+            .map_err(|e| match e {
+                NotRun::Missing => SshError::Unavailable,
+                NotRun::CantStart => SshError::Failed,
             })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    SshError::Unavailable
-                } else {
-                    log!("ssh: {} {verb} can't start: {e}", self.program.display());
-                    SshError::Failed
-                }
-            })?;
-        if let Some(bytes) = input {
-            let written = child.stdin.take().map(|mut s| s.write_all(bytes));
-            if !matches!(written, Some(Ok(()))) {
-                log!("ssh: {verb}: the password couldn't be handed over");
-            }
-            // stdin dropped: closed
-        }
-        let end = Instant::now() + self.within;
-        let code = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status.code(),
-                Ok(None) if Instant::now() < end => std::thread::sleep(POLL),
-                Ok(None) | Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    log!("ssh: {verb}: no answer in time");
-                    break None;
-                }
-            }
-        };
-        let mut out = String::new();
-        let mut err = String::new();
-        if let Some(mut s) = child.stdout.take() {
-            let _ = s.by_ref().take(4096).read_to_string(&mut out);
-        }
-        if let Some(mut s) = child.stderr.take() {
-            let _ = s.by_ref().take(4096).read_to_string(&mut err);
-        }
-        Ok((code, out, err))
     }
 }
 
@@ -302,53 +256,31 @@ pub(crate) enum SshJob {
     Password(Wiped),
 }
 
-/// The `ssh-helper` thread: a UI's SSH requests, one at a time; each answered through `tell`.
-pub(crate) struct SshWorker {
-    tx: Option<SyncSender<(SetupId, SshJob)>>,
-    thread: Option<JoinHandle<()>>,
-}
+/// The `ssh-helper` thread: a UI's SSH requests, one at a time.
+pub(crate) type SshWorker = Worker<SshJob>;
 
 impl SshWorker {
     pub(crate) fn start(
         gate: Arc<SshGate>,
         tell: Arc<dyn Fn(SetupEvent) + Send + Sync>,
     ) -> std::io::Result<SshWorker> {
-        let (tx, rx) = mpsc::sync_channel::<(SetupId, SshJob)>(QUEUE);
-        let thread = crate::threads::spawn("ssh-helper", move || {
-            while let Ok((id, job)) = rx.recv() {
-                let status = match &job {
-                    SshJob::Status => gate.status(),
-                    SshJob::Switch(on) => gate.switch(*on),
-                    SshJob::Password(p) => gate.set_password(p),
-                };
-                drop(job);
-                tell(SetupEvent::Ssh { id, status });
-            }
-        })?;
-        Ok(SshWorker {
-            tx: Some(tx),
-            thread: Some(thread),
-        })
-    }
-
-    /// Queued, or refused `Busy` with the queue full (the job, its password zeroed, dropped).
-    pub(crate) fn ask(&self, id: SetupId, job: SshJob) -> Result<(), SshError> {
-        let Some(tx) = &self.tx else {
-            return Err(SshError::Unavailable);
+        let answer = move |id, job| {
+            let status = match &job {
+                SshJob::Status => gate.status(),
+                SshJob::Switch(on) => gate.switch(*on),
+                SshJob::Password(p) => gate.set_password(p),
+            };
+            SetupEvent::Ssh { id, status }
         };
-        match tx.try_send((id, job)) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(SshError::Busy),
-            Err(TrySendError::Disconnected(_)) => Err(SshError::Failed),
-        }
+        Worker::spawn("ssh-helper", answer, tell)
     }
 }
 
-impl Drop for SshWorker {
-    fn drop(&mut self) {
-        drop(self.tx.take());
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+impl From<NotAsked> for SshError {
+    fn from(e: NotAsked) -> SshError {
+        match e {
+            NotAsked::Busy => SshError::Busy,
+            NotAsked::Gone => SshError::Failed,
         }
     }
 }

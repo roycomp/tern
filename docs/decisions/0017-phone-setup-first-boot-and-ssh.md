@@ -37,9 +37,17 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
      a log or the API: the page shows "set (…last 4)" or "not set". Addresses and other
      plain settings are shown and editable.
    - Sections: media sources (add/edit/remove, as Settings › Media sources), TMDB key,
-     MDBList key (optional), Radarr and Sonarr (address, key; optional), SSH (point 4). Each
-     save is checked at once (TMDB answers with the key, Radarr's status, a source mounts)
-     and the result shows on the page and on the TV.
+     MDBList key (optional), Radarr and Sonarr (address, key; optional), SSH (point 4),
+     WireGuard (ADR-0020; optional). Each save is checked at once (TMDB answers with the key,
+     Radarr's status, a source mounts) and the result shows on the page and on the TV.
+   - WireGuard's section (2026-12-21) takes a config as a `.conf` file or as pasted text, and
+     turns it on, off or removes it. Its form is the only one with a file, so the only one in
+     `multipart/form-data`, with the same limits. Its save isn't waited for: the page says
+     "Saved. Connecting" and a button shows the state then. The config is never shown again,
+     only its server's address and the state.
+   - The page's address is the box's on the LAN, also with the tunnel up: its own toward the
+     LAN's router (the main table's default route on an Ethernet-type interface), never the
+     tunnel's.
    - Plain `http` on the LAN: each value crosses the network once, as Tern's own calls to
      Radarr already do; a certificate on a LAN box would only bring browser warnings.
 2. **The QR code** is Tern's own encoder (byte mode, error correction M, versions 1 to 10,

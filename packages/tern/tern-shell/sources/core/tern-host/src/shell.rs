@@ -56,7 +56,9 @@ use tern_api::playback::{
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{Refusal as SettingsRefusal, SettingsEvent, SettingsRequest};
 use tern_api::settings::{SettingsId, Value};
-use tern_api::setup::{EndReason, SetupError, SetupEvent, SetupId, SetupRequest, SshError};
+use tern_api::setup::{
+    EndReason, SetupError, SetupEvent, SetupId, SetupRequest, SshError, WireGuardError,
+};
 use tern_api::sources::{SCAN_AFTER, SourcesError, SourcesEvent, SourcesRequest};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
@@ -93,6 +95,7 @@ use crate::ssh::{SshGate, SshJob, SshWorker, Wiped};
 use crate::threads;
 use crate::timezone::TimeZone;
 use crate::wake::{self, WakeReader, Waker};
+use crate::wireguard::{WireGuardGate, WireGuardJob, WireGuardWorker};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
@@ -178,7 +181,7 @@ pub(crate) enum Note {
     UiMode(UiModeOutcome),
     /// The library's threads: an answer, a change, a scan's counts, an item looked up.
     Library(LibraryNote),
-    /// The setup page's server, and SSH's answers (`setup`, `ssh`).
+    /// The setup page's server, SSH's and WireGuard's answers (`setup`, `ssh`, `wireguard`).
     Setup(SetupNote),
 }
 
@@ -247,6 +250,9 @@ pub(crate) struct ShellConfig {
     /// SSH's helper (`ssh::BoxHelper` on the box); none: SSH's requests are answered
     /// `Unavailable`.
     pub(crate) ssh: Option<Arc<SshGate>>,
+    /// WireGuard's helper (`wireguard::BoxWireGuard` on the box); none: its requests are
+    /// answered `Unavailable`.
+    pub(crate) wireguard: Option<Arc<WireGuardGate>>,
 }
 
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
@@ -619,6 +625,8 @@ pub(crate) struct Shell<S: EventSource> {
     /// SSH's helper, and the thread a UI's SSH requests run on.
     ssh_gate: Option<Arc<SshGate>>,
     ssh: Option<SshWorker>,
+    wireguard_gate: Option<Arc<WireGuardGate>>,
+    wireguard: Option<WireGuardWorker>,
     /// For the setup page's server: the loop's news.
     notifier: Notifier,
     /// The library's items the UI was told of, with their files, so a `Play` opens at once
@@ -831,7 +839,7 @@ impl<S: EventSource> Shell<S> {
                 let tell = setup_notifier.clone();
                 match SshWorker::start(
                     gate.clone(),
-                    Arc::new(move |e| tell.send(Note::Setup(SetupNote::Ssh(e)))),
+                    Arc::new(move |e| tell.send(Note::Setup(SetupNote::Answer(e)))),
                 ) {
                     Ok(w) => Some(w),
                     Err(e) => {
@@ -842,6 +850,17 @@ impl<S: EventSource> Shell<S> {
             }
             None => None,
         };
+        let wireguard = cfg.wireguard.as_ref().and_then(|gate| {
+            let tell = setup_notifier.clone();
+            WireGuardWorker::start(
+                gate.clone(),
+                Arc::new(move |e| tell.send(Note::Setup(SetupNote::Answer(e)))),
+            )
+            .inspect_err(|e| {
+                log!("wireguard: no thread for its helper ({e}): its requests are refused");
+            })
+            .ok()
+        });
         let front = Front::start(ui, start, link, Box::new(plane), waker, cfg.front)
             .map_err(failed("the ui thread"))?;
         log!("front end: {}", front.name());
@@ -868,6 +887,8 @@ impl<S: EventSource> Shell<S> {
             setup_ids: 0,
             ssh_gate: cfg.ssh,
             ssh,
+            wireguard_gate: cfg.wireguard,
+            wireguard,
             notifier: setup_notifier,
             items: HashMap::new(),
             library_open: None,
@@ -2121,7 +2142,7 @@ impl<S: EventSource> Shell<S> {
     }
 
     /// A UI's setup request (`tern_api::setup`): a session started (the only way one is) or
-    /// ended, `setup.done` switched, SSH's to its thread.
+    /// ended, `setup.done` switched, SSH's and WireGuard's to their threads.
     fn setup_request(&mut self, r: SetupRequest, now: Duration) {
         let id = r.id();
         let refuse = |shell: &mut Self, error| {
@@ -2130,11 +2151,20 @@ impl<S: EventSource> Shell<S> {
         };
         let ssh = |shell: &mut Self, job| {
             let asked = match &shell.ssh {
-                Some(w) => w.ask(id, job),
+                Some(w) => w.ask(id, job).map_err(SshError::from),
                 None => Err(SshError::Unavailable),
             };
             if let Err(e) = asked {
                 shell.send(SetupEvent::Ssh { id, status: Err(e) }.into());
+            }
+        };
+        let wireguard = |shell: &mut Self, job| {
+            let asked = match &shell.wireguard {
+                Some(w) => w.ask(id, job).map_err(WireGuardError::from),
+                None => Err(WireGuardError::Unavailable),
+            };
+            if let Err(e) = asked {
+                shell.send(SetupEvent::WireGuard { id, status: Err(e) }.into());
             }
         };
         match r {
@@ -2148,7 +2178,11 @@ impl<S: EventSource> Shell<S> {
                 self.setup_serial += 1;
                 let notifier = self.notifier.clone();
                 let post: crate::setup::Post = Arc::new(move |n| notifier.try_send(Note::Setup(n)));
-                match Session::start(&cfg, self.setup_serial, now, post, self.ssh_gate.clone()) {
+                let helpers = crate::setup::Helpers {
+                    ssh: self.ssh_gate.clone(),
+                    wireguard: self.wireguard_gate.clone(),
+                };
+                match Session::start(&cfg, self.setup_serial, now, post, helpers) {
                     Ok((session, told)) => {
                         self.setup = Some(session);
                         self.send(SetupEvent::Started { id, session: told }.into());
@@ -2179,16 +2213,14 @@ impl<S: EventSource> Shell<S> {
                 drop(password);
                 ssh(self, job);
             }
-            SetupRequest::WireGuardStatus { .. }
-            | SetupRequest::WireGuardImport { .. }
-            | SetupRequest::WireGuardSwitch { .. }
-            | SetupRequest::WireGuardRemove { .. } => self.send(
-                SetupEvent::WireGuard {
-                    id,
-                    status: Err(tern_api::setup::WireGuardError::Unavailable),
-                }
-                .into(),
-            ),
+            SetupRequest::WireGuardStatus { .. } => wireguard(self, WireGuardJob::Status),
+            SetupRequest::WireGuardImport { config, .. } => {
+                let job = WireGuardJob::Import(Wiped::from_str(config.expose()));
+                drop(config);
+                wireguard(self, job);
+            }
+            SetupRequest::WireGuardSwitch { on, .. } => wireguard(self, WireGuardJob::Switch(on)),
+            SetupRequest::WireGuardRemove { .. } => wireguard(self, WireGuardJob::Remove),
         }
     }
 
@@ -2215,12 +2247,12 @@ impl<S: EventSource> Shell<S> {
         self.setup_ending.retain(|s| !s.finished());
     }
 
-    /// News of the setup page's server, or SSH's answer.
+    /// News of the setup page's server, or SSH's or WireGuard's answer.
     fn setup_note(&mut self, n: SetupNote) {
         let current =
             |shell: &Self, serial| shell.setup.as_ref().is_some_and(|s| s.serial == serial);
         match n {
-            SetupNote::Ssh(e) => self.send(e.into()),
+            SetupNote::Answer(e) => self.send(e.into()),
             SetupNote::Tell { serial, event } => {
                 if current(self, serial) {
                     self.send(event.into());
@@ -2287,6 +2319,7 @@ impl<S: EventSource> Shell<S> {
             values,
             sources: self.setup_sources(&list).ok(),
             ssh: None,
+            wireguard: None,
         }
     }
 
@@ -2866,13 +2899,14 @@ impl<S: EventSource> Shell<S> {
             }
         }
         // the setup page closed, its threads joined (they never wait on the loop now), and
-        // SSH's helper thread
+        // SSH's and WireGuard's helper threads
         if let Some(s) = self.setup.take() {
             log!("setup: the page closes with the program");
             drop(s);
         }
         self.setup_ending.clear();
         drop(self.ssh.take());
+        drop(self.wireguard.take());
         if let Some(t) = self.forwarder.take() {
             // it ends once every player is gone, unless a thread a player left behind still
             // holds the events' channel: then it is left to end with the process

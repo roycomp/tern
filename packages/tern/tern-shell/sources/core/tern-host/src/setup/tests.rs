@@ -3,7 +3,11 @@
 
 use super::*;
 use crate::ssh::tests::FakeHelper;
+use crate::wireguard::tests::{CONFIG, FakeWireGuard, SECRETS};
 use tern_api::setup::{SSH_PASSWORD_MIN, SshPassword, SshStatus};
+use tern_api::setup::{
+    WireGuardConfig, WireGuardProblem, WireGuardState, WireGuardStatus, WireGuardTrouble,
+};
 use tern_api::sources::SourceState;
 use tern_library::arr::http::{ArrRequest, ArrTransport};
 use tern_library::tmdb::http::{NetError, Request as TmdbRequest, Response, Transport};
@@ -33,22 +37,64 @@ fn only_private_senders_may_use_the_page() {
 
 #[test]
 fn the_box_s_address_is_read_from_the_kernel_s_tables() {
-    let fib = "Main:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 0.0.0.0\n        /0 universe UNICAST\n\
-     |-- 10.20.30.0\n        /24 link UNICAST\n     |-- 10.20.30.40\n        /32 host LOCAL\n\
-Local:\n  +-- 127.0.0.0/8 2 0 2\n     |-- 127.0.0.1\n        /32 host LOCAL\n\
-     |-- 10.20.30.40\n        /32 host LOCAL\n";
+    // as the kernel prints them on this machine (the network's bytes as one number)
+    let hex = |a: [u8; 4]| format!("{:08X}", u32::from_ne_bytes(a));
+    let route = |name: &str, to: [u8; 4], via: [u8; 4], flags: u32, metric: u32, mask: [u8; 4]| {
+        format!(
+            "{name}\t{}\t{}\t{flags:04X}\t0\t0\t{metric}\t{}\t0\t0\t0\n",
+            hex(to),
+            hex(via),
+            hex(mask)
+        )
+    };
+    const ANY: [u8; 4] = [0; 4];
+    const HEAD: &str =
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+    let lan = |name: &str| name.starts_with("eth") || name.starts_with("wlan");
+    // the box: two LANs, and a tunnel that would answer for everything else
+    let source = |to: Ipv4Addr| match to.octets() {
+        [10, 20, 30, _] => Some(Ipv4Addr::new(10, 20, 30, 40)),
+        [192, 168, 50, _] => Some(Ipv4Addr::new(192, 168, 50, 7)),
+        _ => Some(Ipv4Addr::new(10, 99, 0, 2)),
+    };
+    let address =
+        |routes: &[String]| lan_address(&format!("{HEAD}{}", routes.concat()), &lan, &source);
+    let wired = route("eth0", ANY, [10, 20, 30, 1], 3, 0, ANY);
+    let wifi = route("wlan0", ANY, [192, 168, 50, 1], 3, 600, ANY);
+    let wired_net = route("eth0", [10, 20, 30, 0], ANY, 1, 0, [255, 255, 255, 0]);
+    let tunnel = route("tern-wg0", ANY, ANY, 1, 0, ANY);
+    let tunnel_net = route("tern-wg0", [10, 99, 0, 0], ANY, 1, 0, [255, 255, 255, 0]);
+    let box_ = Some(Ipv4Addr::new(10, 20, 30, 40));
+    // the tunnel down, then up, also with routes of its own before the LAN's
+    assert_eq!(address(&[wired.clone(), wired_net.clone()]), box_);
     assert_eq!(
-        fib_locals(fib),
-        [Ipv4Addr::new(10, 20, 30, 40), Ipv4Addr::LOCALHOST]
+        address(&[tunnel, tunnel_net.clone(), wired.clone(), wired_net.clone()]),
+        box_
     );
+    // the lowest metric's router first
+    assert_eq!(address(&[wifi.clone(), wired]), box_);
+    assert_eq!(address(&[wifi]), Some(Ipv4Addr::new(192, 168, 50, 7)));
+    // no router: the subnet it is connected to
+    assert_eq!(address(&[tunnel_net.clone(), wired_net]), box_);
+    // nothing of a LAN, a route that is down, garbage: none
+    let down = route("eth0", ANY, [10, 20, 30, 1], 2, 0, ANY);
+    for none in [
+        vec![],
+        vec![tunnel_net],
+        vec![down],
+        vec!["eth0 zz\n\n".into()],
+    ] {
+        assert_eq!(address(&none), None, "{none:?}");
+    }
     let inet6 = "00000000000000000000000000000001 01 80 10 80       lo\n\
 fe800000000000000000000000000001 02 40 20 80     eth0\n\
+fd999999999999999999999999999999 05 80 00 80 tern-wg0\n\
 fd123456789a00000000000000000023 02 40 00 00     eth0\n";
     assert_eq!(
-        inet6_ula(inet6),
+        inet6_ula(inet6, &lan),
         Some("fd12:3456:789a::23".parse().expect("ip"))
     );
-    assert_eq!(inet6_ula("garbage\n"), None);
+    assert_eq!(inet6_ula("garbage\n", &lan), None);
 }
 
 #[test]
@@ -134,6 +180,15 @@ fn sample() -> PageData {
             on: true,
             password: SshPassword::Default,
         }),
+        wireguard: Some(WireGuardStatus {
+            config: WireGuardConfig::Ok,
+            enabled: true,
+            state: WireGuardState::Connected,
+            endpoint: Some("vpn<x>.example.test:51820".into()),
+            handshake: Some(Duration::from_secs(9)),
+            ignored: vec!["PostUp".into(), "PostDown".into()],
+            ..WireGuardStatus::none()
+        }),
     }
 }
 
@@ -149,11 +204,16 @@ fn the_page_is_small_self_contained_and_shows_secrets_only_as_set() {
     assert!(body.contains("set (…6789)"));
     assert!(body.contains("http://10.77.0.9:7878"));
     assert!(body.contains("default password"));
-    // every form posts to the page with the code
+    // every form goes to the page with the code: posted, but for the look at WireGuard's
+    // state
+    let forms = body.matches("<form ").count();
+    assert_eq!(forms, body.matches("name=code value=\"123456\"").count());
     assert_eq!(
-        body.matches("<form method=post action=/setup>").count(),
-        body.matches("name=code value=\"123456\"").count()
+        forms,
+        body.matches("<form method=post action=/setup").count() + 1
     );
+    assert!(body.contains("On, connected") && body.contains("vpn&lt;x&gt;.example"));
+    assert!(body.contains("PostUp, PostDown"));
     // ten sources still fit in a page of modest size
     let mut many = sample();
     if let Some(list) = many.sources.as_mut() {
@@ -212,6 +272,16 @@ pub(crate) fn config() -> SetupConfig {
 }
 
 fn stand(cfg: SetupConfig, ssh: Option<Arc<SshGate>>) -> Stand {
+    stand_with(
+        cfg,
+        Helpers {
+            ssh,
+            wireguard: None,
+        },
+    )
+}
+
+fn stand_with(cfg: SetupConfig, helpers: Helpers) -> Stand {
     let state = Arc::new(Mutex::new(Box_::default()));
     let st = state.clone();
     let post: Post = Arc::new(move |n| {
@@ -256,11 +326,11 @@ fn stand(cfg: SetupConfig, ssh: Option<Arc<SshGate>>) -> Stand {
             }
             SetupNote::Tell { event, .. } => s.told.push(event),
             SetupNote::End { reason, .. } => s.ended.push(reason),
-            SetupNote::Ssh(_) => {}
+            SetupNote::Answer(_) => {}
         }
         true
     });
-    let (session, told) = Session::start(&cfg, 1, Duration::ZERO, post, ssh).expect("session");
+    let (session, told) = Session::start(&cfg, 1, Duration::ZERO, post, helpers).expect("session");
     Stand {
         state,
         session: Some(session),
@@ -664,13 +734,308 @@ fn ssh_is_switched_on_only_after_its_new_password() {
     );
 }
 
+/// A form as a browser writes one with a file: each part's name, its file's name, its bytes.
+fn post_multipart(port: u16, parts: &[(&str, Option<&str>, &[u8])]) -> (String, String, String) {
+    let mut body = Vec::new();
+    for (name, file, bytes) in parts {
+        let file = file.map_or(String::new(), |f| {
+            format!("; filename=\"{f}\"\r\nContent-Type: application/octet-stream")
+        });
+        body.extend_from_slice(
+            format!("--Bound4ry\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n\r\n")
+                .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--Bound4ry--\r\n");
+    let mut request = format!(
+        "POST /setup HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+Content-Type: multipart/form-data; boundary=Bound4ry\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(&body);
+    http(port, &request)
+}
+
+fn wireguard_stand() -> (Stand, Arc<FakeWireGuard>) {
+    let helper = Arc::new(FakeWireGuard::default());
+    let gate = WireGuardGate::new(Box::new(helper.clone()));
+    let s = stand_with(
+        config(),
+        Helpers {
+            ssh: None,
+            wireguard: Some(gate),
+        },
+    );
+    (s, helper)
+}
+
+const CODE: (&str, Option<&str>, &[u8]) = ("code", None, b"482916");
+const SECTION: (&str, Option<&str>, &[u8]) = ("section", None, b"wireguard");
+
+#[test]
+fn a_wireguard_config_is_taken_as_text_or_file_and_never_shown_again() {
+    let (s, helper) = wireguard_stand();
+    let port = s.port();
+    let mut bodies = Vec::new();
+    let (_, _, body) = get(port, "/setup?code=482916");
+    assert!(body.contains("Not set up") && body.contains("enctype=multipart/form-data"));
+    assert!(!body.contains("value=remove>Remove</button></form><form method=post"));
+    // pasted, no file picked (its part is there, empty)
+    let text = ("config", None, CONFIG.as_bytes());
+    let (status, _, body) = post_multipart(port, &[CODE, SECTION, ("file", Some(""), b""), text]);
+    assert_eq!(status, "HTTP/1.0 200 OK");
+    assert!(body.contains("Saved. Connecting") && body.contains("Show the state now"));
+    assert!(body.contains("On, connecting") && body.contains("vpn.example.test:51820"));
+    assert_eq!(helper.lock().given, CONFIG.as_bytes());
+    bodies.push(body);
+    // the state later, by the page's own button
+    {
+        let mut h = helper.lock();
+        h.status.state = WireGuardState::Connected;
+        h.given.clear();
+    }
+    let (_, _, body) = get(port, "/setup?code=482916");
+    assert!(body.contains("On, connected"));
+    bodies.push(body);
+    // a file, which goes before the text
+    let file = format!("# a file\r\n{CONFIG}");
+    let (_, _, body) = post_multipart(
+        port,
+        &[
+            CODE,
+            SECTION,
+            ("file", Some("home; \u{e9}.conf"), file.as_bytes()),
+            ("config", None, b"something else"),
+        ],
+    );
+    assert!(body.contains("Saved. Connecting") && !body.contains("home;"));
+    assert_eq!(helper.lock().given, file.as_bytes(), "byte for byte");
+    bodies.push(body);
+    // off, on, and removed only when sure
+    for (form, words) in [
+        ("action=off", "Turned off"),
+        ("action=on", "Turned on. Connecting"),
+        ("action=remove", "Nothing changed"),
+        ("action=remove&sure=1", "Removed"),
+        ("action=on", "there is no config yet"),
+        ("action=other", "Nothing changed"),
+        ("config=%5BInterface%5D", "Nothing changed"),
+    ] {
+        let (status, _, body) = post(port, &format!("code=482916&section=wireguard&{form}"));
+        assert_eq!(status, "HTTP/1.0 200 OK");
+        assert!(body.contains(words), "{form}: {body}");
+        bodies.push(body);
+    }
+    let calls: Vec<String> = (helper.lock().calls.iter())
+        .filter(|c| *c != "status")
+        .cloned()
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            format!("import ({} bytes)", CONFIG.len()),
+            format!("import ({} bytes)", file.len()),
+            "switch false".into(),
+            "switch true".into(),
+            "remove".into()
+        ]
+    );
+    use SectionResult as S;
+    let told: Vec<SetupEvent> = [
+        S::SavedUnchecked,
+        S::SavedUnchecked,
+        S::Saved,
+        S::Saved,
+        S::Saved,
+        S::Refused(SectionRefusal::WireGuard(WireGuardError::NoConfig)),
+    ]
+    .map(|result| SetupEvent::Section {
+        section: Section::WireGuard,
+        result,
+    })
+    .into();
+    assert_eq!(s.state().told, told);
+    let shown = format!("{:?}{bodies:?}", s.state().told);
+    for secret in SECRETS {
+        assert!(!shown.contains(secret), "{secret}");
+    }
+    assert!(bodies.iter().all(|b| b.len() < 14 * 1024));
+}
+
+#[test]
+fn each_refusal_of_a_config_has_its_own_plain_words() {
+    let (s, helper) = wireguard_stand();
+    let mut seen = Vec::new();
+    for p in WireGuardProblem::ALL {
+        helper.lock().refuse = Some(p);
+        let (_, _, body) = post_multipart(
+            s.port(),
+            &[CODE, SECTION, ("config", None, CONFIG.as_bytes())],
+        );
+        let words = (body.split("WireGuard: not saved: ").nth(1))
+            .and_then(|b| b.split("</p>").next())
+            .unwrap_or_else(|| panic!("{p:?}: {body}"))
+            .to_string();
+        assert!(words.len() > 30 && !seen.contains(&words), "{p:?}: {words}");
+        seen.push(words);
+        assert!(body.contains("Not set up"), "nothing changed");
+    }
+    assert!(
+        seen.iter()
+            .any(|w| w.contains("AllowedIPs must include 0.0.0.0/0"))
+    );
+    // nothing given: nothing asked of the helper, nothing told
+    let (before, told) = (helper.lock().calls.len(), s.state().told.len());
+    let (_, _, body) = post_multipart(s.port(), &[CODE, SECTION, ("config", None, b" \r\n")]);
+    assert!(body.contains("Nothing to save"));
+    assert_eq!(helper.lock().calls.len(), before + 1, "the page's status");
+    assert_eq!(s.state().told.len(), told);
+    // no helper on this system
+    let none = stand(config(), None);
+    let (_, _, body) = post_multipart(
+        none.port(),
+        &[CODE, SECTION, ("config", None, CONFIG.as_bytes())],
+    );
+    assert!(body.contains("can't be used on this system"));
+}
+
+#[test]
+fn wireguard_s_state_is_said_in_words() {
+    let say = |config, enabled, state, trouble| {
+        let mut d = sample();
+        d.wireguard = Some(WireGuardStatus {
+            config,
+            enabled,
+            state,
+            trouble,
+            ..WireGuardStatus::none()
+        });
+        page::page(&d, "123456", "")
+    };
+    use WireGuardConfig as C;
+    use WireGuardState as S;
+    use WireGuardTrouble as T;
+    for (config, enabled, state, trouble, words, off, on, look) in [
+        (
+            C::None,
+            false,
+            S::Off,
+            None,
+            "Now: Not set up.",
+            false,
+            false,
+            false,
+        ),
+        (C::Ok, false, S::Off, None, "Now: Off.", false, true, false),
+        (
+            C::Ok,
+            true,
+            S::Connecting,
+            None,
+            "Now: On, connecting.",
+            true,
+            false,
+            true,
+        ),
+        (
+            C::Ok,
+            true,
+            S::Connected,
+            None,
+            "Now: On, connected.",
+            true,
+            false,
+            true,
+        ),
+        (
+            C::Ok,
+            true,
+            S::Failed,
+            Some(T::NoHandshake),
+            "On, not connected: the VPN server doesn't answer",
+            true,
+            false,
+            true,
+        ),
+        (
+            C::Invalid(WireGuardProblem::NoPeer),
+            false,
+            S::Off,
+            None,
+            "Off, but its config can't be used: its [Peer] part",
+            false,
+            false,
+            false,
+        ),
+    ] {
+        let body = say(config, enabled, state, trouble);
+        assert!(body.contains(words), "{words}");
+        assert_eq!(body.contains("value=off>Turn off"), off, "{words}");
+        assert_eq!(body.contains("value=on>Turn on"), on, "{words}");
+        assert_eq!(body.contains("Show the state now"), look, "{words}");
+    }
+    let mut d = sample();
+    d.wireguard = None;
+    assert!(page::page(&d, "123456", "").contains("state can't be read"));
+}
+
+#[test]
+fn hostile_file_forms_change_nothing() {
+    let (s, helper) = wireguard_stand();
+    let port = s.port();
+    let config = ("config", None, CONFIG.as_bytes());
+    // the code: none, a wrong one, twice
+    let (_, _, body) = post_multipart(port, &[SECTION, config]);
+    assert!(body.contains("name=code") && !body.contains("Media sources"));
+    let (status, _, _) = post_multipart(port, &[("code", None, b"111111"), SECTION, config]);
+    assert_eq!(status, "HTTP/1.0 403 Forbidden");
+    let bad = "HTTP/1.0 400 Bad Request";
+    assert_eq!(post_multipart(port, &[CODE, CODE, SECTION, config]).0, bad);
+    // another section's form doesn't come so
+    for section in [&b"tmdb"[..], b"ssh", b"", b"\xff"] {
+        let parts = [CODE, ("section", None, section), ("key", None, b"abc")];
+        assert_eq!(post_multipart(port, &parts).0, bad);
+    }
+    let raw = |kind: &str, length: usize, body: &str| {
+        http(
+            port,
+            format!(
+                "POST /setup HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: {kind}\r\n\
+Content-Length: {length}\r\n\r\n{body}"
+            )
+            .as_bytes(),
+        )
+    };
+    let form = "multipart/form-data; boundary=b";
+    assert_eq!(raw(form, 5, "hello").0, bad);
+    assert_eq!(raw(form, 0, "").0, bad);
+    for kind in ["multipart/form-data", "multipart/mixed; boundary=b"] {
+        assert_eq!(
+            raw(kind, 5, "hello").0,
+            "HTTP/1.0 415 Unsupported Media Type"
+        );
+    }
+    // a photo picked by mistake: the browser gets to the words, though it sends it all
+    let photo = "x".repeat(3 * 1024 * 1024);
+    let (status, _, body) = raw(form, photo.len(), &photo);
+    assert_eq!(status, "HTTP/1.0 413 Content Too Large");
+    assert!(body.contains("too large to be a WireGuard config"));
+    assert!(helper.lock().calls.iter().all(|c| c == "status"));
+    assert!(helper.lock().given.is_empty());
+    assert!(s.state().told.is_empty() && s.state().set.is_empty());
+    assert!(s.state().ended.is_empty());
+}
+
 /// The server ends the session itself (five wrong codes) while the loop's queue is full: its
 /// note dropped, the socket is closed all the same, and the loop finds why.
 #[test]
 fn a_session_the_server_ends_closes_though_its_note_is_dropped() {
     let post: Post = Arc::new(|n| !matches!(n, SetupNote::End { .. }));
     let (session, told) =
-        Session::start(&config(), 1, Duration::ZERO, post, None).expect("session");
+        Session::start(&config(), 1, Duration::ZERO, post, Helpers::default()).expect("session");
     let port = session.port;
     assert!(told.url.contains(&port.to_string()));
     assert_eq!(session.ended_itself(), None);

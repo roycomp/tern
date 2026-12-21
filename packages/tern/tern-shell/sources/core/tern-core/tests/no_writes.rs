@@ -206,15 +206,16 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         1,
         "/usr/bin/tern-timezone once, at a change of interface.time_zone only",
     ),
-    // SSH's choice (ADR-0017, point 4): its helper by its absolute path, its verb fixed, no
-    // shell, the new password on its standard input; it writes LibreELEC's sshd.conf or
-    // sshd.disabled and its shadow file on the box's own storage, never a share
-    // (packages/tern/tern-ssh)
+    // the root helpers, each by its absolute path, its verb fixed, no shell, what is secret
+    // on its standard input. SSH's choice (ADR-0017, point 4): it writes LibreELEC's
+    // sshd.conf or sshd.disabled and its shadow file. WireGuard (ADR-0020): it writes its
+    // config. Both on the box's own storage, never a share (packages/tern/tern-ssh,
+    // packages/tern/tern-wireguard)
     (
-        "core/tern-host/src/ssh.rs",
+        "core/tern-host/src/helper.rs",
         "process::Command",
         1,
-        "/usr/bin/tern-ssh status|enable|disable|set-password, at a UI's or the setup page's request only",
+        "/usr/bin/tern-ssh status|enable|disable|set-password and /usr/bin/tern-wireguard status|import -|on|off|remove, at a UI's or the setup page's request only",
     ),
     (
         "core/tern-text-ui/src/snapshot.rs",

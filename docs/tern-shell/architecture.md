@@ -1022,7 +1022,7 @@ the display (its lock is held through the player's modesets). A still list wakes
 | player threads | as below | |
 | `library-probe`, `library-ffprobe` | a file's information, for a UI or for the versions' lengths: the queue and the cache; FFmpeg's probe, one file at a time | a job, or the end (told on the same channels); while a file is probed, its answer, the request's wait or the end |
 | `library-hook` | Radarr's and Sonarr's calls, one at a time; runs only while an entry is installed or being installed | poll: the socket, its end (a wake pipe), and only with refusals counted, the minute until they are said |
-| the rest of the library's, the saver and the helpers' | steps 1 to 3 below; the settings' file; the setup page, SSH, the time zone | their queues and what is due next; `setup-page` looks at its socket every 50 ms while the page is open, `ssh-helper` and `time-zone` at their tool every 10 and 50 ms while it runs |
+| the rest of the library's, the saver and the helpers' | steps 1 to 3 below; the settings' file; the setup page, SSH, WireGuard, the time zone | their queues and what is due next; `setup-page` looks at its socket every 50 ms while the page is open, `ssh-helper`, `wireguard-helper` and `time-zone` at their tool every 10, 10 and 50 ms while it runs |
 
 `library-probe`, `library-hook` and the wait for a version's length don't wake with nothing
 to do: their tests read the kernel's own count of the thread's sleeps
@@ -1036,13 +1036,13 @@ takes only the CPU time they leave. A thread without a line in the table stops a
 |---|---|---|
 | 0 (the program's) | main, `ui`, `screen`, `player-events`, and the player's threads (they start from `screen`) | drawing, keys, the display, playback: never lowered |
 | 5 | `library` (the worker), `library-pictures`, `lister` | the screen has a gap until they answer; the `ui` draws on meanwhile |
-| 10 | `library-tmdb` (the versions' lengths asked on it too), `library-search`, `library-search-tmdb`, `library-arr`, `library-probe`, `setup-page`, `ssh-helper`, `time-zone` | the user asked and is told when it is done, mostly the network's or a helper's time |
+| 10 | `library-tmdb` (the versions' lengths asked on it too), `library-search`, `library-search-tmdb`, `library-arr`, `library-probe`, `setup-page`, `ssh-helper`, `wireguard-helper`, `time-zone` | the user asked and is told when it is done, mostly the network's or a helper's time |
 | 15 | `library-hook`, `settings-saver` | nobody waits |
 | 19 | `library-scan`, `library-told`, `library-ffprobe` | long work through many files |
 
 A thread and a child process start at the priority of the thread that starts them:
 `library-hook` from `library-arr`, `library-search-tmdb` from `library-search`,
-`tern-timezone` and `tern-ssh` from their threads, none meant to run above its starter;
+`tern-timezone`, `tern-ssh` and `tern-wireguard` from their threads, none meant to run above its starter;
 `panic-sdr` from whichever thread panics. A priority is only ever lowered, which needs no
 privilege; a failure is logged once and the thread runs on.
 
