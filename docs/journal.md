@@ -3459,3 +3459,13 @@ local network through the tunnel, closed while it is down. How to use it: `docs/
   provider, a phone's file picker, `status` every 2 s (17 ms on the PC).
 - Known: names only the router knows don't resolve while on; SSH from another subnet stops; nothing new
   comes in from the tunnel. Not reviewed by `tern-reviewer` (last reviewed 3448282, 10 commits since).
+
+## 2026-12-21 — Review of 3448282..6fa301e (WireGuard)
+
+`tern-reviewer`, before the install (the user said yes): 1 must, 5 should, 14 nits; last reviewed 6fa301e.
+Reproduced: a stale `off` note opened the way once a later file didn't parse; the endpoint's lookup
+failed with a name server off the LAN (rp_filter); an `Address` prefix over the LAN took the LAN; a
+full `/storage` made the tunnel flap. The image dfd27c7-home was built, checked and passed the gate, but
+isn't installed: these are fixed first. 8218983: the gate lets the audit tools go. Commit 4a97161
+touches `sources/core` and `sources/ui` together (ADR-0011): kept, the ui part is only the match arms
+that `tern-api`'s new variants need to compile.
