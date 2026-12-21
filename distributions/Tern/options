@@ -79,6 +79,10 @@
 # The time zone set by itself, from where the box is (packages/tern/tern-timezone)
   ADDITIONAL_PACKAGES+=" tern-timezone"
 
+# A WireGuard config, once given, carries everything between the box and the internet
+# (packages/tern/tern-wireguard, docs/decisions/0020-wireguard-for-the-whole-box.md)
+  ADDITIONAL_PACKAGES+=" tern-wireguard"
+
 # The GPU kept powered through a navigating pause and the CPU clock quick to rise
 # (packages/tern/tern-clocks)
   ADDITIONAL_PACKAGES+=" tern-clocks"

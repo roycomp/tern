@@ -1,0 +1,19 @@
+[Unit]
+Description=Close the way to the internet outside the WireGuard tunnel
+# before anything brings a network up; without a config there is nothing to do, and the
+# tool does nothing either when the config is switched off (ADR-0020, point 2)
+DefaultDependencies=no
+RequiresMountsFor=/storage
+After=local-fs.target
+Before=network-pre.target network-base.service connman.service connman-vpn.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+ConditionPathExists=/storage/.config/tern-wireguard.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/tern-wireguard guard
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=The WireGuard tunnel for the whole box
+# after ConnMan's start, which points /etc/resolv.conf at its own file. It ends at once
+# when there is no config or it is off, undoing what a tunnel had set up; stopping it
+# undoes nothing, so the way stays closed (also when it crashes, and it is started again)
+After=tern-wireguard-guard.service network-base.service connman.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/tern-wireguard run
+Restart=on-failure
+RestartSec=2
+# the network and the clock; the files are root's
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_TIME CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

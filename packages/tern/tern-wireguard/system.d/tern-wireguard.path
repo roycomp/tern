@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for a WireGuard config copied to the box
+
+[Path]
+# only needed while the service isn't running (it looks at the file itself)
+PathChanged=/storage/.config/tern-wireguard.conf
+Unit=tern-wireguard.service
+
+[Install]
+WantedBy=multi-user.target

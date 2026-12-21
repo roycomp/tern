@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+# What run.sh runs e2e.py in: the tools the box has (busybox's ip in place of iproute2's,
+# nft, wg, Python), and iproute2's ip aside for the test's own wiring.
+FROM docker.io/library/ubuntu:resolute
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      python3 iproute2 nftables wireguard-tools busybox-static >/dev/null \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /opt/harness && cp "$(readlink -f "$(command -v ip)")" /opt/harness/ip \
+ && ln -sf "$(command -v busybox)" /usr/sbin/ip

@@ -1,0 +1,12 @@
+#!/usr/bin/python3 -IS
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+# Installed as /usr/bin/tern-wireguard. The program is a module beside it, so that it is
+# read from its .pyc: `status` is asked every couple of seconds. -I -S: nothing of the
+# environment, the working directory or site-packages is looked at.
+import sys
+
+sys.path.insert(0, "/usr/lib/tern-wireguard")
+import tern_wireguard  # noqa: E402
+
+sys.exit(tern_wireguard.command(["tern-wireguard"] + sys.argv[1:]))
