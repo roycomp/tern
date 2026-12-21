@@ -3469,3 +3469,17 @@ full `/storage` made the tunnel flap. The image dfd27c7-home was built, checked 
 isn't installed: these are fixed first. 8218983: the gate lets the audit tools go. Commit 4a97161
 touches `sources/core` and `sources/ui` together (ADR-0011): kept, the ui part is only the match arms
 that `tern-api`'s new variants need to compile.
+
+## 2026-12-21 — WireGuard's review points fixed; installed on the box
+
+- 9e0abfa, 9363d3a: the must, findings 2 to 5 and most nits (which are left: the os log). No conntrack
+  mark in the Pi's kernel, so the endpoint's lookup uses UDP ports 61820 to 61835 and only established
+  answers from port 53 to them are marked. Idle cost 348 processes a minute before, 54 after. Unit tests
+  181; end to end 361 checks in 10 groups side by side, about 85 s, three runs passed.
+- Kept as documented: the subnets DHCP gives count as local, so a hostile network could get some traffic
+  sent direct (`docs/workflows/wireguard.md`).
+- Image 3a687d7-home (normal, no audit tools): gate 17 of 17; against the inspected dfd27c7-home only the
+  helper and its three units differ in size. Installed, one reboot: `tern-shell` active, no failed units,
+  internet and both shares up, WireGuard off with no config (guard skipped, no rules, no nftables table).
+  `status` takes 0.03 s on the Pi. No config given yet: the tunnel itself is still untried on the box.
+- The box no longer has the measuring image: Settings' turn (`once`) needs an audit image again.
