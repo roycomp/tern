@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 [Unit]
 Description=The WireGuard tunnel for the whole box
 # after ConnMan's start, which points /etc/resolv.conf at its own file. It ends at once

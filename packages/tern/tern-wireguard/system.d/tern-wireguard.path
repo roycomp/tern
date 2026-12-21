@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 [Unit]
 Description=Watch for a WireGuard config copied to the box
 

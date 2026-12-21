@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 [Unit]
 Description=Close the way to the internet outside the WireGuard tunnel
 # before anything brings a network up; without a config there is nothing to do, and the

@@ -53,12 +53,27 @@ How the way is closed, in two layers:
   port, so that a server whose address is also one on the local network, the router's
   say, is still reached there for everything else); main without its default route (so the
   directly connected subnets stay direct); the tunnel's table, which holds the default
-  route through the tunnel above an "unreachable" one. The table's number is 200:
-  busybox's ip takes none above 1023, so wg-quick's 51820 can't be used.
+  route through the tunnel above an "unreachable" one. The last rule goes in only once
+  main's is in: without that one it would take the local network too. The table's number
+  is 200: busybox's ip takes none above 1023, so wg-quick's 51820 can't be used.
 - an nftables chain on output, which also holds the sockets bound to a device (ConnMan's
   own), for which the kernel takes a destination to be on the link when no route matches:
   only the tunnel, the loopback, marked packets and the local network get out, and no DNS
   query to the local network, whose router would ask the internet outside the tunnel.
+
+The tunnel's own addresses are given to the interface as single hosts, whatever prefix
+the config writes: a prefix that covers the local network would else take it into the
+tunnel.
+
+The endpoint's lookup. The image checks the path back of what comes in (rp_filter 2), by
+the same rules as what goes out, where a name server off the local network is reached
+through the tunnel only: its answer would be dropped. wg-quick gives such answers their
+query's mark through conntrack, but this kernel has no conntrack mark
+(CONFIG_NF_CONNTRACK_MARK), so the lookup asks from a port of its own range (LOOKUP_PORTS)
+and nftables marks, as they arrive, UDP answers from port 53 to those ports, to a question
+the box sent from there. With
+net.ipv4.conf.all.src_valid_mark=1 the check then follows the mark. A mark on an arriving
+packet only says which way its path back is looked up; nothing goes out by it.
 
 The clock. A server refuses a handshake whose timestamp is not later than the last one it
 accepted from this key, and a box that lost power can start weeks behind, with NTP behind
@@ -76,9 +91,17 @@ and never when it is already later. What follows:
   until the real time has passed it; this program can't know that, and `remove` and a new
   key are the way out.
 
-ConnMan's NTP can't be relied on here: it looks its servers up through a socket bound to
-the Ethernet or Wi-Fi interface, which is closed. So this service asks NTP itself, through
-the tunnel, and sets the clock when it is more than a second out.
+Who sets the clock. This service asks NTP itself, through the tunnel: ConnMan looks its
+servers up through a socket bound to the Ethernet or Wi-Fi interface, which is closed. A
+step of more than a minute is taken only when two servers agree on it. systemd-timesyncd
+is in the image but runs only after a network boot (ConditionPathExists=
+/dev/.kernel_ipconfig). ConnMan can still set the clock from a server it has by
+address, one the local network's DHCP names: both then agree as long as that server is
+right, and a wrong one and this program would take turns.
+
+What it costs while on: a look at the files every 2 seconds, which starts nothing; every
+10 seconds, and when a link, address, route or rule changes, `ip`, `nft` and `wg` are
+asked how things stand.
 """
 # status is asked every couple of seconds while the UI shows its row: only what it needs
 # is imported here, the rest where it is used
@@ -105,14 +128,21 @@ UNREACHABLE_METRIC = "4278198272"
 NFT_TABLE = "tern_wireguard"
 PREF_MARK, PREF_MULTICAST, PREF_DNS, PREF_ROUTED, PREF_MAIN, PREF_TUNNEL = range(90, 96)
 PREFS = (PREF_MARK, PREF_MULTICAST, PREF_DNS, PREF_ROUTED, PREF_MAIN, PREF_TUNNEL)
+MAIN_RULE = "lookup main suppress_prefixlength 0"
 
 MAX_CONFIG = 16 * 1024
 DEFAULT_MTU = 1420
 DEFAULT_KEEPALIVE = 25
 FALLBACK_DNS = ("1.1.1.1", "9.9.9.9")
-NTP_SERVERS = ("0.pool.ntp.org", "1.pool.ntp.org", "2.pool.ntp.org")
+NTP_SERVERS = ("0.pool.ntp.org", "1.pool.ntp.org", "2.pool.ntp.org", "3.pool.ntp.org")
 
-TICK = 2.0             # seconds between two looks
+LOOKUP_PORTS = range(61820, 61836)   # the endpoint's lookup asks from one of these
+
+TICK = 2.0             # seconds between two looks at the files
+FULL_EVERY = 10.0      # the network, the rules and the handshake looked at this often
+EVENT_GAP = 2.0        # and after a change, but not more often than this
+TRYING_HARD = 60       # not connected this long: the handshake is asked less often
+RAISE_RETRY = 10       # a tunnel that could not be raised is tried again this much later
 SETTLE = 2.0           # a config file unchanged this long is read
 FRESH = 185            # a handshake younger than this: connected
 FAILING_AFTER = 30     # not connected this long: state=failed (it goes on trying)
@@ -122,6 +152,8 @@ STATUS_STALE = 60      # a status file older than this: the service is stuck
 RECORD_EVERY = 60      # the last handshake's time written at most this often
 NTP_AGAIN = 3600
 NTP_RETRY = 30
+NTP_BIG = 60           # a step larger than this needs two servers
+NTP_AGREE = 5          # whose answers differ by no more than this
 CLOCK_MIN = 1_700_000_000
 CLOCK_MAX = 4_000_000_000
 
@@ -134,6 +166,32 @@ HOSTNAME = re.compile(r"(?=.{1,253}\.?$)[A-Za-z0-9_]([A-Za-z0-9_-]{0,62})"
 
 def log(text):
     print("tern-wireguard: " + text, flush=True)
+
+
+SAID = set()
+
+
+def log_once(what, text):
+    """Says it once, and again only after forget(what)."""
+    if what not in SAID:
+        SAID.add(what)
+        log(text)
+
+
+def forget(what):
+    SAID.discard(what)
+
+
+def quietly(what, action):
+    """Runs a write that only records or tidies: a full or read-only storage is said once
+    and ends nothing. -> whether it worked."""
+    try:
+        action()
+    except OSError as e:
+        log_once(what, "could not %s: %s" % (what, e.strerror))
+        return False
+    forget(what)
+    return True
 
 
 # --- the config ----------------------------------------------------------------------
@@ -343,14 +401,18 @@ def write_file(path, data, mode):
         pass
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
-        os.fchmod(fd, mode)
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        try:
+            os.fchmod(fd, mode)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        remove_file(tmp)
+        raise
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
@@ -369,8 +431,36 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def off_path():
-    return os.path.join(CACHE, "off")
+def off_note(data):
+    """The name of the note that this config was switched off."""
+    return "off-" + (digest(data) if data is not None else "unreadable")
+
+
+def off_notes():
+    try:
+        return [n for n in os.listdir(CACHE) if n.startswith("off-")]
+    except OSError:
+        return []
+
+
+def remove_off_notes(but=None):
+    for name in off_notes():
+        if name != but:
+            remove_file(os.path.join(CACHE, name))
+
+
+def drop_stale_notes():
+    """Once a config is on, the note of one switched off before it has done its work: left
+    there, a later broken file would switch WireGuard off. The notes are listed before the
+    config is read, so a note `off` writes meanwhile is for the config read, and stays."""
+    found = off_notes()
+    if not found:
+        return
+    current = off_note(read_file(CONFIG))
+    for name in found:
+        if name != current:
+            quietly("drop the note of a config switched off",
+                    lambda: remove_file(os.path.join(CACHE, name)))
 
 
 def load():
@@ -386,13 +476,14 @@ def load():
 
 def is_enabled(data, config):
     """On when there is a config, unless it was switched off: `off` notes which config, so
-    that another one, copied in later, is on again; a broken file doesn't count."""
-    if data is None:
-        return os.path.lexists(CONFIG)
-    off = read_file(off_path(), 100)
-    if off is None:
+    that another one, copied in later, is on again (and the note goes). While the note is
+    there, a broken file doesn't switch it on."""
+    if data is None and not os.path.lexists(CONFIG):
+        return False
+    notes = off_notes()
+    if not notes:
         return True
-    return config is not None and off.decode("ascii", "replace").strip() != digest(data)
+    return config is not None and off_note(data) not in notes
 
 
 # --- status --------------------------------------------------------------------------
@@ -486,7 +577,7 @@ def cmd_import(source):
         return 3
     write_file(CONFIG, data, 0o600)
     # were it the config that was switched off, off's note would keep it off
-    remove_file(off_path())
+    remove_off_notes()
     return systemctl_restart()
 
 
@@ -494,20 +585,21 @@ def cmd_on():
     if not os.path.lexists(CONFIG):
         print("tern-wireguard: there is no config", file=sys.stderr)
         return 1
-    remove_file(off_path())
+    remove_off_notes()
     return systemctl_restart()
 
 
 def cmd_off():
-    data = read_file(CONFIG)
-    if data is not None:
-        write_file(off_path(), (digest(data) + "\n").encode(), 0o600)
+    if os.path.lexists(CONFIG):
+        note = off_note(read_file(CONFIG))
+        write_file(os.path.join(CACHE, note), b"", 0o600)
+        remove_off_notes(but=note)
     return systemctl_restart()
 
 
 def cmd_remove():
     remove_file(CONFIG)
-    remove_file(off_path())
+    remove_off_notes()
     return systemctl_restart()
 
 
@@ -592,7 +684,7 @@ def desired_rules(version, network):
     """{(preference, the rule after "from all")}: the policy routing of one family, the
     DNS rules (dns_wanted) aside."""
     rules = {(PREF_MARK, "fwmark %#x lookup main" % MARK),
-             (PREF_MAIN, "lookup main suppress_prefixlength 0"),
+             (PREF_MAIN, MAIN_RULE),
              (PREF_TUNNEL, "lookup " + TABLE)}
     if version == 4:
         for net in ("224.0.0.0/4", "255.255.255.255"):
@@ -660,9 +752,19 @@ def apply_rules(version, network, config):
     good = True
     wanted = desired_rules(version, network)
     have = current_rules(version)
+    main_in = (PREF_MAIN, MAIN_RULE) in have
+    tunnel = (PREF_TUNNEL, "lookup " + TABLE)
+    # by preference: main's before the tunnel's, which without it would take the local
+    # network too (SSH); the nftables chain closes the internet either way
     for pref, rule in sorted(wanted - set(have)):
+        if pref == PREF_TUNNEL and not main_in:
+            continue
         if ip(version, "rule", "add", "pref", str(pref), *rule.split())[0] != 0:
             good = False
+        elif pref == PREF_MAIN:
+            main_in = True
+    if not main_in and tunnel in have:
+        ip(version, "rule", "del", "pref", str(PREF_TUNNEL), "lookup", TABLE)
     for pref, rule in set(have) - wanted:
         if pref != PREF_DNS:
             ip(version, "rule", "del", "pref", str(pref), *rule.split())
@@ -695,6 +797,11 @@ def ruleset(network):
     return """table inet %(table)s
 delete table inet %(table)s
 table inet %(table)s {
+  chain premangle {
+    type filter hook prerouting priority mangle; policy accept;
+    iifname != "%(iface)s" meta nfproto ipv4 ct state established udp sport 53 \
+      udp dport %(ports)s meta mark set %(mark)#x
+  }
   chain output {
     type filter hook output priority filter; policy accept;
     oifname { "lo", "%(iface)s" } accept
@@ -720,7 +827,8 @@ table inet %(table)s {
     iifname "%(iface)s" drop
   }
 }
-""" % {"table": NFT_TABLE, "iface": IFACE, "mark": MARK, "lan4": lan4, "lan6": lan6}
+""" % {"table": NFT_TABLE, "iface": IFACE, "mark": MARK, "lan4": lan4, "lan6": lan6,
+       "ports": "%d-%d" % (LOOKUP_PORTS[0], LOOKUP_PORTS[-1])}
 
 
 def nft_present():
@@ -731,14 +839,12 @@ def state_path():
     return os.path.join(RUN, "active")
 
 
-def note_active():
-    """Notes, before anything is changed, that there is something to undo, and what the
-    sysctl was."""
+def note_active(src_valid_mark):
+    """Notes that there is something to undo, and what the sysctl was."""
     import json
-    if os.path.exists(state_path()):
-        return
-    old = (read_file(SRC_VALID_MARK, 16) or b"0").decode().strip()
-    write_file(state_path(), json.dumps({"src_valid_mark": old}).encode(), 0o600)
+    if not os.path.exists(state_path()):
+        write_file(state_path(),
+                   json.dumps({"src_valid_mark": src_valid_mark}).encode(), 0o600)
 
 
 def table_routes(version):
@@ -753,14 +859,16 @@ def table_routes(version):
     return found
 
 
-def close_the_way(config, network, applied=None):
+def close_the_way(config, network, applied=None, tables=None):
     """The guard: routes, rules, the nftables table. Each is tried whatever became of the
-    others. -> (what failed: "routes", "rules", "nftables", the ruleset now applied)."""
-    note_active()
+    others, and all before anything is written, so that no full disk leaves the way open.
+    -> (what failed: "routes", "rules", "nftables", the ruleset now applied)."""
+    sysctl = (read_file(SRC_VALID_MARK, 16) or b"0").decode().strip()
     failed = []
     for version in (4, 6):
         # only when missing: every change wakes the service's watch of the routes
-        if "unreachable default" not in table_routes(version) \
+        have = tables[version] if tables else table_routes(version)
+        if "unreachable default" not in have \
                 and ip(version, "route", "replace", "unreachable", "default", "table",
                        TABLE, "metric", UNREACHABLE_METRIC)[0] != 0:
             failed.append("IPv%d routes" % version)
@@ -771,6 +879,10 @@ def close_the_way(config, network, applied=None):
         if run(["nft", "-f", "-"], text.encode())[0] != 0:
             failed.append("nftables")
             text = None
+    quietly("note what is to be undone", lambda: note_active(sysctl))
+    # the path back of an arriving packet is looked up by its mark (the lookup's answers)
+    if not write_sysctl(SRC_VALID_MARK, "1"):
+        failed.append("src_valid_mark")
     return failed, text
 
 
@@ -896,6 +1008,17 @@ def dns_answer(data, ident, qtype):
         raise ValueError("cut short") from None
 
 
+def bind_lookup_port(s):
+    """One of LOOKUP_PORTS, whose answers nftables marks."""
+    start = os.urandom(1)[0]
+    for i in range(len(LOOKUP_PORTS)):
+        try:
+            s.bind(("", LOOKUP_PORTS[(start + i) % len(LOOKUP_PORTS)]))
+            return
+        except OSError:
+            continue
+
+
 def ask(name, qtype, server, timeout=2.0):
     """One question, on a socket with WireGuard's mark: the one lookup that goes outside."""
     import socket
@@ -903,6 +1026,7 @@ def ask(name, qtype, server, timeout=2.0):
     family = socket.AF_INET6 if ":" in server else socket.AF_INET
     with socket.socket(family, socket.SOCK_DGRAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, MARK)
+        bind_lookup_port(s)
         s.settimeout(timeout)
         s.connect((server, 53))
         s.send(dns_question(name, qtype, ident))
@@ -1002,26 +1126,52 @@ def ntp_offset(address, timeout=3.0):
     return ((stamps[0] - t1) + (stamps[1] - t4)) / 2
 
 
+def agreed_offset(offsets):
+    """What to move the clock by, from different servers' answers in the order they came,
+    or None: a small one is taken as it is, a big one only when two agree."""
+    if offsets and abs(offsets[0]) <= NTP_BIG:
+        return offsets[0]
+    for i, one in enumerate(offsets):
+        for other in offsets[:i]:
+            if abs(one - other) <= NTP_AGREE:
+                return (one + other) / 2
+    return None
+
+
 def ask_time(servers=NTP_SERVERS):
-    """Sets the clock from NTP through the tunnel; whether a server answered."""
+    """Sets the clock from NTP through the tunnel; whether there was an answer to go by."""
     import socket
+    offsets, asked = [], set()
     for name in servers:
         try:
             address = socket.getaddrinfo(name, 123, socket.AF_INET,
                                          socket.SOCK_DGRAM)[0][4][0]
-            offset = ntp_offset(address)
+            if address in asked:
+                continue
+            asked.add(address)
+            offsets.append(ntp_offset(address))
         except (OSError, ValueError):
             continue
-        if abs(offset) > 1 and set_clock(time.time() + offset):
-            log("the clock was %+.0f s out; set by NTP" % -offset)
-        return True
+        offset = agreed_offset(offsets)
+        if offset is not None:
+            forget("ntp")
+            if abs(offset) > 1 and set_clock(time.time() + offset):
+                log("the clock was %+.0f s out; set by NTP" % -offset)
+            return True
+    if offsets:
+        log_once("ntp", "the time servers do not agree on a big step; the clock stays")
     return False
 
 
 # --- the tunnel ----------------------------------------------------------------------
 
 def link_present():
-    return ip(4, "link", "show", "dev", IFACE)[0] == 0
+    import socket
+    try:
+        socket.if_nametoindex(IFACE)
+        return True
+    except OSError:
+        return False
 
 
 def host_port(address, port):
@@ -1050,32 +1200,37 @@ def write_sysctl(path, value):
 
 
 def raise_tunnel(config, address):
-    """The interface, its keys (on wg's standard input, never a command line), addresses
-    and routes; whether it all worked."""
+    """The interface, its addresses and routes, then its keys (on wg's standard input,
+    never a command line): the first handshake finds the routes in place. -> whether it
+    all worked."""
     if link_present():
         ip(4, "link", "del", "dev", IFACE)
     if ip(4, "link", "add", "name", IFACE, "type", "wireguard")[0] != 0:
-        log("could not add %s" % IFACE)
+        log_once("raise", "could not add %s" % IFACE)
         return False
     write_sysctl("/proc/sys/net/ipv6/conf/%s/disable_ipv6" % IFACE, "0")
-    if run(["wg", "setconf", IFACE, "/dev/stdin"],
-           wg_config(config, address).encode())[0] != 0:
-        log("wg did not take the config")
-        return False
-    good = write_sysctl(SRC_VALID_MARK, "1")
+    good = True
     for a in config.addresses:
-        if ip(a.version, "addr", "add", str(a), "dev", IFACE)[0] != 0:
-            log("could not add a tunnel address")
+        # a host, whatever the config's prefix (the docstring)
+        host = "%s/%d" % (a.ip, a.max_prefixlen)
+        if ip(a.version, "addr", "add", host, "dev", IFACE)[0] != 0:
+            log_once("address", "could not add a tunnel address")
             good = good and a.version == 6
     if ip(4, "link", "set", "dev", IFACE, "mtu", str(config.mtu), "up")[0] != 0:
         return False
-    return ensure_routes(config) and good
+    good = ensure_routes(config) and good
+    if run(["wg", "setconf", IFACE, "/dev/stdin"],
+           wg_config(config, address).encode())[0] != 0:
+        log_once("raise", "wg did not take the config")
+        return False
+    forget("raise")
+    return good
 
 
-def ensure_routes(config):
+def ensure_routes(config, tables=None):
     good = True
     for version in (4, 6):
-        have = table_routes(version)
+        have = tables[version] if tables else table_routes(version)
         for net in config.tunnel_routes(version):
             # ip leaves a single address's /32 or /128 out of its listing
             listed = re.sub("/32$" if version == 4 else "/128$", "", net)
@@ -1094,9 +1249,14 @@ def last_handshake():
     return max(times) if code == 0 and times else 0
 
 
+def something_to_undo():
+    return os.path.exists(state_path()) or link_present() or nft_present() \
+        or bool(current_rules(4) or current_rules(6))
+
+
 def take_down():
     """Undoes everything; safe when there is nothing."""
-    restore_dns()
+    quietly("give the name servers back", restore_dns)
     if link_present():
         ip(4, "link", "del", "dev", IFACE)
     for version in (4, 6):
@@ -1115,11 +1275,15 @@ def take_down():
         old = None
     if old in ("0", "1"):
         write_sysctl(SRC_VALID_MARK, old)
-    for name in (state_path(), our_resolv(), os.path.join(RUN, "resolv.orig")):
-        remove_file(name)
+    for name in (our_resolv(), os.path.join(RUN, "resolv.orig"), state_path()):
+        quietly("tidy " + RUN, lambda: remove_file(name))
 
 
 # --- the units' verbs ----------------------------------------------------------------
+
+def record_status(**values):
+    quietly("write the status", lambda: write_status(**values))
+
 
 def cmd_guard():
     data, config, _ = load()
@@ -1129,10 +1293,11 @@ def cmd_guard():
     good = not failed
     if failed:
         log("could not set: %s" % ", ".join(failed))
-    write_status(state="connecting" if good else "failed",
-                 problem=None if good else "internal",
-                 seen=digest(data) if data is not None else None,
-                 endpoint=config.endpoint if config else None)
+    drop_stale_notes()
+    record_status(state="connecting" if good else "failed",
+                  problem=None if good else "internal",
+                  seen=digest(data) if data is not None else None,
+                  endpoint=config.endpoint if config else None)
     return 0 if good else 1
 
 
@@ -1142,17 +1307,24 @@ class Service:
         self.seen = None              # the hash of the file last read
         self.config = None            # the config the tunnel has, or is to have
         self.raised = False
+        self.raise_failed = None      # when it could not be raised, monotonic
         self.applied = None           # the nftables ruleset
+        self.network = None           # as last looked at
+        self.checked = None           # when that was, monotonic; None: look now
+        self.changed = False          # netlink has told of a change since
         self.signature = None         # of the network
+        self.failed = []              # the parts of the guard that did not take
+        self.routes_failed = False
         self.address = None           # the endpoint's
         self.looked_up = None         # when, monotonic
         self.lookup_failed = False
         self.trying_since = now
         self.handshake = 0            # the kernel's time of the last one
-        self.handshake_at = None      # when it was seen, monotonic
+        self.handshake_at = None      # when it was, monotonic
+        self.handshake_read = None    # when the kernel was last asked, monotonic
         self.recorded = None          # when a handshake's time was last written
         self.ntp_due = now
-        self.failed = []              # the parts of the guard that did not take
+        self.ntp = None               # the thread asking the time
 
     def read_config(self):
         """Takes a changed, settled file. -> (bytes, Config or None) of the file."""
@@ -1161,10 +1333,10 @@ class Service:
             return data, config
         try:
             info = os.stat(CONFIG)
-            if info.st_mode & 0o7777 != 0o600:
-                os.chmod(CONFIG, 0o600)
         except OSError:
             return data, config
+        if info.st_mode & 0o7777 != 0o600:
+            quietly("protect the config's file", lambda: os.chmod(CONFIG, 0o600))
         seen = digest(data)
         if seen == self.seen:
             return data, config
@@ -1173,6 +1345,7 @@ class Service:
                 and (self.seen is not None or config is None):
             return data, config
         self.seen = seen
+        self.checked = None
         if config is None:
             log("the config is not usable (%s); nothing changed" % reason)
         else:
@@ -1180,13 +1353,39 @@ class Service:
             if link_present():
                 ip(4, "link", "del", "dev", IFACE)
             self.config, self.raised, self.address = config, False, None
+            self.raise_failed, self.routes_failed = None, False
             self.looked_up, self.trying_since = None, time.monotonic()
-            self.handshake, self.handshake_at = 0, None
+            self.handshake, self.handshake_at, self.handshake_read = 0, None, None
             if config.ignored:
                 log("never run or used: %s" % ", ".join(config.ignored))
         return data, config
 
-    def connect(self, network):
+    def look(self):
+        """The network, the guard and the tunnel's routes, as they stand."""
+        self.changed, self.checked = False, time.monotonic()
+        self.network = look_at_network()
+        tables = {version: table_routes(version) for version in (4, 6)}
+        failed, self.applied = close_the_way(self.config, self.network, self.applied,
+                                             tables)
+        if failed and failed != self.failed:
+            log("could not set: %s" % ", ".join(failed))
+        self.failed = failed
+        if self.raised and link_present():
+            self.routes_failed = not ensure_routes(self.config, tables)
+        signature = self.network.signature()
+        if signature != self.signature:
+            if self.signature is not None:
+                self.looked_up = None
+                self.trying_since = time.monotonic()
+            self.signature = signature
+
+    def look_due(self):
+        if self.checked is None:
+            return True
+        since = time.monotonic() - self.checked
+        return since >= FULL_EVERY or (self.changed and since >= EVENT_GAP)
+
+    def connect(self):
         """Looks the endpoint up and raises the tunnel, or gives it a new address."""
         now = time.monotonic()
         config = self.config
@@ -1196,72 +1395,90 @@ class Service:
         if self.raised and not link_present():
             self.raised = False
         if not due and (self.raised or self.address is None):
-            return True
+            return
         if due:
             self.looked_up = now
-            found = resolve_endpoint(config.host, network)
+            found = resolve_endpoint(config.host, self.network)
             self.lookup_failed = found is None
             if found is not None:
                 self.address = found
         if self.address is None:
-            return True
+            return
         if not self.raised:
+            if self.raise_failed is not None and now - self.raise_failed < RAISE_RETRY:
+                return
             target = clock_target(time.time(), handshakes().get(server_key(config)))
             if target is not None:
                 log("the clock is behind the last handshake; moving it up")
                 set_clock(target)
             self.raised = raise_tunnel(config, self.address)
-            self.handshake, self.handshake_at = 0, None
-            return self.raised
+            self.raise_failed = None if self.raised else now
+            self.routes_failed = False
+            self.handshake, self.handshake_at, self.handshake_read = 0, None, None
+            return
         run(["wg", "set", IFACE, "peer", config.public_key, "endpoint",
              host_port(self.address, config.port)])
-        return True
+
+    def fresh(self):
+        return self.handshake_at is not None \
+            and time.monotonic() - self.handshake_at < FRESH
 
     def watch_handshake(self):
-        """-> whether the tunnel is up and working."""
+        """-> whether the tunnel is up and working. The kernel is asked at each look while
+        a tunnel is coming up, and every FULL_EVERY seconds once it stands."""
         now = time.monotonic()
+        if not link_present():
+            self.handshake, self.handshake_at = 0, None
+            return False
+        rarely = self.fresh() or now - self.trying_since > TRYING_HARD
+        if self.handshake_read is not None \
+                and now - self.handshake_read < (FULL_EVERY if rarely else 0):
+            return self.fresh()
+        self.handshake_read = now
         when = last_handshake()
-        if when and when != self.handshake:
-            # measured from here on, as the clock may jump. A tunnel found running (the
-            # config changed to a broken one, the service restarted) has an older one
-            self.handshake_at = now if self.raised else now - max(0.0, time.time() - when)
-            self.handshake = when
-            if self.config and (self.recorded is None or now - self.recorded >= RECORD_EVERY):
-                keep_handshake(server_key(self.config), when)
-                self.recorded = now
         if not when:
             self.handshake, self.handshake_at = 0, None
-        return self.handshake_at is not None and now - self.handshake_at < FRESH
+        elif when != self.handshake:
+            # measured from here on, as the clock may jump. A tunnel found running (the
+            # config changed to a broken one, the service restarted) has an older one;
+            # one this process raised can only be as old as the time since it was asked
+            age = max(0.0, time.time() - when)
+            if self.raised and age > 2 * FULL_EVERY:
+                age = 0.0
+            self.handshake_at, self.handshake = now - age, when
+            last = self.recorded
+            if self.config and (last is None or now - last >= RECORD_EVERY):
+                key = server_key(self.config)
+                quietly("keep the last handshake's time", lambda: keep_handshake(key, when))
+                self.recorded = now
+        return self.fresh()
+
+    def ask_the_time(self):
+        """In a thread of its own: names that don't resolve hold nothing else up."""
+        if ask_time():
+            self.ntp_due = time.monotonic() + NTP_AGAIN
 
     def step(self):
-        """One look at everything; False once switched off."""
+        """One turn; False once switched off."""
         data, config = self.read_config()
         if not os.path.lexists(CONFIG) or not is_enabled(data, config):
-            if os.path.exists(state_path()):
+            if something_to_undo():
                 take_down()
                 log("off")
-            write_status(state="off")
+            record_status(state="off")
             return False
+        drop_stale_notes()
 
-        network = look_at_network()
-        failed, self.applied = close_the_way(self.config, network, self.applied)
-        if failed and failed != self.failed:
-            log("could not set: %s" % ", ".join(failed))
-        self.failed = failed
-        good = not failed
-        override_dns(self.config)
-        if network.signature() != self.signature:
-            if self.signature is not None:
-                self.looked_up = None
-                self.trying_since = time.monotonic()
-            self.signature = network.signature()
-
-        if self.config is not None and network.up:
-            good = self.connect(network) and good
-        if self.raised:
-            good = ensure_routes(self.config) and good
+        if self.look_due():
+            self.look()
+        named = quietly("point the box at the tunnel's name servers",
+                        lambda: override_dns(self.config))
+        if self.config is not None and self.network.up:
+            self.connect()
         connected = self.watch_handshake()
 
+        good = named and not self.failed and not self.routes_failed \
+            and self.raise_failed is None
         problem = None
         if not good:
             state, problem = "failed", "internal"
@@ -1273,29 +1490,33 @@ class Service:
             state = "connecting" if trying < FAILING_AFTER else "failed"
             if self.config is None:
                 state = "failed"
-            elif not network.up:
+            elif not self.network.up:
                 problem = "no-network"
             elif self.lookup_failed:
                 problem = "endpoint-lookup"
             elif trying >= 10:
                 problem = "no-handshake"
         endpoint = self.config.endpoint if self.config else None
-        write_status(state=state, problem=problem, endpoint=endpoint, seen=self.seen,
-                     handshake_at=None if self.handshake_at is None
-                     else "%.0f" % self.handshake_at)
+        record_status(state=state, problem=problem, endpoint=endpoint, seen=self.seen,
+                      handshake_at=None if self.handshake_at is None
+                      else "%.0f" % self.handshake_at)
 
-        if connected and time.monotonic() >= self.ntp_due:
-            self.ntp_due = time.monotonic() + (NTP_AGAIN if ask_time() else NTP_RETRY)
+        if connected and time.monotonic() >= self.ntp_due \
+                and not (self.ntp and self.ntp.is_alive()):
+            import threading
+            self.ntp_due = time.monotonic() + NTP_RETRY
+            self.ntp = threading.Thread(target=self.ask_the_time, daemon=True)
+            self.ntp.start()
         return True
 
 
 def netlink():
-    """A socket that becomes readable when a link, address or route changes."""
+    """A socket that becomes readable when a link, address, route or rule changes."""
     import socket
     try:
         s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
-        # link, IPv4 address and route, IPv6 address and route
-        s.bind((0, 0x1 | 0x10 | 0x40 | 0x100 | 0x400))
+        # link, IPv4 address, route and rule, IPv6 address, route and rule
+        s.bind((0, 0x1 | 0x10 | 0x40 | 0x80 | 0x100 | 0x400 | 0x40000))
         s.setblocking(False)
         return s
     except OSError:
@@ -1307,17 +1528,16 @@ def cmd_run():
     service = Service()
     events = netlink()
     while service.step():
-        started = time.monotonic()
         if events is None:
             time.sleep(TICK)
-            continue
-        if select.select([events], [], [], TICK)[0]:
-            time.sleep(max(0.0, 0.5 - (time.monotonic() - started)))
+        elif select.select([events], [], [], TICK)[0]:
+            time.sleep(0.5)          # let a burst of changes finish
             try:
                 while events.recv(65536):
                     pass
-            except OSError:
+            except OSError:          # read empty, or more came than fit
                 pass
+            service.changed = True
     return 0
 
 

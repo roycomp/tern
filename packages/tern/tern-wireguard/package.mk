@@ -23,7 +23,8 @@ makeinstall_target() {
 
   # the program itself as a compiled module, so that status doesn't compile it each time
   mkdir -p ${INSTALL}/usr/lib/tern-wireguard
-    cp ${PKG_DIR}/scripts/tern-wireguard ${INSTALL}/usr/lib/tern-wireguard/tern_wireguard.py
+    cp ${PKG_DIR}/scripts/tern-wireguard \
+      ${INSTALL}/usr/lib/tern-wireguard/tern_wireguard.py
     python_compile ${INSTALL}/usr/lib/tern-wireguard
 }
 

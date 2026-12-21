@@ -27,7 +27,8 @@ while the tunnel is down.
    never the router's (which would ask the internet outside it).
 6. **The clock**: a server refuses a handshake older than the last it saw, and a box that lost power
    can start weeks behind, with NTP behind the tunnel. So the last handshake's time is kept, and the
-   clock is moved up to just past it before connecting; NTP through the tunnel then sets it.
+   clock is moved up to just past it before connecting; NTP through the tunnel then sets it (a step
+   of more than a minute only when two servers agree).
 7. **Nothing new comes in from the tunnel**: only answers (SSH may have the image's password).
 8. **Config lines that run commands** (`PostUp` and the like) are never run: they are ignored and
    named in the status. A config that doesn't take all IPv4 traffic (`AllowedIPs`) is refused.

@@ -224,11 +224,24 @@ with tempfile.TemporaryDirectory() as d:
     with open(m.CONFIG, "w") as f:
         f.write(GOOD.replace("51820", "51821"))
     check(status()["enabled"] == "yes", "a different config is on")
+    check(m.off_notes(), "status changes nothing")
+    m.drop_stale_notes()                    # as the service does, once it is on
+    check(not m.off_notes(), "once on, off's note goes")
     with open(m.CONFIG, "w") as f:
         f.write(GOOD.replace("0.0.0.0/0", "10.0.0.0/8"))
-    os.unlink(m.off_path())
     s = status()
-    check(s["enabled"] == "yes" and s["reason"] == "not-all-traffic", "broken, never off: on")
+    check(s["enabled"] == "yes" and s["reason"] == "not-all-traffic",
+          "off, another file, then a broken one: still on")
+    with open(m.CONFIG, "w") as f:
+        f.write(GOOD)
+    check(status()["enabled"] == "yes", "and back to the one that was off: on")
+    check(verb("off")[0] == 0, "off")
+    m.drop_stale_notes()
+    check(len(m.off_notes()) == 1 and status()["enabled"] == "no",
+          "the note of the file as it is stays")
+    with open(m.CONFIG, "w") as f:
+        f.write(GOOD.replace("0.0.0.0/0", "10.0.0.0/8"))
+    check(status()["enabled"] == "no", "off, then a broken file: still off")
     check(verb("off")[0] == 0 and status()["enabled"] == "no", "a broken one switched off")
     check(verb("on")[0] == 0 and status()["enabled"] == "yes", "on")
     check(verb("import", "-", stdin=GOOD.encode())[0] == 0, "import")
@@ -353,5 +366,86 @@ check(m.resolve_endpoint("vpn.example.com", net, query) == "203.0.113.5", asked)
 check([a[2] for a in asked] == ["192.0.2.1", "1.1.1.1"], asked)
 asked.clear()
 check(m.resolve_endpoint("192.0.2.7", net, query) == "192.0.2.7" and not asked, "literal")
+
+
+# --- a full or read-only storage ends nothing ---
+said = []
+m.log = said.append
+with tempfile.TemporaryDirectory() as d:
+    def no_space(fd, data):
+        raise OSError(28, "No space left on device")
+
+    real_write, os.write = os.write, no_space
+    target = os.path.join(d, "kept")
+    try:
+        for _ in range(3):
+            check(not m.quietly("keep it", lambda: m.write_file(target, b"x", 0o600)), "full")
+    finally:
+        os.write = real_write
+    check(os.listdir(d) == [] and len(said) == 1, ("no leftovers, said once", said))
+    check(m.quietly("keep it", lambda: m.write_file(target, b"x", 0o600)), "room again")
+    os.write = no_space
+    try:
+        m.quietly("keep it", lambda: m.write_file(target, b"y", 0o600))
+    finally:
+        os.write = real_write
+    check(len(said) == 2 and open(target, "rb").read() == b"x", "said again; the old kept")
+m.log = lambda text: None
+
+# --- the tunnel's rule only once main's is in ---
+real_ip, real_current, real_port = m.ip, m.current_rules, m.add_port_rule
+m.add_port_rule = lambda address, protocol: True
+for version in (4, 6):
+    for refuse in (True, False):
+        for had_tunnel in (True, False):
+            done = []
+
+            def fake_ip(v, *args):
+                done.append(args)
+                return (2 if refuse and "suppress_prefixlength" in args else 0), ""
+
+            m.ip = fake_ip
+            m.current_rules = lambda v: [(95, "lookup 200")] if had_tunnel else []
+            good = m.apply_rules(version, m.Network(), None)
+            added = [a[3] for a in done if a[:2] == ("rule", "add")]
+            gone = [a[3] for a in done if a[:2] == ("rule", "del")]
+            case = (version, refuse, had_tunnel, done)
+            check(good != refuse, case)
+            if refuse:
+                check("95" not in added and ("95" in gone) == had_tunnel, case)
+            else:
+                check(("95" in added) != had_tunnel and "95" not in gone, case)
+                check(added.index("94") < (added.index("95") if "95" in added else 99), case)
+m.ip, m.current_rules, m.add_port_rule = real_ip, real_current, real_port
+
+# --- the tunnel's addresses are single hosts ---
+done = []
+m.ip = lambda v, *args: (done.append(args) or (0, ""))
+m.run = lambda args, data=None: (0, "")
+m.link_present, m.write_sysctl = lambda: False, lambda path, value: True
+c = parse(GOOD.replace("10.0.0.2/32", "192.0.2.200/24, fd00::2/64"))
+check(m.raise_tunnel(c, "203.0.113.1"), done)
+check([a[2] for a in done if a[:2] == ("addr", "add")]
+      == ["192.0.2.200/32", "fd00::2/128"], done)
+check(c.dns_servers() == ["10.0.0.1"] and m.server_key(c)
+      == m.server_key(parse(GOOD.replace("10.0.0.2/32", "192.0.2.200/24"))), "kept as written")
+m.ip = real_ip
+
+# --- the lookup's answers are marked, and only they ---
+text = m.ruleset(m.Network())
+rule = [line for line in text.splitlines() if "meta mark set" in line]
+check(len(rule) == 1 and " ".join(rule[0].split()) ==
+      'iifname != "tern-wg0" meta nfproto ipv4 ct state established udp sport 53 '
+      "udp dport 61820-61835 meta mark set 0xca6c", rule)
+check("hook prerouting priority mangle" in text, "before the route is looked up")
+
+# --- a big step of the clock needs two servers ---
+check(m.agreed_offset([]) is None, "no answer")
+check(m.agreed_offset([2.0]) == 2.0 and m.agreed_offset([-60.0]) == -60.0, "small: one")
+check(m.agreed_offset([3600.0]) is None, "big: not one")
+check(m.agreed_offset([3600.0, 3602.0]) == 3601.0, "two agree")
+check(m.agreed_offset([3600.0, 0.5]) is None, "one far off")
+check(m.agreed_offset([3600.0, 0.5, 0.0]) == 0.25, "the other two")
+check(m.agreed_offset([0.5, 3600.0]) == 0.5, "a small first one is taken")
 
 print("all %d checks passed" % ok)

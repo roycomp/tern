@@ -23,7 +23,8 @@ Endpoint = vpn.example.com:51820
 ```
 
 It can be added from Settings, from the phone's setup page, or over SSH. It is switched on and
-connected at once, and again at every boot.
+connected at once, and again at every boot. After `off`, a different config given by any of these
+ways switches WireGuard on again, and from then on it stays on.
 
 ```
 ssh root@box tern-wireguard import - < wg.conf      # checked before it is kept
@@ -64,6 +65,11 @@ minutes old; nothing gets out in the meantime either way. The service's log:
   private networks the box isn't directly on (another VLAN or subnet behind the router).
 - **Direct:** the subnets the box is directly connected to (SSH, shares, Radarr, Sonarr, the
   setup page), DHCP and multicast (mDNS). These work with the tunnel up, down or misconfigured.
+  The box takes its subnets from what the network tells it (DHCP, router advertisements): a
+  hostile network can claim a large part of the internet (up to a `/8`) as its own, and that
+  part would go direct.
+- **The tunnel's addresses** are set as single hosts (`/32`, `/128`) whatever prefix the config
+  writes, so a config can't take the local network into the tunnel.
 - **Outside the tunnel, to the internet:** WireGuard's own packets and the lookup of the
   endpoint's name. Nothing else, also at boot and while the tunnel is down.
 - **IPv6** goes into the tunnel when the config has an IPv6 `Address`, and is closed otherwise.
@@ -72,8 +78,9 @@ minutes old; nothing gets out in the meantime either way. The service's log:
   into the tunnel.
 - **DNS:** the config's `DNS` servers, through the tunnel; without any, `1.1.1.1` and `9.9.9.9`
   through it. No DNS query goes to the local network, the router included.
-- **The time:** the box asks NTP (`pool.ntp.org`) through the tunnel. A clock far behind (no
-  power for weeks) is first moved up to the last handshake's time, or the server would refuse.
+- **The time:** the box asks NTP (`pool.ntp.org`) through the tunnel, and moves the clock by
+  more than a minute only when two servers agree. A clock far behind (no power for weeks) is
+  first moved up to the last handshake's time, or the server would refuse.
 - **The time zone** is not looked up (it would be the server's country): the last one stays, or
   write yours to `/storage/.config/tern-timezone`.
 
@@ -105,4 +112,5 @@ packages/tern/tern-wireguard/tests/e2e/run.sh                             # root
 The second runs the program, installed as the package does it, between network namespaces in a
 container with no network of its own: a box, a router that watches every packet the box sends,
 and a WireGuard server with an internet behind it. systemd and ConnMan are stood in for, so the
-units' ordering and ConnMan itself are only seen on a real box.
+units' ordering and ConnMan itself are only seen on a real box. The checks are in groups, run
+side by side in a container each (about a minute and a half); `run.sh files quiet` runs some.
