@@ -2179,6 +2179,16 @@ impl<S: EventSource> Shell<S> {
                 drop(password);
                 ssh(self, job);
             }
+            SetupRequest::WireGuardStatus { .. }
+            | SetupRequest::WireGuardImport { .. }
+            | SetupRequest::WireGuardSwitch { .. }
+            | SetupRequest::WireGuardRemove { .. } => self.send(
+                SetupEvent::WireGuard {
+                    id,
+                    status: Err(tern_api::setup::WireGuardError::Unavailable),
+                }
+                .into(),
+            ),
         }
     }
 

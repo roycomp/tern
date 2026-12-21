@@ -385,6 +385,7 @@ impl App {
                 | SetupEvent::Section { .. }
                 | SetupEvent::Done { .. }
                 | SetupEvent::Ssh { .. }
+                | SetupEvent::WireGuard { .. }
                 | SetupEvent::Refused { .. },
             ) => Vec::new(),
         }

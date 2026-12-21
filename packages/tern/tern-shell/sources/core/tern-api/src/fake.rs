@@ -63,7 +63,7 @@ use crate::playback::{Failure, Fallback, PlaybackEvent, PlaybackRequest, Session
 use crate::power::{PowerEvent, PowerRefusal, PowerRequest};
 use crate::settings::Snapshot;
 pub use crate::settings::fake::{FakeSettings, FakeTv};
-pub use crate::setup::fake::{FAKE_CODE, FAKE_URL, FakeSetup, fake_qr};
+pub use crate::setup::fake::{FAKE_CODE, FAKE_ENDPOINT, FAKE_URL, FakeSetup, fake_qr};
 use crate::setup::{SETUP_DONE, SetupEvent, SetupRequest};
 pub use crate::sources::fake::FakeSources;
 use crate::tv::TvEvent;
@@ -243,8 +243,9 @@ impl FakeCore {
         &self.setup
     }
 
-    /// The setup, for a test to move SSH's state ([`FakeSetup::set_ssh`]) or make its
-    /// requests fail ([`FakeSetup::fail_ssh`]).
+    /// The setup, for a test to move SSH's state ([`FakeSetup::set_ssh`]) or WireGuard's
+    /// ([`FakeSetup::wireguard_connects`], [`FakeSetup::set_wireguard`]), or make their
+    /// requests fail ([`FakeSetup::fail_ssh`], [`FakeSetup::fail_wireguard`]).
     pub fn setup_mut(&mut self) -> &mut FakeSetup {
         &mut self.setup
     }

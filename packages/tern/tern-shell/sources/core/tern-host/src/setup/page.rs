@@ -262,6 +262,7 @@ fn section_name(s: Section) -> &'static str {
         Section::Radarr => "Radarr",
         Section::Sonarr => "Sonarr",
         Section::Ssh => "SSH",
+        Section::WireGuard => "WireGuard",
     }
 }
 
@@ -326,6 +327,7 @@ pub(crate) fn notice(section: Section, result: &SectionResult) -> String {
         SectionResult::Refused(SectionRefusal::Ssh(e)) => {
             (false, format!("not done: {}.", ssh_words(e)))
         }
+        SectionResult::Refused(SectionRefusal::WireGuard(_)) => (false, "not done.".into()),
     };
     format!(
         "<p class={}>{what}: {text}</p>",

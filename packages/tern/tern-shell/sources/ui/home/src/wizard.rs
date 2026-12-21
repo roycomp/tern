@@ -253,6 +253,7 @@ pub fn section_name(s: Section) -> &'static str {
         Section::Radarr => "Radarr",
         Section::Sonarr => "Sonarr",
         Section::Ssh => "SSH",
+        Section::WireGuard => "WireGuard",
     }
 }
 
@@ -270,7 +271,9 @@ pub fn section_words(s: Section, r: Option<&SectionResult>) -> (Mark, String) {
     let app = match s {
         Section::Radarr => "Radarr",
         Section::Sonarr => "Sonarr",
-        Section::Sources | Section::Tmdb | Section::Mdblist | Section::Ssh => "the service",
+        Section::Sources | Section::Tmdb | Section::Mdblist | Section::Ssh | Section::WireGuard => {
+            "the service"
+        }
     };
     match r {
         None => (Mark::Waiting, "Not yet".to_string()),
@@ -290,6 +293,7 @@ pub fn section_words(s: Section, r: Option<&SectionResult>) -> (Mark, String) {
                 SectionRefusal::Invalid => "Not saved: Tern doesn't take that value".to_string(),
                 SectionRefusal::Sources(e) => format!("Not saved: {}", media::refusal(e)),
                 SectionRefusal::Ssh(e) => format!("Not saved: {}", ssh::error(e)),
+                SectionRefusal::WireGuard(_) => "Not saved: the phone's page says why".to_string(),
                 SectionRefusal::Mismatch => "Not saved: the two passwords differed".to_string(),
                 SectionRefusal::Failed => "Not saved: the box couldn't keep it".to_string(),
             },
@@ -634,6 +638,8 @@ impl Wizard {
                     (Wait::Finish, _) => {}
                 }
             }
+            // the wizard asks nothing of WireGuard
+            SetupEvent::WireGuard { .. } => {}
         }
         out
     }

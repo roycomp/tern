@@ -8,18 +8,30 @@
 //! with the image's password at first, as a new box is), its requests answered as the core
 //! answers them, a failure a test chooses ([`FakeSetup::fail_ssh`]). `setup.done` is a
 //! setting: the fake core keeps it with the other settings.
+//!
+//! WireGuard has no config at first. An import is refused as a test says
+//! ([`FakeSetup::refuse_wireguard`]; an empty text always, `NotAConfig`), else it is on and
+//! connecting to [`FAKE_ENDPOINT`]; it goes on to another state only when the test says so
+//! ([`FakeSetup::wireguard_connects`], [`FakeSetup::wireguard_fails`], or any status with
+//! [`FakeSetup::set_wireguard`]), which a UI sees when it asks again, as with the core.
+//! [`FakeSetup::fail_wireguard`] fails every request.
 
 use std::time::Duration;
 
 use super::{
     EndReason, QrMatrix, SESSION_FOR, Section, SectionResult, SetupError, SetupEvent, SetupId,
-    SetupRequest, SetupSession, SshError, SshPassword, SshStatus, check_ssh_password,
+    SetupRequest, SetupSession, SshError, SshPassword, SshStatus, WIREGUARD_CONFIG_MAX,
+    WireGuardConfig, WireGuardError, WireGuardProblem, WireGuardState, WireGuardStatus,
+    WireGuardTrouble, check_ssh_password,
 };
 
 /// The fake session's page address (an invented private address).
 pub const FAKE_URL: &str = "http://10.11.12.13:8377/setup?code=482916";
 /// Its code.
 pub const FAKE_CODE: &str = "482916";
+
+/// The server of every config the fake takes (an invented name).
+pub const FAKE_ENDPOINT: &str = "vpn.example.test:51820";
 
 /// [`FAKE_URL`] as Tern's encoder makes it (version 3, mask 2): tern-host's tests hold the
 /// two together.
@@ -76,6 +88,13 @@ pub struct FakeSetup {
     ssh_failure: Option<SshError>,
     /// Passwords set (the fake keeps none).
     passwords: u32,
+    wireguard: WireGuardStatus,
+    /// What every WireGuard request is answered with instead (none: done).
+    wireguard_failure: Option<WireGuardError>,
+    /// What an import is refused with (none: taken).
+    wireguard_refusal: Option<WireGuardProblem>,
+    /// Configs taken (the fake keeps none).
+    configs: u32,
 }
 
 impl Default for FakeSetup {
@@ -85,7 +104,7 @@ impl Default for FakeSetup {
 }
 
 impl FakeSetup {
-    /// No session; SSH on with the image's password.
+    /// No session; SSH on with the image's password; no WireGuard config.
     pub fn new() -> FakeSetup {
         FakeSetup {
             open: None,
@@ -95,6 +114,10 @@ impl FakeSetup {
             },
             ssh_failure: None,
             passwords: 0,
+            wireguard: WireGuardStatus::none(),
+            wireguard_failure: None,
+            wireguard_refusal: None,
+            configs: 0,
         }
     }
 
@@ -143,7 +166,60 @@ impl FakeSetup {
                     Ok(())
                 })]
             }
+            SetupRequest::WireGuardStatus { .. }
+            | SetupRequest::WireGuardImport { .. }
+            | SetupRequest::WireGuardSwitch { .. }
+            | SetupRequest::WireGuardRemove { .. } => vec![SetupEvent::WireGuard {
+                id,
+                status: self.wireguard_answer(r),
+            }],
         }
+    }
+
+    fn wireguard_answer(&mut self, r: &SetupRequest) -> Result<WireGuardStatus, WireGuardError> {
+        if let Some(e) = self.wireguard_failure {
+            return Err(e);
+        }
+        match r {
+            SetupRequest::WireGuardImport { config, .. } => {
+                let problem = match config.expose() {
+                    t if t.len() > WIREGUARD_CONFIG_MAX => Some(WireGuardProblem::TooBig),
+                    t if t.trim().is_empty() => Some(WireGuardProblem::NotAConfig),
+                    _ => self.wireguard_refusal,
+                };
+                if let Some(p) = problem {
+                    return Err(WireGuardError::Refused(p));
+                }
+                self.configs += 1;
+                self.wireguard = WireGuardStatus {
+                    config: WireGuardConfig::Ok,
+                    enabled: true,
+                    state: WireGuardState::Connecting,
+                    endpoint: Some(FAKE_ENDPOINT.into()),
+                    ..WireGuardStatus::none()
+                };
+            }
+            SetupRequest::WireGuardSwitch { on: true, .. } => {
+                match self.wireguard.config {
+                    WireGuardConfig::None => return Err(WireGuardError::NoConfig),
+                    WireGuardConfig::Invalid(p) => return Err(WireGuardError::Refused(p)),
+                    WireGuardConfig::Ok => {}
+                }
+                if !self.wireguard.enabled {
+                    self.wireguard.enabled = true;
+                    self.wireguard.state = WireGuardState::Connecting;
+                }
+            }
+            SetupRequest::WireGuardSwitch { on: false, .. } => {
+                self.wireguard.enabled = false;
+                self.wireguard.state = WireGuardState::Off;
+                self.wireguard.trouble = None;
+                self.wireguard.handshake = None;
+            }
+            SetupRequest::WireGuardRemove { .. } => self.wireguard = WireGuardStatus::none(),
+            _ => {}
+        }
+        Ok(self.wireguard.clone())
     }
 
     fn ssh_answer(
@@ -222,6 +298,47 @@ impl FakeSetup {
     /// What every SSH request is answered with from now on (none: done).
     pub fn fail_ssh(&mut self, failure: Option<SshError>) {
         self.ssh_failure = failure;
+    }
+
+    pub fn wireguard(&self) -> &WireGuardStatus {
+        &self.wireguard
+    }
+
+    /// WireGuard as the helper would now report it.
+    pub fn set_wireguard(&mut self, status: WireGuardStatus) {
+        self.wireguard = status;
+    }
+
+    /// The server answered `ago`: connected (nothing while it is off).
+    pub fn wireguard_connects(&mut self, ago: Duration) {
+        if self.wireguard.enabled {
+            self.wireguard.state = WireGuardState::Connected;
+            self.wireguard.trouble = None;
+            self.wireguard.handshake = Some(ago);
+        }
+    }
+
+    /// The tunnel can't come up, and why (nothing while it is off).
+    pub fn wireguard_fails(&mut self, trouble: WireGuardTrouble) {
+        if self.wireguard.enabled {
+            self.wireguard.state = WireGuardState::Failed;
+            self.wireguard.trouble = Some(trouble);
+        }
+    }
+
+    /// What every WireGuard request is answered with from now on (none: done).
+    pub fn fail_wireguard(&mut self, failure: Option<WireGuardError>) {
+        self.wireguard_failure = failure;
+    }
+
+    /// What an import is refused with from now on (none: taken).
+    pub fn refuse_wireguard(&mut self, problem: Option<WireGuardProblem>) {
+        self.wireguard_refusal = problem;
+    }
+
+    /// How many configs were taken (none is kept).
+    pub fn configs_imported(&self) -> u32 {
+        self.configs
     }
 
     /// How many passwords were set (none is kept).
@@ -314,6 +431,57 @@ mod tests {
                 id: SetupId(4),
                 status: Err(SshError::Failed)
             }]
+        );
+    }
+
+    #[test]
+    fn wireguard_connects_when_the_test_says_and_a_refusal_changes_nothing() {
+        let mut s = FakeSetup::new();
+        let ask = |s: &mut FakeSetup, r: SetupRequest| match s.request(&r).pop() {
+            Some(SetupEvent::WireGuard { id, status }) => {
+                assert_eq!(id, r.id());
+                status
+            }
+            other => panic!("wireguard: {other:?}"),
+        };
+        let status = SetupRequest::WireGuardStatus { id: SetupId(1) };
+        let import = |text: &str| SetupRequest::WireGuardImport {
+            id: SetupId(2),
+            config: SecretText::new(text),
+        };
+        let switch = |on| SetupRequest::WireGuardSwitch { id: SetupId(3), on };
+        assert_eq!(ask(&mut s, status.clone()), Ok(WireGuardStatus::none()));
+        assert_eq!(ask(&mut s, switch(true)), Err(WireGuardError::NoConfig));
+        assert_eq!(
+            ask(&mut s, import(" ")),
+            Err(WireGuardError::Refused(WireGuardProblem::NotAConfig))
+        );
+        s.refuse_wireguard(Some(WireGuardProblem::NotAllTraffic));
+        assert_eq!(
+            ask(&mut s, import("a config")),
+            Err(WireGuardError::Refused(WireGuardProblem::NotAllTraffic))
+        );
+        assert_eq!(s.wireguard(), &WireGuardStatus::none());
+        s.refuse_wireguard(None);
+        let now = ask(&mut s, import("a config")).expect("taken");
+        assert_eq!((now.enabled, now.state), (true, WireGuardState::Connecting));
+        assert_eq!(now.endpoint.as_deref(), Some(FAKE_ENDPOINT));
+        assert_eq!(s.configs_imported(), 1);
+        s.wireguard_connects(Duration::from_secs(4));
+        let now = ask(&mut s, status.clone()).expect("status");
+        assert_eq!(now.state, WireGuardState::Connected);
+        assert_eq!(now.handshake, Some(Duration::from_secs(4)));
+        s.wireguard_fails(WireGuardTrouble::NoHandshake);
+        assert!(ask(&mut s, status.clone()).expect("status").blocking());
+        let now = ask(&mut s, switch(false)).expect("off");
+        assert_eq!((now.config, now.enabled), (WireGuardConfig::Ok, false));
+        assert_eq!((now.state, now.trouble), (WireGuardState::Off, None));
+        s.fail_wireguard(Some(WireGuardError::Unavailable));
+        assert_eq!(ask(&mut s, status), Err(WireGuardError::Unavailable));
+        s.fail_wireguard(None);
+        assert_eq!(
+            ask(&mut s, SetupRequest::WireGuardRemove { id: SetupId(4) }),
+            Ok(WireGuardStatus::none())
         );
     }
 }

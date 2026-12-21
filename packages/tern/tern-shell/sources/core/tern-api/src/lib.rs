@@ -80,7 +80,8 @@ pub enum Request {
     Library(LibraryRequest),
     /// The media sources: the list, a source added, changed or removed.
     Sources(SourcesRequest),
-    /// Setting the box up: the phone's setup session, whether the box is set up, SSH.
+    /// Setting the box up: the phone's setup session, whether the box is set up, SSH,
+    /// WireGuard.
     Setup(SetupRequest),
 }
 
@@ -280,6 +281,8 @@ mod tests {
         plain::<setup::SetupSession>();
         plain::<setup::QrMatrix>();
         plain::<setup::SshStatus>();
+        plain::<setup::WireGuardStatus>();
+        plain::<setup::WireGuardError>();
         let r: Request = SetupRequest::Start {
             id: setup::SetupId(1),
         }

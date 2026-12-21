@@ -789,6 +789,7 @@ impl Server {
             Section::Radarr => self.arr(form, Service::Radarr),
             Section::Sonarr => self.arr(form, Service::Sonarr),
             Section::Ssh => Some(self.ssh(form)),
+            Section::WireGuard => None,
         };
         let notice = match result {
             None => "<p>Nothing to save.</p>".to_string(),

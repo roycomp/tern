@@ -2,16 +2,16 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! Setting the box up (docs/decisions/0017-phone-setup-first-boot-and-ssh.md): the setup
-//! page a phone opens while a UI's setup screen is up, whether the box is set up yet, and
-//! SSH's choice.
+//! page a phone opens while a UI's setup screen is up, whether the box is set up yet, SSH's
+//! choice, and WireGuard (docs/decisions/0020-wireguard-for-the-whole-box.md).
 //!
 //! # Asking and being answered
 //!
 //! A UI asks with a [`SetupRequest`] under an id of its own minting ([`SetupId`], a new one
 //! each time). Each is answered once, under its id: [`SetupEvent::Started`],
-//! [`SetupEvent::Done`] or [`SetupEvent::Ssh`] by its kind, or [`SetupEvent::Refused`] with
-//! why ([`SetupError`]; nothing was done then). The SSH requests' refusals come in
-//! [`SetupEvent::Ssh`] (its `status` an `Err`).
+//! [`SetupEvent::Done`], [`SetupEvent::Ssh`] or [`SetupEvent::WireGuard`] by its kind, or
+//! [`SetupEvent::Refused`] with why ([`SetupError`]; nothing was done then). The SSH and the
+//! WireGuard requests' refusals come in their own events (the `status` an `Err`).
 //!
 //! # The setup session (point 1)
 //!
@@ -30,8 +30,8 @@
 //!
 //! While it is open, each section the phone saves is told as [`SetupEvent::Section`]: which
 //! ([`Section`]) and how it went ([`SectionResult`]), never a value. A section is saved by the
-//! same paths as a UI's own requests (the settings, the media sources' files, the SSH
-//! helper), so the settings' and the sources' own events follow as usual
+//! same paths as a UI's own requests (the settings, the media sources' files, SSH's and
+//! WireGuard's helpers), so the settings' and the sources' own events follow as usual
 //! ([`crate::settings::SettingsEvent::Changed`] with `by: None`,
 //! [`crate::sources::SourcesEvent::Changed`]).
 //!
@@ -58,6 +58,13 @@
 //! checked as the helper checks it ([`check_ssh_password`]: a UI may call it as the user
 //! types); it crosses as a [`SecretText`], which no `Debug` shows, and the core never keeps,
 //! logs or gives one back.
+//!
+//! # WireGuard (ADR-0020)
+//!
+//! [`SetupRequest::WireGuardStatus`], [`SetupRequest::WireGuardImport`],
+//! [`SetupRequest::WireGuardSwitch`] and [`SetupRequest::WireGuardRemove`], each answered
+//! [`SetupEvent::WireGuard`]. The state moves by itself, and a UI that shows it asks again:
+//! [`wireguard`]'s comment.
 
 use std::time::Duration;
 
@@ -67,6 +74,12 @@ use crate::sources::SourcesError;
 /// The fake's part, for a UI's tests: behind the `fake` feature (`crate::fake`).
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+pub mod wireguard;
+
+pub use wireguard::{
+    WIREGUARD_ASK_EVERY, WIREGUARD_CONFIG_MAX, WireGuardConfig, WireGuardError, WireGuardProblem,
+    WireGuardState, WireGuardStatus, WireGuardTrouble,
+};
 
 /// The setup page's port, open only while a session is.
 pub const SETUP_PORT: u16 = 8377;
@@ -133,16 +146,19 @@ pub enum Section {
     Sonarr,
     /// SSH on or off, root's password.
     Ssh,
+    /// WireGuard's config given, on or off, removed.
+    WireGuard,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Sources,
         Section::Tmdb,
         Section::Mdblist,
         Section::Radarr,
         Section::Sonarr,
         Section::Ssh,
+        Section::WireGuard,
     ];
 }
 
@@ -150,10 +166,11 @@ impl Section {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SectionResult {
     /// Saved, and checked: TMDB answered with the key, the instance answered with its key as
-    /// itself, SSH's helper did it.
+    /// itself, SSH's helper did it, WireGuard was switched or removed.
     Saved,
     /// Saved, with nothing to check now: MDBList's key, a key or an address cleared, a
-    /// media source (mounted at its first access: the sources' states follow).
+    /// media source (mounted at its first access: the sources' states follow), a WireGuard
+    /// config (kept and connecting: [`SetupRequest::WireGuardStatus`] tells when it is up).
     SavedUnchecked,
     /// Saved, but the check failed.
     CheckFailed(CheckFailure),
@@ -182,6 +199,8 @@ pub enum SectionRefusal {
     Sources(SourcesError),
     /// SSH's helper refused or failed.
     Ssh(SshError),
+    /// WireGuard's config refused, or its helper failed.
+    WireGuard(WireGuardError),
     /// The two passwords typed differ.
     Mismatch,
     /// The core couldn't keep it (a file couldn't be written; the core too busy to take it).
@@ -287,6 +306,16 @@ pub enum SetupRequest {
     SshSwitch { id: SetupId, on: bool },
     /// Root's new password: [`SetupEvent::Ssh`].
     SshPassword { id: SetupId, password: SecretText },
+    /// WireGuard's status: [`SetupEvent::WireGuard`]. Asked again every
+    /// [`WIREGUARD_ASK_EVERY`] while a UI shows it.
+    WireGuardStatus { id: SetupId },
+    /// A config's text (`wg-quick`'s format), in place of the one kept: checked, kept,
+    /// switched on and connecting: [`SetupEvent::WireGuard`].
+    WireGuardImport { id: SetupId, config: SecretText },
+    /// WireGuard on or off (the config kept): [`SetupEvent::WireGuard`].
+    WireGuardSwitch { id: SetupId, on: bool },
+    /// Off, and the config deleted: [`SetupEvent::WireGuard`].
+    WireGuardRemove { id: SetupId },
 }
 
 impl SetupRequest {
@@ -298,7 +327,11 @@ impl SetupRequest {
             | SetupRequest::Again { id }
             | SetupRequest::SshStatus { id }
             | SetupRequest::SshSwitch { id, .. }
-            | SetupRequest::SshPassword { id, .. } => *id,
+            | SetupRequest::SshPassword { id, .. }
+            | SetupRequest::WireGuardStatus { id }
+            | SetupRequest::WireGuardImport { id, .. }
+            | SetupRequest::WireGuardSwitch { id, .. }
+            | SetupRequest::WireGuardRemove { id } => *id,
         }
     }
 }
@@ -324,6 +357,11 @@ pub enum SetupEvent {
     Ssh {
         id: SetupId,
         status: Result<SshStatus, SshError>,
+    },
+    /// WireGuard as it is now, or why the request wasn't done.
+    WireGuard {
+        id: SetupId,
+        status: Result<WireGuardStatus, WireGuardError>,
     },
     /// A request refused, and why (`Start`, `End`, `Finish`, `Again`).
     Refused { id: SetupId, error: SetupError },
@@ -364,12 +402,18 @@ mod tests {
     }
 
     #[test]
-    fn no_password_shows_in_a_request_s_debug() {
+    fn no_password_or_config_shows_in_a_request_s_debug() {
         let r = SetupRequest::SshPassword {
             id: SetupId(1),
             password: SecretText::new("hunter2hunter2"),
         };
         assert!(!format!("{r:?}").contains("hunter2"));
+        let r = SetupRequest::WireGuardImport {
+            id: SetupId(2),
+            config: SecretText::new("[Interface]\nPrivateKey = not-a-real-key"),
+        };
+        let shown = format!("{r:?}");
+        assert!(!shown.contains("PrivateKey") && !shown.contains("not-a-real"));
     }
 
     #[test]

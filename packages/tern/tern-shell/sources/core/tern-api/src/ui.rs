@@ -51,7 +51,7 @@ use crate::plane::{Plane, PlaneEvent};
 use crate::playback::{PlaybackEvent, PlaybackRequest, Refusal};
 use crate::power::{PowerEvent, PowerRefusal};
 use crate::settings::{self, SettingsEvent, Snapshot};
-use crate::setup::{SetupError, SetupEvent, SetupRequest, SshError};
+use crate::setup::{SetupError, SetupEvent, SetupRequest, SshError, WireGuardError};
 use crate::sources::{SourcesError, SourcesEvent};
 use crate::{CoreEvent, Request};
 
@@ -354,6 +354,13 @@ fn refused(request: Request, shares: Option<&Path>) -> CoreEvent {
             | SetupRequest::SshPassword { id, .. } => SetupEvent::Ssh {
                 id,
                 status: Err(SshError::Backlog),
+            },
+            SetupRequest::WireGuardStatus { id }
+            | SetupRequest::WireGuardImport { id, .. }
+            | SetupRequest::WireGuardSwitch { id, .. }
+            | SetupRequest::WireGuardRemove { id } => SetupEvent::WireGuard {
+                id,
+                status: Err(WireGuardError::Backlog),
             },
             SetupRequest::Start { id }
             | SetupRequest::End { id }

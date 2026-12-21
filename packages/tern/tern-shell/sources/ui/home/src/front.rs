@@ -1828,6 +1828,11 @@ fn setup_word(r: &tern_api::setup::SetupRequest) -> &'static str {
         R::SshSwitch { on: true, .. } => "SSH on",
         R::SshSwitch { on: false, .. } => "SSH off",
         R::SshPassword { .. } => "a new SSH password",
+        R::WireGuardStatus { .. } => "WireGuard's status",
+        R::WireGuardImport { .. } => "a WireGuard config",
+        R::WireGuardSwitch { on: true, .. } => "WireGuard on",
+        R::WireGuardSwitch { on: false, .. } => "WireGuard off",
+        R::WireGuardRemove { .. } => "WireGuard's config removed",
     }
 }
 
@@ -1842,6 +1847,7 @@ fn setup_news(e: &tern_api::setup::SetupEvent) -> String {
         E::Section { section, result } => format!("{section:?} saved: {result:?}"),
         E::Done { done, .. } => format!("set up: {done}"),
         E::Ssh { status, .. } => format!("SSH: {status:?}"),
+        E::WireGuard { status, .. } => format!("WireGuard: {status:?}"),
         E::Refused { error, .. } => format!("refused: {error:?}"),
     }
 }
