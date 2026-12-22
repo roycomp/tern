@@ -54,8 +54,9 @@ Tern", "Splash screens"), for the CEC wake `tern-sleep`'s own description (the d
   dependencies. The route goes in `docs/workflows/build.md`, where every other agent looks for
   it; a lasting choice also goes to the caller for an ADR.
 - **The front end** (ADR-0011, point 5): the build option `TERN_UI` names the front end the
-  binary is built with: `text` (the default, the core's own text UI in
-  `sources/core/tern-text-ui`) or a GPU UI under `sources/ui/`. Nothing is chosen or loaded at
+  binary is built with: `home` (the default, also when set empty: Tern's Home UI) or another
+  GPU UI under `sources/ui/`, or `text` (the core's own text UI in
+  `sources/core/tern-text-ui`, the minimal image). Nothing is chosen or loaded at
   run time. Mesa (LibreELEC's `mesa`: EGL, GLES, GBM) goes into `tern-shell`'s
   `PKG_DEPENDS_TARGET` only when `TERN_UI` names a GPU UI; a text-UI image carries none of it
   (about 17 MB unpacked). Write the option, how it is set and what it brings into

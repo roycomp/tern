@@ -7,11 +7,12 @@ requests as the user worded them are in [requests.md](requests.md). Older handof
 ## The checkpoint
 
 The tag `v0.1` (local until the user pushes it) marks the state to come back to: `git switch -c
-from-v0.1 v0.1`, then `TERN_UI=home make image`. The box's image of 2026-12-22 is built from it.
+from-v0.1 v0.1`, then `TERN_UI=home make image` (at the tag the default was still the text UI;
+on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is built from it.
 
 ## Tern today
 
-- Boots into `tern-shell` with Home (`TERN_UI=home`): library, playback, Explore, requests to Radarr and
+- Boots into `tern-shell` with Home (`make image`'s default; `TERN_UI=text` for the text UI): library, playback, Explore, requests to Radarr and
   Sonarr, Settings, setup from a phone. An update goes through the gate (`tools/tern/pi.sh update`).
 - WireGuard for the whole box ([how to](workflows/wireguard.md), [ADR-0020](decisions/0020-wireguard-for-the-whole-box.md)):
   on the box, off, no config given yet.

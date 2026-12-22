@@ -67,8 +67,8 @@ draw), and blurs from the backdrop. The frame is held until that draw has finish
 
 ### 5. Which front end, and what happens when it fails
 
-- The build option `TERN_UI` names the front end (`text` by default); it decides the
-  dependency on Mesa.
+- The build option `TERN_UI` names the front end (`text` by default; `home` since 2026-12-22,
+  ADR-0011, point 5); it decides the dependency on Mesa.
 - The GPU UI is built not to fail: no panic on data, a late or lost GPU job gives a frame
   up, never the UI. The text UI is the net under it. A GPU-UI image keeps it (ADR-0011's
   open point 2, settled so); if the GPU front end fails to start, or fails repeatedly,

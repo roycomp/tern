@@ -48,8 +48,9 @@ matches. Everything below is written for `TERN_MDBLIST_KEY`; do the same for `TE
 
 ## Pick the image
 
-The newest `target/Tern-*.img.gz` unless the caller names one. The name ends in the short
-commit it was built from. Compare it with `git log -1 --format=%h` and say if the image is
+The newest `target/Tern-*.img.gz` unless the caller names one (say which front end it is,
+check 15: a `-text` one may be newest beside `-home` ones). The name holds the short commit it
+was built from, before the front end. Compare it with `git log -1 --format=%h` and say if the image is
 older than HEAD, or was built from a dirty tree.
 
 ## Tools without root
@@ -120,8 +121,9 @@ line it printed):
     `.tar` finds nothing, but both carry the key: say it is a personal image, not to be
     shared.
 15. **Mesa and the front end:** which front end the image was built with (`TERN_UI`, default
-    `text`; the caller says, or `docs/workflows/build.md` says where it is set). For a GPU-UI
-    image, Mesa's libraries are in `sys/usr/lib/` (`libEGL.so.1`, `libGLESv2.so.2`,
+    `home`; the name ends in it, `-home` or `-text`, and `sys/usr/share/tern-shell/tern-ui`
+    names every one but `text`; `docs/workflows/build.md`, "The front end"). The name, that
+    file and what the caller asked for must agree. For a GPU-UI image, Mesa's libraries are in `sys/usr/lib/` (`libEGL.so.1`, `libGLESv2.so.2`,
     `libgbm.so.1`, `libgallium-*.so`, `gbm/dri_gbm.so`) and `tern-shell` loads
     `libEGL`, `libGLESv2` and `libgbm` at run time, so its `NEEDED` doesn't list them
     (`docs/workflows/build.md`, "The front end"). For a text-UI image none

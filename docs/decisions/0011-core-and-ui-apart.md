@@ -56,7 +56,8 @@ V3D driver can sample the decoder's frames; release builds abort on a panic.
 4. **The text UI is the core's own front end** and the reference use of the API. It is
    built on `tern-api` only, like any UI, and lives with the core.
 5. **Chosen at build time.** The binary names its front end by a build option (`TERN_UI`,
-   default `text`); nothing is loaded or swapped at run time.
+   default `text`; `home` since 2026-12-22, the user: `make image` builds Tern with its UI, the
+   core's alone by an option); nothing is loaded or swapped at run time.
 6. **Tied off on the UI's side.** The API lets a UI set every policy and setting the core
    has. A UI that doesn't offer one to the user either leaves the core's default or pins a
    value when it starts; neither needs a core edit.

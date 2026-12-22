@@ -20,12 +20,12 @@ PKG_TOOLCHAIN="manual"
 
 # The front end the program is built with (docs/decisions/0011-core-and-ui-apart.md,
 # point 5; docs/workflows/build.md, "The front end"): TERN_UI, from the environment or the
-# gitignored build-options; text unless set. Each value is one case arm: the
+# gitignored build-options; home unless set (or set empty). Each value is one case arm: the
 # workspace's binaries built and put in /usr/bin, and what the image needs for them. A new
 # value also goes into the check in tools/tern/libreelec.sh (write_options), where its
 # error shows: LibreELEC plans a build reading each package.mk with its output hidden, so
 # the die below is a backstop.
-# text: the core's text UI, nothing more in the image.
+# text: the core's text UI, nothing more in the image (the minimal one).
 # spike: also tern-gpu-spike, the GPU test program run once per boot by its unit
 # (docs/decisions/0012-gpu-prerequisites.md, point 6), and LibreELEC's mesa, unchanged:
 # EGL, GLES and GBM for v3d and vc4, from projects/RPi/options (OPENGLES="mesa",
@@ -43,11 +43,11 @@ PKG_TOOLCHAIN="manual"
 # "The audit tool"). Unset or no, the package is as without the option.
 # TERN_AUDIT_BEFORE=<absolute path> (only with TERN_AUDIT=yes): also an earlier commit's
 # measuring tool, already built for the Pi, as /usr/bin/tern-home-audit-before.
-PKG_TERN_UI="${TERN_UI:-text}"
+PKG_TERN_UI="${TERN_UI:-home}"
 PKG_TERN_AUDIT="${TERN_AUDIT:-no}"
 PKG_TERN_AUDIT_BEFORE="${TERN_AUDIT_BEFORE:-}"
 PKG_TERN_BINS="tern-shell"
-# cargo's feature arguments, for a front end other than the default (text)
+# cargo's feature arguments, for a front end other than Cargo's own default (the text UI)
 PKG_TERN_FEATURES=""
 case "${PKG_TERN_UI}" in
   text) ;;

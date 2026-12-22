@@ -77,7 +77,8 @@ defaults there, and Tern's generated options refuse it.
   - The file moved here from `.libreelec/options` on 2026-12-18; a file left at the old
     place stops the build (`write_options` in `tools/tern/libreelec.sh`) rather than be
     ignored without a word.
-- Output in `target/`, named `Tern-RPi5.aarch64-<version>`:
+- Output in `target/`, named `Tern-RPi5.aarch64-<version>-<front end>` (`-home`, `-text`;
+  [The front end](#the-front-end-tern_ui)):
   - `….img.gz` (+ `.sha256`): the **SD card image**, for a fresh install.
   - `….tar` (+ `.sha256`): the **update file**, for an installed system.
   - `….kernel` / `….system`: intermediate files, not needed.
@@ -270,16 +271,24 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
 `TERN_UI` names the front end `tern-shell` is built with
 ([ADR-0011](../decisions/0011-core-and-ui-apart.md), point 5;
 [ADR-0012](../decisions/0012-gpu-prerequisites.md)); nothing is chosen at run time. Set it in
-the environment (`TERN_UI=spike make image`) or in the gitignored `build-options`, which
-wins over the environment; unset, it is `text`. Any other value stops the build
-(`TERN_UI: text, spike, probe or home`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
+the environment (`TERN_UI=text make image`) or in the gitignored `build-options`, which
+wins over the environment. Unset or empty, it is `home`: a plain `make image` builds Tern
+with its Home UI, and `TERN_UI=text make image` the minimal one (until 2026-12-22 the
+default was `text`). Any other value stops the build (`TERN_UI: text, spike, probe or
+home`). A change rebuilds `tern-shell` (its `PKG_STAMP`). Every image's and update's name
+ends in its front end.
+
+```
+make image                  # Home
+TERN_UI=text make image     # the core's text UI, no Mesa
+```
 
 | `TERN_UI` | What the image gets |
 |---|---|
-| `text` (default) | The core's text UI. No Mesa: not built, not installed. No `/usr/share/tern-shell/tern-ui`. |
+| `text` | The core's text UI. No Mesa: not built, not installed. No `/usr/share/tern-shell/tern-ui`. `-text` at the end of the image's and the update's names. |
 | `spike` | As `text`, plus the GPU test program (ADR-0012, point 6): `/usr/bin/tern-gpu-spike` (crate `sources/ui/tern-gpu-spike`; it links only libc and loads Mesa's libEGL, libGLESv2 and libgbm at run time), its unit `tern-gpu-spike.service` (enabled, `tern.target.wants`), LibreELEC's `mesa`, `/usr/share/tern-shell/tern-ui` (`TERN_UI=spike`), and `-spike` at the end of the image's and the update's names. |
 | `probe` | As `text` (the text `tern-shell` is the one `tern-shell.service` runs), plus `tern-shell` built a second time with the GPU probe front end (`--no-default-features --features probe`, crate `sources/ui/probe`), `/usr/bin/tern-shell-probe`, its unit `tern-gpu-probe.service` (enabled, `tern.target.wants`), LibreELEC's `mesa`, `/usr/share/tern-shell/tern-ui` (`TERN_UI=probe`), and `-probe` at the end of the names. |
-| `home` | `tern-shell` with Home (crate `sources/ui/home`, the GPU front end) as its only front end (`--no-default-features --features home`): no text UI in the image. `/usr/bin/tern-shell` loads Mesa's libEGL and libGLESv2 at run time (it links neither). LibreELEC's `mesa`, the drop-in `tern-shell.service.d/home.conf` (Mesa's shader cache), `/usr/share/tern-shell/tern-ui` (`TERN_UI=home`), and `-home` at the end of the names. No spike or probe unit. |
+| `home` (default) | `tern-shell` with Home (crate `sources/ui/home`, the GPU front end) as its only front end (`--no-default-features --features home`): no text UI in the image. `/usr/bin/tern-shell` loads Mesa's libEGL and libGLESv2 at run time (it links neither). LibreELEC's `mesa`, the drop-in `tern-shell.service.d/home.conf` (Mesa's shader cache), `/usr/share/tern-shell/tern-ui` (`TERN_UI=home`), and `-home` at the end of the names. No spike or probe unit. |
 
 - **Mesa** is LibreELEC's recipe, unchanged, a dependency of `tern-shell` only for a GPU
   front end. Tern sets no option for it: `projects/RPi/options` already has
@@ -314,8 +323,9 @@ wins over the environment; unset, it is `text`. Any other value stops the build
   `/storage/.cache`.
 - **Which front end an image has:** `/usr/share/tern-shell/tern-ui` in it (`TERN_UI=<value>`)
   for anything but `text`, absent in a text image; and the file names in `target/`
-  (`Tern-RPi5.aarch64-…-spike.img.gz`, `…-spike.tar`; LibreELEC's `IMAGE_SUFFIX`, set by
-  the generated `libreelec/.libreelec/options`). `/etc/os-release` is the same for both.
+  (`Tern-RPi5.aarch64-…-home.img.gz`, `…-text.tar`, …; LibreELEC's `IMAGE_SUFFIX`, set by
+  the generated `libreelec/.libreelec/options`). `/etc/os-release` is the same for all. A
+  `target/` name without a suffix is a text image built before 2026-12-22.
 - **Another GPU UI** is one more case arm in `tern-shell`'s `package.mk`, as `home`: its
   `tern-shell` feature in `PKG_TERN_FEATURES` (or its own binaries in `PKG_TERN_BINS`),
   `mesa` in `PKG_DEPENDS_TARGET`; and its name in the check of the
@@ -329,12 +339,12 @@ wins over the environment; unset, it is `text`. Any other value stops the build
 
 `TERN_AUDIT=yes` (environment or `build-options`; unset or `no` by default) adds Home's
 measuring tool to a `home` image, to measure the UI's speed and pixel identity on the Pi 5's own
-GPU (V3D). Only with `TERN_UI=home`: with another front end, or a value other than `yes` or
+GPU (V3D). Only with `TERN_UI=home` (the default): with another front end, or a value other than `yes` or
 `no`, every command stops with a message (`write_options` in `tools/tern/libreelec.sh`, and
 the package's `die`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
 
 ```
-TERN_UI=home TERN_AUDIT=yes make image
+TERN_AUDIT=yes make image
 ```
 
 - **What it adds:** `tern-shell` is built once more, `cargo test --release --no-run --lib

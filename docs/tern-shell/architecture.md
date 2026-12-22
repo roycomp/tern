@@ -855,8 +855,9 @@ Decided, for later steps:
 
 The core starts the front end the binary names on a thread of its own, `ui`, and calls
 `Ui::run(start, core, plane)` there. `tern-host` depends on no front end. A build has exactly
-one front end, a Cargo feature of `tern-shell` (`text` by default; the package's `TERN_UI`
-passes `--no-default-features --features <name>`, one name): the binary declares its front
+one front end, a Cargo feature of `tern-shell` (Cargo's default is `text`, for development; an
+image's is `home`: for it the package's `TERN_UI` passes `--no-default-features --features
+<name>`, one name): the binary declares its front
 ends in one list (`front_ends!` in `src/main.rs`), and a build with none, or with two, stops
 with a compile error that says so. The contract:
 

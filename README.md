@@ -34,15 +34,15 @@ You need a Linux machine with LibreELEC's build dependencies (see its `README.md
 fetched) and plenty of disk space; the first build takes hours, later ones minutes.
 
 ```sh
-TERN_UI=home make image
+make image                  # Tern with its Home screen
+TERN_UI=text make image     # the minimal one: the core's text front end, no GPU libraries
 ```
 
-`TERN_UI=home` builds Tern with its GPU home screen; plain `make image` builds the minimal
-text front end. The image (`.img.gz`, for a fresh SD card) and the update file (`.tar`) land
-in `target/`.
+The image (`.img.gz`, for a fresh SD card) and the update file (`.tar`) land in `target/`,
+their names ending in the front end (`-home`, `-text`).
 
 Optional: a gitignored `build-options` file at the repository root presets settings in the
-image (`TERN_UI`, the TMDB and MDBList keys, Radarr's and Sonarr's addresses and keys, the
+image (`TERN_UI`, which there wins over the environment, the TMDB and MDBList keys, Radarr's and Sonarr's addresses and keys, the
 shares, the audio language). Anything left empty is set on the box instead. **An image
 built with keys is personal: don't share it.**
 

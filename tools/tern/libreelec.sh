@@ -377,10 +377,11 @@ fi
 if [ -f \"${repo}/build-options\" ]; then
   . \"${repo}/build-options\"
 fi
-# The front end, TERN_UI (from the environment or the developer's options): the values of
-# tern-shell's package.mk, which says what each brings. Checked here too, where the error
-# shows: LibreELEC plans a build reading each package.mk with its output hidden.
-case \"\${TERN_UI:-text}\" in
+# The front end, TERN_UI (from the environment or the developer's options; Home when unset
+# or empty): the values of tern-shell's package.mk, which says what each brings. Checked here
+# too, where the error shows: LibreELEC plans a build reading each package.mk with its output
+# hidden.
+case \"\${TERN_UI:-home}\" in
   text | spike | probe | home) ;;
   *) die \"TERN_UI: text, spike, probe or home (docs/workflows/build.md, The front end)\" ;;
 esac
@@ -388,19 +389,17 @@ esac
 case \"\${TERN_AUDIT:-no}\" in
   no) ;;
   yes)
-    [ \"\${TERN_UI:-text}\" = \"home\" ] ||
+    [ \"\${TERN_UI:-home}\" = \"home\" ] ||
       die \"TERN_AUDIT=yes needs TERN_UI=home (docs/workflows/build.md, The audit tool)\"
     ;;
   *) die \"TERN_AUDIT: yes or no (docs/workflows/build.md, The audit tool)\" ;;
 esac
-# an image with another front end than text is named after it: Tern-…-spike.img.gz,
-# Tern-…-probe.img.gz, Tern-…-home.img.gz; with the audit tool, …-home-audit.img.gz
-if [ \"\${TERN_UI:-text}\" != \"text\" ]; then
-  case \"-\${IMAGE_SUFFIX}-\" in
-    *\"-\${TERN_UI}-\"*) ;;
-    *) IMAGE_SUFFIX=\"\${IMAGE_SUFFIX:+\${IMAGE_SUFFIX}-}\${TERN_UI}\" ;;
-  esac
-fi
+# every image is named after its front end, so that no two can be confused:
+# Tern-…-home.img.gz, -text, -spike, -probe; with the audit tool, …-home-audit.img.gz
+case \"-\${IMAGE_SUFFIX}-\" in
+  *\"-\${TERN_UI:-home}-\"*) ;;
+  *) IMAGE_SUFFIX=\"\${IMAGE_SUFFIX:+\${IMAGE_SUFFIX}-}\${TERN_UI:-home}\" ;;
+esac
 if [ \"\${TERN_AUDIT:-no}\" = \"yes\" ]; then
   case \"-\${IMAGE_SUFFIX}-\" in
     *\"-audit-\"*) ;;
