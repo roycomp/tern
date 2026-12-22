@@ -952,3 +952,8 @@ After trying image `bac9910-home`:
 - "Also once these changes are in place, wrap up any remaining loose ends on the things we've done
   (don't start any new tasks), then run a review on the outstanding commits and checkpoint/tag the
   topmost commit as v0.1 so it's easy to find and get back to if things go wrong further down the line."
+
+## 2026-12-22 — No personal information pushed, ever; the image
+
+- "Check the commit history and the whole repo for any private information that is not ignored. Make sure
+  no personal info ever gets pushed. Then build the image and install it."
