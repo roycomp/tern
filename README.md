@@ -42,8 +42,8 @@ The image (`.img.gz`, for a fresh SD card) and the update file (`.tar`) land in 
 their names ending in the front end (`-home`, `-text`).
 
 Optional: a gitignored `build-options` file at the repository root presets settings in the
-image (`TERN_UI`, which there wins over the environment, the TMDB and MDBList keys, Radarr's and Sonarr's addresses and keys, the
-shares, the audio language). Anything left empty is set on the box instead. **An image
+image (`TERN_UI`, which there wins over the environment, the TMDB, MDBList and
+OpenSubtitles keys, Radarr's and Sonarr's addresses and keys, the shares, the audio language). Anything left empty is set on the box instead. **An image
 built with keys is personal: don't share it.**
 
 More: [docs/workflows/build.md](docs/workflows/build.md).
@@ -69,8 +69,9 @@ change the password (the wizard offers to) if SSH stays on.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming and
 rental availability is provided by JustWatch through TMDB. Ratings are provided by
-[MDBList](https://mdblist.com/). Each service needs your own free API key (TMDB is
-required, MDBList optional), and their terms apply: Tern is for personal, non-commercial
+[MDBList](https://mdblist.com/), subtitles found online by
+[OpenSubtitles.com](https://www.opensubtitles.com/). Each service needs your own free API key
+(TMDB is required, the others optional), and their terms apply: Tern is for personal, non-commercial
 use.
 
 ## Licence

@@ -296,22 +296,24 @@ post_install() {
     chmod 0644 ${INSTALL}/usr/share/tern-shell/defaults.conf
   fi
 
-  # The service keys: TERN_TMDB_KEY, TERN_MDBLIST_KEY, TERN_RADARR_KEY and TERN_SONARR_KEY
-  # in the gitignored build-options, written to /usr/share/tern-shell/keys.conf (mode 0600,
-  # root's in the image) as library.tmdb_key=, library.mdblist_key=, radarr.api_key= and
+  # The service keys: TERN_TMDB_KEY, TERN_MDBLIST_KEY, TERN_OPENSUBTITLES_KEY,
+  # TERN_RADARR_KEY and TERN_SONARR_KEY in the gitignored build-options, written to
+  # /usr/share/tern-shell/keys.conf (mode 0600, root's in the image) as library.tmdb_key=,
+  # library.mdblist_key=, library.opensubtitles_key=, radarr.api_key= and
   # sonarr.api_key=<value>, only the ones set; no file when none is. The program reads it as
   # the starting values of those secret settings (docs/decisions/0013-the-library.md,
-  # 0015-requests-to-radarr-and-sonarr.md). An image built with a key is personal,
+  # 0015-requests-to-radarr-and-sonarr.md, 0021-subtitles-found-online.md). An image built
+  # with a key is personal,
   # for its owner only (docs/workflows/build.md, "Options"). A value is never printed:
   # tracing (set -x) is off (above) before any is read and back on at the end, a refused value
   # is not named, and it is written by the printf builtin, quoted, so no character
   # in it is special.
   # a control character (a newline) would start another line, another setting
-  if [[ "${TERN_TMDB_KEY}${TERN_MDBLIST_KEY}${TERN_RADARR_KEY}${TERN_SONARR_KEY}" = *[[:cntrl:]]* ]]; then
-    die "TERN_TMDB_KEY, TERN_MDBLIST_KEY, TERN_RADARR_KEY, TERN_SONARR_KEY: one line each, no control characters"
+  if [[ "${TERN_TMDB_KEY}${TERN_MDBLIST_KEY}${TERN_OPENSUBTITLES_KEY}${TERN_RADARR_KEY}${TERN_SONARR_KEY}" = *[[:cntrl:]]* ]]; then
+    die "TERN_TMDB_KEY, TERN_MDBLIST_KEY, TERN_OPENSUBTITLES_KEY, TERN_RADARR_KEY, TERN_SONARR_KEY: one line each, no control characters"
   fi
   rm -f "${keys}"
-  if [ -n "${TERN_TMDB_KEY}${TERN_MDBLIST_KEY}${TERN_RADARR_KEY}${TERN_SONARR_KEY}" ]; then
+  if [ -n "${TERN_TMDB_KEY}${TERN_MDBLIST_KEY}${TERN_OPENSUBTITLES_KEY}${TERN_RADARR_KEY}${TERN_SONARR_KEY}" ]; then
     # created 0600, then written: never readable by others
     mkdir -p ${INSTALL}/usr/share/tern-shell
       install -m 0600 /dev/null "${keys}"
@@ -320,6 +322,9 @@ post_install() {
       fi
       if [ -n "${TERN_MDBLIST_KEY}" ]; then
         printf 'library.mdblist_key=%s\n' "${TERN_MDBLIST_KEY}" >>"${keys}"
+      fi
+      if [ -n "${TERN_OPENSUBTITLES_KEY}" ]; then
+        printf 'library.opensubtitles_key=%s\n' "${TERN_OPENSUBTITLES_KEY}" >>"${keys}"
       fi
       if [ -n "${TERN_RADARR_KEY}" ]; then
         printf 'radarr.api_key=%s\n' "${TERN_RADARR_KEY}" >>"${keys}"

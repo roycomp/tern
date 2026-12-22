@@ -56,6 +56,9 @@ defaults there, and Tern's generated options refuse it.
     box's `/storage/.config/tern-shell.conf` fixes it. No systemd drop-in is written. Like
     the shares, it is written at install (`post_install`), so it shows in an image, not in
     `install_pkg/`.
+  - `TERN_OPENSUBTITLES_KEY="…"`: the app key for "Get more subs…"
+    ([ADR-0021](../decisions/0021-subtitles-found-online.md)), written as the next two, as
+    `library.opensubtitles_key`. An account there is set on the box only.
   - `TERN_TMDB_KEY="…"` and `TERN_MDBLIST_KEY="…"`: the library's keys for TMDB and
     MDBList ([ADR-0013](../decisions/0013-the-library.md)). Either or both set,
     `tern-shell`'s recipe writes `/usr/share/tern-shell/keys.conf` (mode 600, root's), one
