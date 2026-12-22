@@ -63,7 +63,7 @@ pub mod status;
 pub mod tracks;
 
 use status::{Decoding, Media, Output, Progress};
-use tracks::{AudioState, SubtitleMode, SubtitleState, TrackId};
+use tracks::{AudioState, SubtitleMode, SubtitleState, SubtitleTrack, TrackId};
 
 /// A playback session's id, minted by the UI (a new one at each [`PlaybackRequest::Open`]);
 /// every later request and every event about the file name it.
@@ -224,6 +224,12 @@ pub enum PlaybackEvent {
         session: SessionId,
         subtitles: SubtitleState,
     },
+    /// The file's subtitle tracks are these now, in place of [`Media::subtitles`]: one was got
+    /// online ([`crate::subtitles`]). The tracks there before keep their ids.
+    SubtitleTracks {
+        session: SessionId,
+        tracks: Vec<SubtitleTrack>,
+    },
     /// The answer to [`PlaybackRequest::Progress`].
     Progress {
         session: SessionId,
@@ -255,6 +261,7 @@ impl PlaybackEvent {
             | PlaybackEvent::Output { session, .. }
             | PlaybackEvent::Audio { session, .. }
             | PlaybackEvent::Subtitles { session, .. }
+            | PlaybackEvent::SubtitleTracks { session, .. }
             | PlaybackEvent::Progress { session, .. }
             | PlaybackEvent::Ended { session, .. } => *session,
             PlaybackEvent::Refused { request, .. } => request.session(),
@@ -460,6 +467,10 @@ mod tests {
                     failed: None,
                     chosen_by: tracks::ChosenBy::Core,
                 },
+            },
+            PlaybackEvent::SubtitleTracks {
+                session: s,
+                tracks: fake::sample_media("Film.mkv").subtitles,
             },
             PlaybackEvent::Progress {
                 session: s,

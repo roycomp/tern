@@ -54,7 +54,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 49] = [
+pub const PAGE: [Entry; 52] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -149,6 +149,24 @@ pub const PAGE: [Entry; 49] = [
     // the library's (TMDB), under Kodi's Media › Library
     entry("library.tmdb_key", "Media", "Library", "TMDB key"),
     entry("library.mdblist_key", "Media", "Library", "MDBList key"),
+    entry(
+        "library.opensubtitles_key",
+        "Media",
+        "Library",
+        "OpenSubtitles key",
+    ),
+    entry(
+        "library.opensubtitles_user",
+        "Media",
+        "Library",
+        "OpenSubtitles user name",
+    ),
+    entry(
+        "library.opensubtitles_password",
+        "Media",
+        "Library",
+        "OpenSubtitles password",
+    ),
     entry(
         "library.language",
         "Media",

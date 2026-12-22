@@ -872,6 +872,11 @@ impl Player {
             PlaybackEvent::Output { output, .. } => self.facts.output = Some(output),
             PlaybackEvent::Audio { audio, .. } => self.facts.audio = Some(audio),
             PlaybackEvent::Subtitles { subtitles, .. } => self.facts.subtitles = Some(subtitles),
+            PlaybackEvent::SubtitleTracks { tracks, .. } => {
+                if let Some(m) = &mut self.facts.media {
+                    m.subtitles = tracks;
+                }
+            }
             PlaybackEvent::Progress { progress, .. } => {
                 if progress.state != PlayState::Opening && self.phase != PlayState::Opening {
                     self.phase = progress.state;

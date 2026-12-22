@@ -62,6 +62,8 @@ enum Shape {
     Languages,
     /// A key (`library.tmdb_key`).
     Secret,
+    /// A password: a key of which nothing is shown (`library.opensubtitles_password`).
+    Password,
     /// TMDB's language (`library.language`), with its default.
     Locale(&'static str),
     /// The time zone (`interface.time_zone`): empty by default (automatic).
@@ -90,7 +92,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 52] = {
+const BOX: [Row; 55] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -204,6 +206,24 @@ const BOX: [Row; 52] = {
             "library.mdblist_key",
             None,
             Shape::Secret,
+            Some(Applies::Now),
+        ),
+        (
+            "library.opensubtitles_key",
+            None,
+            Shape::Secret,
+            Some(Applies::Now),
+        ),
+        (
+            "library.opensubtitles_user",
+            None,
+            Shape::Plain,
+            Some(Applies::Now),
+        ),
+        (
+            "library.opensubtitles_password",
+            None,
+            Shape::Password,
             Some(Applies::Now),
         ),
         (
@@ -752,6 +772,13 @@ impl FakeSettings {
                 let v = shown(self.secrets.get(key));
                 (Kind::Secret, v.clone(), v)
             }
+            Shape::Password => {
+                let v = Value::Secret {
+                    set: self.secrets.get(key).is_some_and(|p| !p.is_empty()),
+                    last4: String::new(),
+                };
+                (Kind::Secret, v.clone(), v)
+            }
             Shape::Locale(default) => {
                 let v = match user {
                     Some(Value::Text(v)) => v,
@@ -866,6 +893,12 @@ impl FakeSettings {
                     });
                 }
                 self.user.insert(key, value.clone());
+            }
+            (Kind::Secret, Value::Text(t)) if row.2 == Shape::Password => {
+                if t.chars().count() > 200 || t.trim() != t || t.chars().any(char::is_control) {
+                    return Err(Refusal::Invalid);
+                }
+                self.secrets.insert(key, t.clone());
             }
             (Kind::Secret, Value::Text(t)) => {
                 let t = t.trim();
@@ -1055,6 +1088,7 @@ impl FakeSettings {
                 | Shape::Choice(..)
                 | Shape::Languages
                 | Shape::Secret
+                | Shape::Password
                 | Shape::Locale(_)
                 | Shape::TimeZone
                 | Shape::Region
@@ -1069,7 +1103,7 @@ impl FakeSettings {
         let row = self.open(key)?;
         if row.0 == MODES {
             self.modes_off = None;
-        } else if row.2 == Shape::Secret {
+        } else if matches!(row.2, Shape::Secret | Shape::Password) {
             self.secrets.remove(row.0);
         } else {
             let before = self.user.remove(row.0);
@@ -1172,7 +1206,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 52);
+        assert_eq!(s.settings.len(), 55);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

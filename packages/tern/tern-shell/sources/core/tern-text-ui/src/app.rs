@@ -388,6 +388,8 @@ impl App {
                 | SetupEvent::WireGuard { .. }
                 | SetupEvent::Refused { .. },
             ) => Vec::new(),
+            // the search for subtitles online: asked for by no screen yet
+            CoreEvent::Subtitles(_) => Vec::new(),
         }
     }
 
@@ -532,6 +534,11 @@ impl App {
             PlaybackEvent::Audio { audio, .. } => self.facts.audio = Some(audio),
             PlaybackEvent::Subtitles { subtitles, .. } => {
                 self.facts.subtitles = Some(subtitles);
+            }
+            PlaybackEvent::SubtitleTracks { tracks, .. } => {
+                if let Some(m) = &mut self.facts.media {
+                    m.subtitles = tracks;
+                }
             }
             PlaybackEvent::Progress { progress, .. } => {
                 self.sampled = Some((progress, now));
@@ -1358,7 +1365,8 @@ mod tests {
                 | Request::Power(_)
                 | Request::Library(_)
                 | Request::Sources(_)
-                | Request::Setup(_) => None,
+                | Request::Setup(_)
+                | Request::Subtitles(_) => None,
             })
             .collect()
     }
@@ -2423,7 +2431,8 @@ mod tests {
             | Request::Power(_)
             | Request::Library(_)
             | Request::Sources(_)
-            | Request::Setup(_) => {
+            | Request::Setup(_)
+            | Request::Subtitles(_) => {
                 panic!("not a playback request")
             }
         };

@@ -147,6 +147,7 @@ impl Recorder {
             | PlaybackEvent::Output { .. }
             | PlaybackEvent::Audio { .. }
             | PlaybackEvent::Subtitles { .. }
+            | PlaybackEvent::SubtitleTracks { .. }
             | PlaybackEvent::Progress { .. }
             | PlaybackEvent::Refused { .. } => None,
         }

@@ -14,7 +14,7 @@ use tern_api::playback::status::{
 };
 use tern_api::playback::tracks::{
     AudioState, AudioTrack, Bitstream, Delivery, NotDecoded, NotPassed, Playable, SubtitleFailure,
-    SubtitleSelection, SubtitleState, SubtitleTrack,
+    SubtitleOrigin, SubtitleSelection, SubtitleState, SubtitleTrack,
 };
 use tern_api::playback::{End, Failure, FailureKind, Fallback, Refusal};
 
@@ -368,7 +368,8 @@ pub fn subtitle_item(t: &SubtitleTrack) -> (String, String) {
     for (on, what) in [
         (t.flags.forced, "forced"),
         (t.flags.hearing_impaired, "SDH"),
-        (t.external, "beside the file"),
+        (t.origin == SubtitleOrigin::Beside, "beside the file"),
+        (t.origin == SubtitleOrigin::Online, "got online"),
         (!t.playable, "can't be shown"),
     ] {
         if on {

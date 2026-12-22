@@ -32,8 +32,8 @@
 //! pass between the UI and its plane, never through the link.
 //!
 //! The fakes (`fake::FakeCore`, which stands in for the core in a UI's tests, and its parts,
-//! `FakeSessions`, `FakeSettings`, `FakeTv`, `FakeSources`, `FakeSetup`) are behind the feature `fake`, which a crate
-//! enables only for its tests and examples, as a dev-dependency (`tern-api = { path = …,
+//! `FakeSessions`, `FakeSettings`, `FakeTv`, `FakeSources`, `FakeSetup`, `FakeSubtitles`) are
+//! behind the feature `fake`, which a crate enables only for its tests and examples, as a dev-dependency (`tern-api = { path = …,
 //! features = ["fake"] }` under `[dev-dependencies]`): no fake is compiled into the program,
 //! and the layering test (core/tern-core/tests/layering.rs) fails a normal dependency, or a
 //! feature of a crate's own, that enables it.
@@ -50,6 +50,7 @@ pub mod power;
 pub mod settings;
 pub mod setup;
 pub mod sources;
+pub mod subtitles;
 pub mod tv;
 pub mod ui;
 
@@ -61,6 +62,7 @@ pub use power::{PowerEvent, PowerRequest};
 pub use settings::{SettingsEvent, SettingsRequest};
 pub use setup::{SetupEvent, SetupRequest};
 pub use sources::{SourcesEvent, SourcesRequest};
+pub use subtitles::{SubtitlesEvent, SubtitlesRequest};
 pub use tv::TvEvent;
 
 /// What a UI asks of the core, by area. None is answered at once: the outcome comes as a
@@ -83,6 +85,8 @@ pub enum Request {
     /// Setting the box up: the phone's setup session, whether the box is set up, SSH,
     /// WireGuard.
     Setup(SetupRequest),
+    /// Subtitles found online: whether and in which languages, a search for a file playing.
+    Subtitles(SubtitlesRequest),
 }
 
 impl From<BrowseRequest> for Request {
@@ -121,6 +125,18 @@ impl From<SetupRequest> for Request {
     }
 }
 
+impl From<SubtitlesRequest> for Request {
+    fn from(r: SubtitlesRequest) -> Request {
+        Request::Subtitles(r)
+    }
+}
+
+impl From<SubtitlesEvent> for CoreEvent {
+    fn from(e: SubtitlesEvent) -> CoreEvent {
+        CoreEvent::Subtitles(e)
+    }
+}
+
 impl From<SetupEvent> for CoreEvent {
     fn from(e: SetupEvent) -> CoreEvent {
         CoreEvent::Setup(e)
@@ -154,6 +170,8 @@ pub enum CoreEvent {
     Sources(SourcesEvent),
     /// The setup's answers, the phone's sections saved, the session's end.
     Setup(SetupEvent),
+    /// Subtitles found online: a search's steps and its end.
+    Subtitles(SubtitlesEvent),
 }
 
 impl From<InputEvent> for CoreEvent {

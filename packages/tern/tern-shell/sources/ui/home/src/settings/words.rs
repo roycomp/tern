@@ -57,7 +57,7 @@ pub const NETWORK: &str = "Network";
 #[cfg(test)]
 pub const LIBREELEC: &str = "LibreELEC: ";
 
-const PLACES: [Place; 49] = [
+const PLACES: [Place; 52] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -143,6 +143,24 @@ const PLACES: [Place; 49] = [
     // the library's (TMDB), where the old library settings were
     at("library.tmdb_key", "Media", "Library", "TMDB key"),
     at("library.mdblist_key", "Media", "Library", "MDBList key"),
+    at(
+        "library.opensubtitles_key",
+        "Media",
+        "Library",
+        "OpenSubtitles key",
+    ),
+    at(
+        "library.opensubtitles_user",
+        "Media",
+        "Library",
+        "OpenSubtitles user name",
+    ),
+    at(
+        "library.opensubtitles_password",
+        "Media",
+        "Library",
+        "OpenSubtitles password",
+    ),
     at("library.language", "Media", "Library", "Language of titles"),
     at("library.adult", "Media", "Library", "Include adult titles"),
     at("library.backdrop_size", "Media", "Library", "Backdrop size"),

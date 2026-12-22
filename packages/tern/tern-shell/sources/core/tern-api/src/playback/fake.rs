@@ -38,10 +38,12 @@ use super::status::{
 };
 use super::tracks::{
     AudioState, AudioTrack, Bitstream, ChosenBy, Delivery, ForcedTrack, Layout, NotDecoded,
-    Playable, SubtitleMode, SubtitleSelection, SubtitleState, SubtitleTrack, TrackFlags, TrackId,
+    Playable, SubtitleMode, SubtitleOrigin, SubtitleSelection, SubtitleState, SubtitleTrack,
+    TrackFlags, TrackId,
 };
 use super::{ChapterStep, FailureKind};
 use super::{End, Failure, Fallback, PlaybackEvent, PlaybackRequest, Refusal, SessionId};
+use crate::subtitles::{Content, Language};
 
 /// How long the fake player takes to open a file.
 pub const OPEN_TIME: Duration = Duration::from_millis(400);
@@ -424,6 +426,46 @@ impl FakeSessions {
         }
     }
 
+    /// A subtitle got online for the current session's file, its track made and shown as the
+    /// core does it: the list with it, then what shows. Its id; none when the session isn't
+    /// current or its file hasn't opened.
+    pub fn add_subtitles(
+        &mut self,
+        session: SessionId,
+        language: &Language,
+        content: Content,
+        release: &str,
+    ) -> Option<(TrackId, Vec<PlaybackEvent>)> {
+        let current = self.current.as_mut().filter(|c| c.session == session)?;
+        let f = current.file.as_mut()?;
+        let audio = f.media.audio.iter().map(|t| t.id.0);
+        let subs = f.media.subtitles.iter().map(|t| t.id.0);
+        let id = TrackId(audio.chain(subs).max().unwrap_or(0) + 1);
+        f.media.subtitles.push(SubtitleTrack {
+            language: language.tag(),
+            language_code: Some(language.code.clone()),
+            title: release.into(),
+            flags: TrackFlags {
+                forced: content == Content::ForcedOnly,
+                ..TrackFlags::default()
+            },
+            origin: SubtitleOrigin::Online,
+            ..subtitle(id.0, "subrip", false)
+        });
+        f.subtitles = subtitle_state(SubtitleSelection::Track(id), ChosenBy::Request);
+        let events = vec![
+            PlaybackEvent::SubtitleTracks {
+                session,
+                tracks: f.media.subtitles.clone(),
+            },
+            PlaybackEvent::Subtitles {
+                session,
+                subtitles: f.subtitles,
+            },
+        ];
+        Some((id, events))
+    }
+
     /// The player has opened the current file: what the file is and how it plays, then
     /// `Started`; then it carries out what was asked meanwhile, in order. Nothing when no file
     /// is opening.
@@ -690,7 +732,7 @@ fn subtitle(id: u32, codec: &str, pictures: bool) -> SubtitleTrack {
         language_code: Some("eng".into()),
         title: String::new(),
         flags: TrackFlags::default(),
-        external: false,
+        origin: SubtitleOrigin::Stream,
         playable: true,
     }
 }
@@ -951,6 +993,7 @@ mod tests {
                 PlaybackEvent::Output { .. } => "output",
                 PlaybackEvent::Audio { .. } => "audio",
                 PlaybackEvent::Subtitles { .. } => "subtitles",
+                PlaybackEvent::SubtitleTracks { .. } => "subtitle tracks",
                 PlaybackEvent::Started { .. } => "started",
                 PlaybackEvent::Opening { .. }
                 | PlaybackEvent::Paused { .. }

@@ -104,6 +104,14 @@
 //!   when it is long enough to spare them). A UI sets one with [`SettingsRequest::Set`] and
 //!   [`Value::Text`] (the key; empty for none, which also hides the image's); `Reset` goes back
 //!   to the image's key, if it carries one. A UI shows a key masked, and never logs it.
+//! - `library.opensubtitles_key`: OpenSubtitles.com's app key, which searching for subtitles
+//!   online needs ([`crate::subtitles`]; docs/decisions/0021-subtitles-found-online.md), a
+//!   [`Kind::Secret`] as those are.
+//! - `library.opensubtitles_user`, `library.opensubtitles_password`: an account with it,
+//!   optional, both or neither: it raises how many subtitles a day it gives. The name is a
+//!   text ([`TextRule::Plain`], empty for none); the password a [`Kind::Secret`] whose
+//!   [`Value::Secret`] never has its last characters: any text without control characters or a
+//!   space at either end, at most 200 characters.
 //! - `library.language`: TMDB's language for titles, overviews and pictures
 //!   ([`TextRule::Locale`], `en-US` by default).
 //! - `library.adult`: TMDB's adult titles in its answers (off by default).

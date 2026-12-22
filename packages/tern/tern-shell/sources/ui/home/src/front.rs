@@ -544,6 +544,8 @@ impl Front {
             }
             // the core's own policies answer the TV
             CoreEvent::Tv(_) => {}
+            // the search for subtitles online: asked for by no screen yet
+            CoreEvent::Subtitles(_) => {}
             CoreEvent::Sources(e) => {
                 if self.home.on_sources(e, now) {
                     self.dirty = true;

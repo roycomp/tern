@@ -1862,6 +1862,7 @@ fn fact(e: &PlaybackEvent) -> Option<&'static str> {
         PlaybackEvent::Output { .. } => Some("output"),
         PlaybackEvent::Audio { .. } => Some("audio"),
         PlaybackEvent::Subtitles { .. } => Some("subtitles"),
+        PlaybackEvent::SubtitleTracks { .. } => Some("subtitle tracks"),
         PlaybackEvent::Progress { .. } => Some("progress"),
         PlaybackEvent::Opening { .. }
         | PlaybackEvent::Started { .. }
@@ -3468,6 +3469,7 @@ fn the_ui_starts_with_the_places_and_the_settings_and_hears_each_kind_in_order()
         Next::Event(CoreEvent::Library(_)) => "library",
         Next::Event(CoreEvent::Sources(_)) => "sources",
         Next::Event(CoreEvent::Setup(_)) => "setup",
+        Next::Event(CoreEvent::Subtitles(_)) => "subtitles",
         Next::Plane(PlaneEvent::Ready) => "ready",
         Next::Plane(PlaneEvent::Redraw) => "redraw",
         Next::Stop => "stop",

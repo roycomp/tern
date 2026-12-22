@@ -464,9 +464,10 @@ impl Probe {
             | CoreEvent::Settings(_)
             | CoreEvent::Power(_)
             | CoreEvent::Library(_)
-            // the probe asks nothing of the media sources nor of the setup
+            // the probe asks nothing of the media sources, the setup nor subtitles online
             | CoreEvent::Sources(_)
-            | CoreEvent::Setup(_) => {}
+            | CoreEvent::Setup(_)
+            | CoreEvent::Subtitles(_) => {}
             CoreEvent::Tv(tv) => self.say(&format!("tv: {tv:?}")),
             CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {
                 self.walk.on_listed(id, &listing);
@@ -485,7 +486,8 @@ impl Probe {
             | PlaybackEvent::Paused { .. }
             | PlaybackEvent::Resumed { .. }
             | PlaybackEvent::Audio { .. }
-            | PlaybackEvent::Subtitles { .. } => {}
+            | PlaybackEvent::Subtitles { .. }
+            | PlaybackEvent::SubtitleTracks { .. } => {}
             PlaybackEvent::Media { media, .. } => self.on_media(&media, now),
             PlaybackEvent::Decoding { decoding, .. } => {
                 let how = match decoding {

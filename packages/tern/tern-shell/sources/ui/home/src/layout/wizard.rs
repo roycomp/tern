@@ -56,7 +56,7 @@ const PHONE_BUTTONS_Y: f32 = PANE_Y + PANE_H - 64.0 - BUTTON_H;
 /// Under the code: a heading, then the page's sections a row each, their results in a
 /// column at `SECTION_WORDS`. As many rows as [`Section::ALL`] has fit above the buttons.
 const SECTIONS_TOP: f32 = PANE_Y + 500.0;
-const SECTION_PITCH: f32 = 35.0;
+const SECTION_PITCH: f32 = 32.0;
 const SECTION_WORDS: f32 = 250.0;
 const _: () = assert!(
     SECTIONS_TOP + 36.0 + Section::ALL.len() as f32 * SECTION_PITCH <= PHONE_BUTTONS_Y,

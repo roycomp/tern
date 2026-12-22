@@ -135,6 +135,30 @@ fn key_section(p: &mut String, d: &PageData, code: &str, name: &str, title: &str
     );
 }
 
+fn opensubtitles_section(p: &mut String, d: &PageData, code: &str) {
+    p.push_str(&form(code, "opensubtitles"));
+    p.push_str(&format!(
+        "<fieldset><legend>OpenSubtitles.com (optional)</legend>\
+<p>For getting more subtitles from the player. Key now: {}</p>",
+        d.secret("library.opensubtitles_key")
+    ));
+    p.push_str(&input("New key", "key", "", ""));
+    p.push_str("<label><input type=checkbox name=clear value=1> Remove the key</label>");
+    p.push_str("<p>With an account there, more subtitles a day (optional):</p>");
+    p.push_str(&input(
+        "User name (empty: no account)",
+        "user",
+        &d.text("library.opensubtitles_user"),
+        "",
+    ));
+    p.push_str(&format!(
+        "<label>Password <small>({}; empty keeps it)</small>\
+<input type=password name=password autocomplete=new-password></label>\
+<button>Save</button></fieldset></form>",
+        d.secret("library.opensubtitles_password")
+    ));
+}
+
 fn arr_section(p: &mut String, d: &PageData, code: &str, name: &str, title: &str) {
     p.push_str(&form(code, name));
     p.push_str(&format!("<fieldset><legend>{title} (optional)</legend>"));
@@ -471,6 +495,7 @@ fn section_name(s: Section) -> &'static str {
         Section::Sources => "Media sources",
         Section::Tmdb => "TMDB key",
         Section::Mdblist => "MDBList key",
+        Section::OpenSubtitles => "OpenSubtitles",
         Section::Radarr => "Radarr",
         Section::Sonarr => "Sonarr",
         Section::Ssh => "SSH",
@@ -569,6 +594,7 @@ shown again, only whether they are set. Everything can be changed later in Setti
         "MDBList key (optional)",
         "library.mdblist_key",
     );
+    opensubtitles_section(&mut p, d, code);
     arr_section(&mut p, d, code, "radarr", "Radarr");
     arr_section(&mut p, d, code, "sonarr", "Sonarr");
     ssh_section(&mut p, d, code);

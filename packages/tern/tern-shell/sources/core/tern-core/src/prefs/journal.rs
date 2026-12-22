@@ -73,7 +73,10 @@ pub(super) fn describe(p: &Prefs) -> String {
             Lock::Auto => "auto".into(),
             Lock::Info => "detected".into(),
             Lock::Open if p.store.get(d.key).is_some() => "store".into(),
-            Lock::Open if d.shape == Shape::Secret && p.keys.get(d.key).is_some() => {
+            Lock::Open
+                if matches!(d.shape, Shape::Secret | Shape::Password)
+                    && p.keys.get(d.key).is_some() =>
+            {
                 "image's keys".into()
             }
             Lock::Open if p.image.get(d.key).is_some() => "image".into(),
@@ -167,7 +170,7 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
             }
         }
         // never a key's text, nor any part of it
-        (Shape::Secret, key) => {
+        (Shape::Secret | Shape::Password, key) => {
             if p.secret(key).is_some() {
                 "set".into()
             } else {
@@ -185,6 +188,9 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
         }
         (Shape::Text(super::TextRule::Plain), key) => {
             if p.plain_text(key).is_empty() {
+                if key == super::LIBRARY_OPENSUBTITLES_USER {
+                    return "not set".into();
+                }
                 "the first".into()
             } else {
                 "set".into()

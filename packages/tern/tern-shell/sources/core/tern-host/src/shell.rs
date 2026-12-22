@@ -60,6 +60,7 @@ use tern_api::setup::{
     EndReason, SetupError, SetupEvent, SetupId, SetupRequest, SshError, WireGuardError,
 };
 use tern_api::sources::{SCAN_AFTER, SourcesError, SourcesEvent, SourcesRequest};
+use tern_api::subtitles::{FindError, SubtitlesEvent, SubtitlesRequest};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
@@ -1373,6 +1374,7 @@ impl<S: EventSource> Shell<S> {
             && let Some(media) = api::media(&status)
         {
             told.media = true;
+            told.subtitle_tracks = media.subtitles.len();
             out.push(PlaybackEvent::Media {
                 session,
                 media: Box::new(media),
@@ -1403,6 +1405,14 @@ impl<S: EventSource> Shell<S> {
             if let Some(a) = audio.filter(|a| !audio_waits && told.audio.as_ref() != Some(a)) {
                 told.audio = Some(a);
                 out.push(PlaybackEvent::Audio { session, audio: a });
+            }
+            // the list before what shows of it, so a UI knows the track
+            if status.subtitle_list.len() > told.subtitle_tracks {
+                told.subtitle_tracks = status.subtitle_list.len();
+                out.push(PlaybackEvent::SubtitleTracks {
+                    session,
+                    tracks: api::subtitle_tracks(&status),
+                });
             }
             let subtitles = status.subtitle.as_ref().map(api::subtitle_state);
             if let Some(s) =
@@ -2138,6 +2148,45 @@ impl<S: EventSource> Shell<S> {
             Request::Library(r) => self.library_request(r, now),
             Request::Sources(r) => self.sources_request(&r, now),
             Request::Setup(r) => self.setup_request(r, now),
+            Request::Subtitles(r) => self.subtitles_request(r),
+        }
+    }
+
+    /// A UI's request about subtitles online (`tern_api::subtitles`).
+    fn subtitles_request(&mut self, r: SubtitlesRequest) {
+        match r {
+            SubtitlesRequest::Offer { id } => {
+                let offer = crate::subtitles::offer(&self.settings.prefs().online_subtitles());
+                self.send(SubtitlesEvent::Offer { id, offer }.into());
+            }
+            SubtitlesRequest::Find { id, session, .. } => {
+                if self.sessions.current() != Some(session) {
+                    let refusal = tern_api::subtitles::Refusal::NotCurrent;
+                    self.send(
+                        SubtitlesEvent::Refused {
+                            request: r,
+                            refusal,
+                        }
+                        .into(),
+                    );
+                    return;
+                }
+                let error = match self.settings.prefs().online_subtitles().key {
+                    None => FindError::NoKey,
+                    // the search isn't there yet
+                    Some(_) => FindError::Service,
+                };
+                self.send(
+                    SubtitlesEvent::Found {
+                        id,
+                        session,
+                        result: Err(error),
+                    }
+                    .into(),
+                );
+            }
+            // nothing runs
+            SubtitlesRequest::Cancel { .. } => {}
         }
     }
 
@@ -2298,9 +2347,12 @@ impl<S: EventSource> Shell<S> {
     /// What the setup page shows: the services' settings as a UI sees them (keys only as
     /// set or not), and the sources.
     fn setup_view(&mut self) -> crate::setup::page::PageData {
-        const KEYS: [&str; 6] = [
+        const KEYS: [&str; 9] = [
             tern_core::prefs::LIBRARY_TMDB_KEY,
             tern_core::prefs::LIBRARY_MDBLIST_KEY,
+            tern_core::prefs::LIBRARY_OPENSUBTITLES_KEY,
+            tern_core::prefs::LIBRARY_OPENSUBTITLES_USER,
+            tern_core::prefs::LIBRARY_OPENSUBTITLES_PASSWORD,
             tern_core::prefs::RADARR_URL,
             tern_core::prefs::RADARR_API_KEY,
             tern_core::prefs::SONARR_URL,

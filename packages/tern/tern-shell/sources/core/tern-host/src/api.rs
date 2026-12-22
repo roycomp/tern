@@ -673,6 +673,11 @@ fn audio_track(t: &status::AudioTrackInfo) -> api_tracks::AudioTrack {
     }
 }
 
+/// The file's subtitle tracks as the player has them now.
+pub(crate) fn subtitle_tracks(st: &status::PlayerStatus) -> Vec<api_tracks::SubtitleTrack> {
+    st.subtitle_list.iter().map(subtitle_track).collect()
+}
+
 fn subtitle_track(s: &subtitle::SubtitleStream) -> api_tracks::SubtitleTrack {
     api_tracks::SubtitleTrack {
         id: track_id(s.index),
@@ -690,7 +695,11 @@ fn subtitle_track(s: &subtitle::SubtitleStream) -> api_tracks::SubtitleTrack {
             commentary: false,
             descriptions: false,
         },
-        external: s.external,
+        origin: match (s.online, s.external) {
+            (true, _) => api_tracks::SubtitleOrigin::Online,
+            (false, true) => api_tracks::SubtitleOrigin::Beside,
+            (false, false) => api_tracks::SubtitleOrigin::Stream,
+        },
         playable: s.decodable,
     }
 }
@@ -1602,7 +1611,8 @@ mod tests {
             | CoreEvent::Power(_)
             | CoreEvent::Library(_)
             | CoreEvent::Sources(_)
-            | CoreEvent::Setup(_) => None,
+            | CoreEvent::Setup(_)
+            | CoreEvent::Subtitles(_) => None,
         };
         assert_eq!(strip(first), strip(second));
     }

@@ -11,7 +11,8 @@
 //! 4. `TERN_*` environment variables: test overrides that win when set (validly), shown as
 //!    fixed by configuration.
 //!
-//! The library's keys (`library.tmdb_key`, `library.mdblist_key`: [`Shape::Secret`]) have a
+//! The library's keys (`library.tmdb_key`, `library.mdblist_key`, `library.opensubtitles_key`,
+//! `library.opensubtitles_password`: [`Shape::Secret`], [`Shape::Password`]) have a
 //! layer of their own under the store instead of the image's defaults: the image's keys file
 //! (`store::KEYS_PATH`, written at build time from the developer's options), set with
 //! [`Prefs::with_keys`]. A key is never shown: a UI gets whether it is set and its last 4
@@ -114,6 +115,13 @@ pub const NETWORK_WAIT_AT_BOOT: &str = "network.wait_at_boot";
 pub const LIBRARY_TMDB_KEY: &str = "library.tmdb_key";
 /// The library's MDBList key (ratings, a later step); a secret.
 pub const LIBRARY_MDBLIST_KEY: &str = "library.mdblist_key";
+/// OpenSubtitles.com's app key, which searching for subtitles online needs
+/// (docs/decisions/0021-subtitles-found-online.md); a secret.
+pub const LIBRARY_OPENSUBTITLES_KEY: &str = "library.opensubtitles_key";
+/// The name of the optional account there; never in the journal.
+pub const LIBRARY_OPENSUBTITLES_USER: &str = "library.opensubtitles_user";
+/// Its password ([`valid_password`]); a secret, nothing of it shown.
+pub const LIBRARY_OPENSUBTITLES_PASSWORD: &str = "library.opensubtitles_password";
 /// The language of titles, overviews and pictures, as TMDB takes it (`en-US`, `de-DE`, `fr`).
 pub const LIBRARY_LANGUAGE: &str = "library.language";
 /// TMDB's adult titles in its search answers: off by default.
@@ -240,6 +248,15 @@ fn arr_key_of(key: &str) -> Option<&'static str> {
 /// "no key".
 pub fn valid_secret(v: &str) -> bool {
     v.len() <= MAX_SECRET && v.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The longest password taken, in characters.
+pub const MAX_PASSWORD: usize = 200;
+
+/// Whether `v` can be a password: any text on one line without control characters, no space at
+/// either end (the store keeps none), at most [`MAX_PASSWORD`] characters; empty is none.
+pub fn valid_password(v: &str) -> bool {
+    v.chars().count() <= MAX_PASSWORD && v.trim() == v && !v.chars().any(char::is_control)
 }
 
 /// What a UI is shown of a key: whether it is set and its last 4 characters (empty when it
@@ -387,6 +404,30 @@ impl Default for LibraryPrefs {
             explore_region: String::new(),
             english_only: true,
         }
+    }
+}
+
+/// What the search for subtitles online takes from the settings. Its `Debug` never shows a key,
+/// a name or a password.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct OnlineSubtitles {
+    /// The app key; none: no search.
+    pub key: Option<String>,
+    /// The account's name and password, when both are set.
+    pub account: Option<(String, String)>,
+    /// The user's languages, ISO 639-2/T, earliest first, each once: the subtitles' then the
+    /// audio's.
+    pub languages: Vec<String>,
+}
+
+impl std::fmt::Debug for OnlineSubtitles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = |on: bool| if on { "set" } else { "not set" };
+        f.debug_struct("OnlineSubtitles")
+            .field("key", &set(self.key.is_some()))
+            .field("account", &set(self.account.is_some()))
+            .field("languages", &self.languages)
+            .finish()
     }
 }
 
@@ -658,6 +699,9 @@ enum Shape {
     Info,
     /// A key: the store's value, else the keys file's; never shown.
     Secret,
+    /// A password: as a key, with other characters taken ([`valid_password`]) and not even its
+    /// last ones shown.
+    Password,
 }
 
 /// One of Tern's settings: its key, what it is.
@@ -693,7 +737,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 54] = [
+const DEFS: [Def; 57] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -900,6 +944,28 @@ const DEFS: [Def; 54] = [
         LIBRARY_MDBLIST_KEY,
         None,
         Shape::Secret,
+        None,
+        Some(Applies::Now),
+    ),
+    // the subtitles found online (docs/decisions/0021-subtitles-found-online.md)
+    def(
+        LIBRARY_OPENSUBTITLES_KEY,
+        None,
+        Shape::Secret,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        LIBRARY_OPENSUBTITLES_USER,
+        None,
+        Shape::Text(TextRule::Plain),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        LIBRARY_OPENSUBTITLES_PASSWORD,
+        None,
+        Shape::Password,
         None,
         Some(Applies::Now),
     ),
@@ -1151,13 +1217,12 @@ impl Prefs {
                 let Some(d) = def_of(key) else { continue };
                 if !prefs.value_ok(key, value) {
                     // a key's text is never echoed, even one it doesn't take ("Bearer …"), nor
-                    // an instance's URL
-                    let shown = if matches!(d.shape, Shape::Secret | Shape::Text(TextRule::ArrUrl))
-                    {
-                        "<hidden>"
-                    } else {
-                        value
-                    };
+                    // an instance's URL or an account's name
+                    let hidden = matches!(
+                        d.shape,
+                        Shape::Secret | Shape::Password | Shape::Text(TextRule::ArrUrl)
+                    ) || d.key == LIBRARY_OPENSUBTITLES_USER;
+                    let shown = if hidden { "<hidden>" } else { value };
                     warnings.push(format!(
                         "settings {name}: {key}={shown} is not a value it takes; ignored"
                     ));
@@ -1168,7 +1233,7 @@ impl Prefs {
     }
 
     /// With the image's keys file (`store::KEYS_PATH`): its values for the library's keys
-    /// ([`Shape::Secret`]) under the store's; anything else in it is not used.
+    /// ([`Shape::Secret`], [`Shape::Password`]) under the store's; anything else in it is not used.
     pub fn with_keys(mut self, keys: Store) -> Prefs {
         self.keys = keys;
         self
@@ -1212,6 +1277,7 @@ impl Prefs {
             (_, UI_RATINGS_ICONS) => RATINGS_ICONS.contains(&value.trim()),
             (_, EXPLORE_TOP_RATED_BY) => RatingSource::parse(value).is_some(),
             (Shape::Secret, _) => valid_secret(value),
+            (Shape::Password, _) => valid_password(value),
             (Shape::Text(TextRule::Locale), _) => parse_locale(value).is_some(),
             (Shape::Text(TextRule::TimeZone), _) => valid_time_zone(value.trim()),
             (Shape::Text(TextRule::Region), _) => parse_region(value).is_some(),
@@ -1235,7 +1301,7 @@ impl Prefs {
         [&self.store, &self.keys]
             .into_iter()
             .filter_map(|s| s.get(key))
-            .find(|v| valid_secret(v))
+            .find(|v| self.value_ok(key, v))
             .map(str::trim)
             .filter(|v| !v.is_empty())
     }
@@ -1341,6 +1407,27 @@ impl Prefs {
             top_rated_by: self.top_rated_by(),
             explore_region: self.explore_region(),
             english_only: self.bool_value(EXPLORE_ENGLISH_ONLY),
+        }
+    }
+
+    /// What the search for subtitles online takes from the settings.
+    pub fn online_subtitles(&self) -> OnlineSubtitles {
+        let user = self.plain_text(LIBRARY_OPENSUBTITLES_USER);
+        let password = self.secret(LIBRARY_OPENSUBTITLES_PASSWORD);
+        let mut languages = Vec::new();
+        for value in [self.subtitle_language_value(), self.language_value()] {
+            for code in language::parse_preferences(&value).unwrap_or_default() {
+                if !languages.contains(&code) {
+                    languages.push(code);
+                }
+            }
+        }
+        OnlineSubtitles {
+            key: self.secret(LIBRARY_OPENSUBTITLES_KEY).map(str::to_string),
+            account: password
+                .filter(|_| !user.is_empty())
+                .map(|p| (user.clone(), p.to_string())),
+            languages,
         }
     }
 
@@ -1820,6 +1907,11 @@ impl Prefs {
                 let (set, last4) = secret_shown(self.secret(d.key));
                 (Kind::Secret, Value::Secret { set, last4 })
             }
+            Shape::Password => {
+                let set = self.secret(d.key).is_some();
+                let last4 = String::new();
+                (Kind::Secret, Value::Secret { set, last4 })
+            }
             Shape::Text(TextRule::Locale) => (
                 Kind::Text {
                     rule: TextRule::Locale,
@@ -2004,8 +2096,13 @@ impl Prefs {
                 }
             }
             (Kind::Secret, Value::Text(t)) => {
-                let t = t.trim();
-                if valid_secret(t) {
+                // (a password's own spaces count: one at an end is refused, not dropped)
+                let t = if d.shape == Shape::Password {
+                    t
+                } else {
+                    t.trim()
+                };
+                if self.value_ok(d.key, t) {
                     Ok(self.store.set(d.key, t))
                 } else {
                     Err(Refusal::Invalid)
@@ -2239,7 +2336,11 @@ impl Prefs {
                     }
                 }
                 Shape::List => values.push((VIDEO_MODES_OFF, String::new())),
-                Shape::Number(..) | Shape::Text(_) | Shape::Info | Shape::Secret => {}
+                Shape::Number(..)
+                | Shape::Text(_)
+                | Shape::Info
+                | Shape::Secret
+                | Shape::Password => {}
             }
         }
         for (key, value) in values {

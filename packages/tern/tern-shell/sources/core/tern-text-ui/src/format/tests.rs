@@ -365,7 +365,7 @@ fn subtitles_and_chapters_are_worded_from_the_tracks() {
     let titled = SubtitleTrack {
         language: String::new(),
         title: "Signs \"and\" songs".into(),
-        external: true,
+        origin: SubtitleOrigin::Beside,
         flags: TrackFlags {
             default: true,
             hearing_impaired: true,

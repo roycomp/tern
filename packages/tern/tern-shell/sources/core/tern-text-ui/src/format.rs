@@ -16,7 +16,8 @@ use tern_api::playback::status::{
 };
 use tern_api::playback::tracks::{
     AudioState, AudioTrack, Bitstream, ChosenBy, Delivery, NotDecoded, NotPassed, PassRefusal,
-    Playable, SubtitleFailure, SubtitleSelection, SubtitleState, SubtitleTrack, TrackId,
+    Playable, SubtitleFailure, SubtitleOrigin, SubtitleSelection, SubtitleState, SubtitleTrack,
+    TrackId,
 };
 
 /// `1:02:03` from an hour on, `2:03` below.
@@ -416,7 +417,8 @@ pub fn subtitle_track(t: &SubtitleTrack) -> String {
         (t.flags.forced, "forced"),
         (t.flags.default, "default"),
         (t.flags.hearing_impaired, "SDH"),
-        (t.external, "external"),
+        (t.origin == SubtitleOrigin::Beside, "external"),
+        (t.origin == SubtitleOrigin::Online, "online"),
     ] {
         if on {
             out.push(' ');

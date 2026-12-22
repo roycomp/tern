@@ -3,8 +3,9 @@
 
 //! A session's audio and subtitle tracks, which of them plays and how (ADR-0011's step 9).
 //!
-//! The tracks come once, in [`super::status::Media`], when the core has read the file; what
-//! plays comes as [`AudioState`] and [`SubtitleState`] (the events
+//! The tracks come once, in [`super::status::Media`], when the core has read the file (a
+//! subtitle got online later adds one: [`super::PlaybackEvent::SubtitleTracks`]); what plays
+//! comes as [`AudioState`] and [`SubtitleState`] (the events
 //! [`super::PlaybackEvent::Audio`] and [`super::PlaybackEvent::Subtitles`]) at the start, at each
 //! change and as the answer to each track request. A track is named by its [`TrackId`], stable
 //! for the session. Nothing here is worded: codecs and languages are the identifiers the file
@@ -12,7 +13,7 @@
 
 /// A track within a session: the index the file gives the stream (what tools such as
 /// `ffprobe` number it by); a subtitle file beside the media is numbered after the file's own
-/// streams. The same for the whole session; another session's ids say nothing about this one.
+/// streams, one got online after those. The same for the whole session; another session's ids say nothing about this one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TrackId(pub u32);
 
@@ -207,7 +208,21 @@ pub struct AudioState {
     pub chosen_by: ChosenBy,
 }
 
-/// A subtitle track as the file declares it (or a subtitle file beside the media).
+/// Where a subtitle track comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SubtitleOrigin {
+    /// A stream of the media file.
+    Stream,
+    /// A file beside the media, not a stream of the media file.
+    Beside,
+    /// Got online ([`crate::subtitles`]) and kept on the box for this file: always text, its
+    /// language with its variant (`por-BR`), its title the release it was made for as the
+    /// provider says (may be empty; dots between its words).
+    Online,
+}
+
+/// A subtitle track as the file declares it (or a subtitle file beside the media, or one got
+/// online).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SubtitleTrack {
     pub id: TrackId,
@@ -224,8 +239,7 @@ pub struct SubtitleTrack {
     pub language_code: Option<String>,
     pub title: String,
     pub flags: TrackFlags,
-    /// A file beside the media, not a stream of the media file.
-    pub external: bool,
+    pub origin: SubtitleOrigin,
     /// The core can show it (FFmpeg has a decoder for it).
     pub playable: bool,
 }

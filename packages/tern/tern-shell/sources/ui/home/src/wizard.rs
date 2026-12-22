@@ -271,6 +271,7 @@ pub fn section_name(s: Section) -> &'static str {
         Section::Sources => "Media sources",
         Section::Tmdb => "TMDB key",
         Section::Mdblist => "MDBList key",
+        Section::OpenSubtitles => "OpenSubtitles",
         Section::Radarr => "Radarr",
         Section::Sonarr => "Sonarr",
         Section::Ssh => "SSH",
@@ -292,9 +293,12 @@ pub fn section_words(s: Section, r: Option<&SectionResult>) -> (Mark, String) {
     let app = match s {
         Section::Radarr => "Radarr",
         Section::Sonarr => "Sonarr",
-        Section::Sources | Section::Tmdb | Section::Mdblist | Section::Ssh | Section::WireGuard => {
-            "the service"
-        }
+        Section::Sources
+        | Section::Tmdb
+        | Section::Mdblist
+        | Section::OpenSubtitles
+        | Section::Ssh
+        | Section::WireGuard => "the service",
     };
     match r {
         None => (Mark::Waiting, "Not yet".to_string()),

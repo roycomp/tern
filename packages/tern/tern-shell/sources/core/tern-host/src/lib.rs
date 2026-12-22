@@ -46,6 +46,7 @@ mod sources;
 mod ssh;
 #[cfg(test)]
 mod stand_in;
+mod subtitles;
 mod threads;
 mod timezone;
 mod wake;

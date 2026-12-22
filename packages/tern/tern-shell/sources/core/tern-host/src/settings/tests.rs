@@ -1045,6 +1045,39 @@ fn the_fake_core_s_settings_are_the_core_s() {
             "sonarr.url",
             Value::Text("http://sonarr.example.test".into()),
         ),
+        set(
+            98,
+            "library.opensubtitles_key",
+            Value::Text(" app-key-invented ".into()),
+        ),
+        set(
+            99,
+            "library.opensubtitles_user",
+            Value::Text(" someone ".into()),
+        ),
+        set(
+            100,
+            "library.opensubtitles_password",
+            Value::Text("in vented-Wörd".into()),
+        ),
+        set(
+            101,
+            "library.opensubtitles_password",
+            Value::Text(" spaced".into()),
+        ),
+        set(
+            102,
+            "library.opensubtitles_password",
+            Value::Text("a\tb".into()),
+        ),
+        set(103, "library.opensubtitles_key", Value::Text("a b".into())),
+        set(
+            104,
+            "library.opensubtitles_password",
+            Value::Choice("x".into()),
+        ),
+        reset(105, "library.opensubtitles_password"),
+        set(106, "library.opensubtitles_key", Value::Text(String::new())),
     ];
     for r in &requests {
         assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");

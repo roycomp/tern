@@ -53,6 +53,7 @@ use crate::power::{PowerEvent, PowerRefusal};
 use crate::settings::{self, SettingsEvent, Snapshot};
 use crate::setup::{SetupError, SetupEvent, SetupRequest, SshError, WireGuardError};
 use crate::sources::{SourcesError, SourcesEvent};
+use crate::subtitles::{self, SubtitlesEvent};
 use crate::{CoreEvent, Request};
 
 /// Events waiting for the UI at most, after merging ([`Link::send`]).
@@ -369,6 +370,11 @@ fn refused(request: Request, shares: Option<&Path>) -> CoreEvent {
                 id,
                 error: SetupError::Backlog,
             },
+        }
+        .into(),
+        Request::Subtitles(request) => SubtitlesEvent::Refused {
+            request,
+            refusal: subtitles::Refusal::Backlog,
         }
         .into(),
         Request::Browse(BrowseRequest::List { id, dir }) => {

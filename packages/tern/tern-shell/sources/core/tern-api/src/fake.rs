@@ -32,6 +32,9 @@
 //! session's time and wrong codes come as a test says ([`FakeCore::phone_saved`],
 //! [`FakeCore::setup_advance`], [`FakeCore::setup_wrong_codes`]).
 //!
+//! A search for subtitles online begins at once and goes as the test says
+//! ([`FakeSubtitles`]: [`FakeCore::subtitles_mut`], [`FakeCore::subtitles_found`]).
+//!
 //! A power request is answered at once too ([`FakeCore::take_ready`]), as the core answers
 //! it: the current file stopped first, then `Accepted`, or the refusal a test chose
 //! ([`FakeCore::refuse_power`]); once one is accepted, every later one is refused `Busy`. The
@@ -66,6 +69,8 @@ pub use crate::settings::fake::{FakeSettings, FakeTv};
 pub use crate::setup::fake::{FAKE_CODE, FAKE_ENDPOINT, FAKE_URL, FakeSetup, fake_qr};
 use crate::setup::{SETUP_DONE, SetupEvent, SetupRequest};
 pub use crate::sources::fake::FakeSources;
+pub use crate::subtitles::fake::{FAKE_RELEASE, FakeSubtitles};
+use crate::subtitles::{Match, Timing};
 use crate::tv::TvEvent;
 use crate::{CoreEvent, Request};
 
@@ -97,6 +102,7 @@ pub struct FakeCore {
     library: FakeLibrary,
     sources: FakeSources,
     setup: FakeSetup,
+    subtitles: FakeSubtitles,
 }
 
 impl FakeCore {
@@ -189,7 +195,17 @@ impl FakeCore {
                 self.ready.extend(answers.into_iter().map(CoreEvent::from));
             }
             Request::Setup(r) => self.setup_request(r),
+            Request::Subtitles(r) => {
+                let settings = self.settings.snapshot();
+                let answers = self
+                    .subtitles
+                    .request(r, &settings, self.sessions.current());
+                self.ready.extend(answers);
+            }
         }
+        // (a library's play opened another session)
+        let over = self.subtitles.follow(self.sessions.current());
+        self.ready.extend(over);
         self.requests.push(request);
     }
 
@@ -394,8 +410,32 @@ impl FakeCore {
         let after = self.sessions.progress().map(|p| p.position);
         let recorded = self.library.played(&events, before, after);
         let mut out = playback(events);
+        out.extend(self.subtitles.follow(self.sessions.current()));
         out.extend(recorded);
         out
+    }
+
+    /// The search for subtitles online, as the core has it now.
+    pub fn subtitles(&self) -> &FakeSubtitles {
+        &self.subtitles
+    }
+
+    /// The search, for a test to move it on ([`FakeSubtitles::step`]), end it with nothing
+    /// ([`FakeSubtitles::fail`]) or have the key or the account refused.
+    pub fn subtitles_mut(&mut self) -> &mut FakeSubtitles {
+        &mut self.subtitles
+    }
+
+    /// The search that runs found one: its track in the session, on the screen, then its end.
+    /// Nothing when none runs.
+    pub fn subtitles_found(
+        &mut self,
+        matched: Match,
+        timing: Timing,
+        left_today: Option<u32>,
+    ) -> Vec<CoreEvent> {
+        self.subtitles
+            .found(matched, timing, left_today, &mut self.sessions)
     }
 
     /// The fake library, as the core has it now.
@@ -511,7 +551,8 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
         | CoreEvent::Power(_)
         | CoreEvent::Library(_)
         | CoreEvent::Sources(_)
-        | CoreEvent::Setup(_) => None,
+        | CoreEvent::Setup(_)
+        | CoreEvent::Subtitles(_) => None,
     }
 }
 
@@ -526,7 +567,8 @@ pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
         | CoreEvent::Power(_)
         | CoreEvent::Library(_)
         | CoreEvent::Sources(_)
-        | CoreEvent::Setup(_) => None,
+        | CoreEvent::Setup(_)
+        | CoreEvent::Subtitles(_) => None,
     }
 }
 
@@ -563,7 +605,8 @@ mod tests {
                 | CoreEvent::Power(_)
                 | CoreEvent::Library(_)
                 | CoreEvent::Sources(_)
-                | CoreEvent::Setup(_) => panic!("not a listing: {e:?}"),
+                | CoreEvent::Setup(_)
+                | CoreEvent::Subtitles(_) => panic!("not a listing: {e:?}"),
             })
             .collect()
     }

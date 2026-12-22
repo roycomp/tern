@@ -110,7 +110,9 @@ pub struct Media {
     pub chapters: Vec<Chapter>,
     /// The audio tracks, in file order.
     pub audio: Vec<AudioTrack>,
-    /// The subtitle tracks, in file order, then the files beside the media.
+    /// The subtitle tracks, in file order, then the files beside the media, then those got
+    /// online before and kept for this file. One got while it plays adds a track:
+    /// [`super::PlaybackEvent::SubtitleTracks`] has the list from then on.
     pub subtitles: Vec<SubtitleTrack>,
 }
 

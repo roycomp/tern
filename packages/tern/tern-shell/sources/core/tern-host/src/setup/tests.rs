@@ -561,6 +561,7 @@ fn each_section_is_saved_checked_told_and_no_secret_comes_back() {
     const ARR_KEY: &str = "goodgoodgoodgoodgoodgoodgoodgood";
     const SMB_PASSWORD: &str = "smb-pass-WORD-77";
     const SSH_PASSWORD: &str = "a new root password";
+    const SUBS_PASSWORD: &str = "subs-pass-WORD-88";
     let cfg = SetupConfig {
         tmdb: Some(Arc::new(
             || Some(Box::new(Tmdb(TMDB)) as Box<dyn Transport>),
@@ -582,6 +583,11 @@ fn each_section_is_saved_checked_told_and_no_secret_comes_back() {
     send(format!("code=482916&section=tmdb&key={TMDB}"));
     send("code=482916&section=tmdb&key=ffffffffffffffffffffffffffffffff".into());
     send("code=482916&section=mdblist&key=mdb-key-1234567890".into());
+    send(format!(
+        "code=482916&section=opensubtitles&key=app-key-1234567890&user=some-one&password={SUBS_PASSWORD}"
+    ));
+    send("code=482916&section=opensubtitles&clear=1&user=".into());
+    send("code=482916&section=opensubtitles&key=&user=some-one&password=".into());
     send(format!(
         "code=482916&section=radarr&url=http%3A%2F%2F10.77.0.9%3A7878&key={ARR_KEY}"
     ));
@@ -618,6 +624,9 @@ fn each_section_is_saved_checked_told_and_no_secret_comes_back() {
             (Section::Tmdb, S::Saved),
             (Section::Tmdb, S::CheckFailed(CheckFailure::KeyRefused)),
             (Section::Mdblist, S::SavedUnchecked),
+            (Section::OpenSubtitles, S::SavedUnchecked),
+            (Section::OpenSubtitles, S::SavedUnchecked),
+            (Section::OpenSubtitles, S::SavedUnchecked),
             (Section::Radarr, S::Saved),
             (Section::Sources, S::SavedUnchecked),
             (
@@ -644,6 +653,13 @@ fn each_section_is_saved_checked_told_and_no_secret_comes_back() {
             "library.tmdb_key",
             "library.tmdb_key",
             "library.mdblist_key",
+            "library.opensubtitles_key",
+            "library.opensubtitles_user",
+            "library.opensubtitles_password",
+            "library.opensubtitles_key",
+            "library.opensubtitles_user",
+            "library.opensubtitles_password",
+            "library.opensubtitles_user",
             "radarr.url",
             "radarr.api_key"
         ]
@@ -665,6 +681,8 @@ fn each_section_is_saved_checked_told_and_no_secret_comes_back() {
         ARR_KEY,
         SMB_PASSWORD,
         SSH_PASSWORD,
+        SUBS_PASSWORD,
+        "app-key-1234567890",
         "mdb-key-1234567890",
     ] {
         for b in &bodies {

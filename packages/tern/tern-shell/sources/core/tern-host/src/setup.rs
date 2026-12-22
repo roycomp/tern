@@ -888,6 +888,7 @@ impl Server {
             Some("sources") => Section::Sources,
             Some("tmdb") => Section::Tmdb,
             Some("mdblist") => Section::Mdblist,
+            Some("opensubtitles") => Section::OpenSubtitles,
             Some("radarr") => Section::Radarr,
             Some("sonarr") => Section::Sonarr,
             Some("ssh") => Section::Ssh,
@@ -901,6 +902,7 @@ impl Server {
             Section::Sources => self.sources(form),
             Section::Tmdb => self.key(form, tern_core::prefs::LIBRARY_TMDB_KEY, true),
             Section::Mdblist => self.key(form, tern_core::prefs::LIBRARY_MDBLIST_KEY, false),
+            Section::OpenSubtitles => self.opensubtitles(form),
             Section::Radarr => self.arr(form, Service::Radarr),
             Section::Sonarr => self.arr(form, Service::Sonarr),
             Section::Ssh => Some(self.ssh(form)),
@@ -1004,6 +1006,38 @@ impl Server {
             return Some(SectionResult::SavedUnchecked);
         }
         Some(self.tmdb_check(given))
+    }
+
+    /// OpenSubtitles's key (empty: kept) and the account: its name as given (empty: none,
+    /// its password removed with it), its password (empty: kept). Nothing is checked: only a
+    /// search the user asks for goes there (docs/decisions/0021-subtitles-found-online.md).
+    fn opensubtitles(&mut self, form: &Form) -> Option<SectionResult> {
+        use tern_core::prefs::{
+            LIBRARY_OPENSUBTITLES_KEY as KEY, LIBRARY_OPENSUBTITLES_PASSWORD as PASSWORD,
+            LIBRARY_OPENSUBTITLES_USER as USER,
+        };
+        let text = |t: &str| Value::Text(t.to_string());
+        let mut sets = Vec::new();
+        if form.get("clear") == Some("1") {
+            sets.push((KEY, text("")));
+        } else if let Some(key) = form.get("key").map(str::trim).filter(|k| !k.is_empty()) {
+            sets.push((KEY, text(key)));
+        }
+        if let Some(user) = form.get("user").map(str::trim) {
+            sets.push((USER, text(user)));
+            if user.is_empty() {
+                sets.push((PASSWORD, text("")));
+            } else if let Some(password) = form.get("password").filter(|p| !p.is_empty()) {
+                sets.push((PASSWORD, text(password)));
+            }
+        }
+        if sets.is_empty() {
+            return None;
+        }
+        Some(match self.settings(sets) {
+            Ok(_) => SectionResult::SavedUnchecked,
+            Err(refused) => refused,
+        })
     }
 
     fn tmdb_check(&self, key: &str) -> SectionResult {

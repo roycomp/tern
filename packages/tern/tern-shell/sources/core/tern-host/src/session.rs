@@ -99,6 +99,8 @@ pub(crate) struct Told {
     pub(crate) output: Option<Output>,
     pub(crate) audio: Option<AudioState>,
     pub(crate) subtitles: Option<SubtitleState>,
+    /// The subtitle tracks told: a file's own never change, one got online adds one.
+    pub(crate) subtitle_tracks: usize,
 }
 
 /// The table: see the module's comment.

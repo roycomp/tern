@@ -140,6 +140,8 @@ pub enum Section {
     Tmdb,
     /// MDBList's key.
     Mdblist,
+    /// OpenSubtitles.com's key, and the account's name and password.
+    OpenSubtitles,
     /// Radarr's address and key.
     Radarr,
     /// Sonarr's address and key.
@@ -151,10 +153,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Sources,
         Section::Tmdb,
         Section::Mdblist,
+        Section::OpenSubtitles,
         Section::Radarr,
         Section::Sonarr,
         Section::Ssh,
@@ -168,9 +171,10 @@ pub enum SectionResult {
     /// Saved, and checked: TMDB answered with the key, the instance answered with its key as
     /// itself, SSH's helper did it, WireGuard was switched or removed.
     Saved,
-    /// Saved, with nothing to check now: MDBList's key, a key or an address cleared, a
-    /// media source (mounted at its first access: the sources' states follow), a WireGuard
-    /// config (kept and connecting: [`SetupRequest::WireGuardStatus`] tells when it is up).
+    /// Saved, with nothing to check now: MDBList's key, OpenSubtitles's key and account (only
+    /// a search uses them), a key or an address cleared, a media source (mounted at its first
+    /// access: the sources' states follow), a WireGuard config (kept and connecting:
+    /// [`SetupRequest::WireGuardStatus`] tells when it is up).
     SavedUnchecked,
     /// Saved, but the check failed.
     CheckFailed(CheckFailure),

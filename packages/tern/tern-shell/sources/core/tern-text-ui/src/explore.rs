@@ -488,7 +488,8 @@ mod tests {
                     | Request::Settings(_)
                     | Request::Power(_)
                     | Request::Sources(_)
-                    | Request::Setup(_) => None,
+                    | Request::Setup(_)
+                    | Request::Subtitles(_) => None,
                 })
                 .collect(),
             Step::Nothing | Step::Play(..) | Step::Actions(_) | Step::Leave => Vec::new(),
