@@ -3595,3 +3595,9 @@ running (2026-12-02 on the box). A slip while checking it: `rpi-eeprom-update`, 
 read the version, is LibreELEC's wrapper, which remounts `/flash` read-write and back on every call.
 Checked after: `/flash` read-only, KERNEL and SYSTEM as v0.1's, nothing pending. To read the
 version, use `/usr/bin/.rpi-eeprom-update.real` or the device tree's `build-timestamp`.
+
+## 2026-12-22 — Settings' turn `once`: the look approved
+
+The user compared the pictures (`docs/logs/2026-12-20-settings-once/`) and said yes. Still off: it is
+measured on the box after the image of `bdc2235` is installed and works, and ships if every frame,
+opening and closing, takes 13 ms or less (22 ms now; 10 to 12 ms is an estimate).

@@ -980,3 +980,8 @@ After trying image `bac9910-home`:
 
 - "i added the key into `build-options`": the go-ahead for the image offered just before: built and
   checked on this PC, not installed.
+
+## 2026-12-22 — Settings' faster page turn approved
+
+- Shown the pictures of `once` beside today's: "yes" to its look, and to timing it on the box after
+  the new image is installed and works.

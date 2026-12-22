@@ -27,7 +27,9 @@ on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is bu
   only the user can pass it, by `pi.sh update --force` at a terminal. Best with someone beside the box.
 - **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
   through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) aren't in v0.1.
-- **Settings' page turn** `once` (off): are its pictures right, and may an audit image measure it?
+- **Settings' page turn** `once` (off): the user approved its pictures and measuring it (2026-12-22),
+  once the image of `bdc2235` is installed and works: then an audit image, one reboot; switch it on
+  if every frame, both ways, takes 13 ms or less.
 - **The wizard's TV turn:** one pane that stays, only its content changing?
 - Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out; fonts for
   Arabic, Chinese, Japanese, Korean, Thai and Indic subtitles.
