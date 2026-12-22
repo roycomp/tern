@@ -340,11 +340,5 @@ registration vs typed by the user; a listening port on the box.
 - No config has been given on the real box yet. To see there: it connects, internet traffic takes the
   tunnel, the clock is right, it is up again after a reboot, ConnMan beside the rules (DHCP renewal), a
   file picked on a real phone.
-- The subnets DHCP gives count as local (up to a /8), so a hostile network could get some traffic sent
-  direct. Documented; limiting "local" to private ranges would close it (ADR-0020, point 3).
 - Left from the review, minor: `take_down` doesn't retry by itself; `remove` fails when the config's path
   is a directory; an unanswered endpoint lookup holds the service's loop up to about 8 s.
-- From the review for v0.1 (2026-12-22), minor: tern-wireguard looks only for its nftables table's name, so
-  a table emptied by hand (root's own `nft`) is not put back; compare `nft list table` with what was
-  loaded. After one failed `wg show` an old handshake can read as connected for up to 185 s. The API takes
-  a config of up to 64 KiB, the helper 16 KB (it refuses it, `too-big`).

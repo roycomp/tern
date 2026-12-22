@@ -37,7 +37,7 @@ ssh root@box tern-wireguard remove    # deletes it
 ```
 
 `import` refuses a config with `tern-wireguard: refused: <reason>` and exit code 3, changing
-nothing: `too-big` (over 16 KB), `not-a-config`, `bad-private-key`, `bad-address` (an IPv4
+nothing: `too-big` (over 64 KiB, the same limit as the core's), `not-a-config`, `bad-private-key`, `bad-address` (an IPv4
 `Address` is needed), `no-peer`, `many-peers`, `bad-public-key`, `bad-preshared-key`,
 `bad-endpoint`, `not-all-traffic` (`AllowedIPs` must take all of IPv4: `0.0.0.0/0`, or its two
 halves), `bad-value` (an unknown line among them). A file copied by `scp` isn't checked before:
@@ -57,18 +57,24 @@ run or used; `status` names them (`ignored=`).
 | `handshake` | seconds since the last one |
 
 A server that stops answering is noticed by `status` only when the last handshake is about three
-minutes old; nothing gets out in the meantime either way. The service's log:
+minutes old; nothing gets out in the meantime either way. When the tunnel's state can't be read
+(`wg show` fails), `state` is `connecting`, then `failed`, never `connected`. The service's log:
 `journalctl -u tern-wireguard`. Keys are in neither.
 
 ## What goes where while it is on
 
 - **Through the tunnel:** everything between the box and the internet, IPv4 and IPv6, and also
   private networks the box isn't directly on (another VLAN or subnet behind the router).
-- **Direct:** the subnets the box is directly connected to (SSH, shares, Radarr, Sonarr, the
-  setup page), DHCP and multicast (mDNS). These work with the tunnel up, down or misconfigured.
-  The box takes its subnets from what the network tells it (DHCP, router advertisements): a
-  hostile network can claim a large part of the internet (up to a `/8`) as its own, and that
-  part would go direct.
+- **Direct:** the local network (SSH, shares, Radarr, Sonarr, the setup page), the gateway,
+  DHCP and multicast (mDNS). These work with the tunnel up, down or misconfigured, also when the
+  router pushes routes that cover the local network.
+- **What counts as the local network** (ADR-0020, point 3): the subnets the box is directly
+  connected to that are private or link-local (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`,
+  `100.64/10`, `fe80::/10`, `fc00::/7`), of any size; and a public one only if the box has an
+  address in it and it is small (IPv4 `/24` or longer, IPv6 `/64` or longer). Anything else the
+  network claims to be next door takes the tunnel: a hostile network can't pull the internet out
+  of it, only its own small subnet. If your own network uses a public subnet larger than that,
+  the box reaches only the gateway there while WireGuard is on.
 - **The tunnel's addresses** are set as single hosts (`/32`, `/128`) whatever prefix the config
   writes, so a config can't take the local network into the tunnel.
 - **Outside the tunnel, to the internet:** WireGuard's own packets and the lookup of the
@@ -87,6 +93,9 @@ minutes old; nothing gets out in the meantime either way. The service's log:
 
 ConnMan's check for internet access can't get out, so it logs a warning every few minutes and
 calls the connection `ready` rather than `online`. Nothing on the box depends on that.
+
+The nftables table (`inet tern_wireguard`) is the second layer. Emptied, altered or deleted by
+hand (`nft`), it is loaded again within about 10 s.
 
 ## Names on your own network
 
@@ -114,4 +123,5 @@ The second runs the program, installed as the package does it, between network n
 container with no network of its own: a box, a router that watches every packet the box sends,
 and a WireGuard server with an internet behind it. systemd and ConnMan are stood in for, so the
 units' ordering and ConnMan itself are only seen on a real box. The checks are in groups, run
-side by side in a container each (about a minute and a half); `run.sh files quiet` runs some.
+side by side in a container each (about two minutes); `run.sh files quiet` runs some. `lan` and
+`wide` are the local network's: what must stay reachable, and what a network may not claim.

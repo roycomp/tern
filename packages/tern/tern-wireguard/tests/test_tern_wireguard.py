@@ -112,8 +112,10 @@ c = parse(GOOD.replace("0.0.0.0/0", "0.0.0.0/0, fd00:1::/64").replace(
 check(c.tunnel_routes(6) == ["fd00:1::/64"], "part of v6")
 check(parse(GOOD.replace("vpn.example.com", "192.0.2.7")).host == "192.0.2.7", "v4 endpoint")
 
-refused(b"x" * (16 * 1024 + 1), "too-big", "big")
-parse(GOOD + "#" * (16 * 1024 - len(GOOD)))
+# one limit with the core (tern-api's WIREGUARD_CONFIG_MAX), itself still taken
+LARGEST = GOOD + "#" * (64 * 1024 - len(GOOD))
+check(len(LARGEST) == 65536 and parse(LARGEST).public_key == PUBLIC, "64 KiB taken")
+refused(LARGEST + "#", "too-big", "one byte more")
 refused(b"\xff\xfe\x00", "not-a-config", "binary")
 refused(GOOD + "\0", "not-a-config", "nul")
 refused("", "not-a-config", "empty")
@@ -171,8 +173,15 @@ with tempfile.TemporaryDirectory() as d:
     code, _, err = verb("import", "-", stdin=GOOD.replace("0.0.0.0/0", "10.0.0.0/8").encode())
     check(code == 3 and err == "tern-wireguard: refused: not-all-traffic\n", (code, err))
     check(not os.path.exists(m.CONFIG) and not calls, "refused: nothing changed")
-    code, _, err = verb("import", "-", stdin=b"x" * 20000)
+    code, _, err = verb("import", "-", stdin=b"x" * 70000)
     check(code == 3 and "too-big" in err, err)
+    code, _, err = verb("import", "-", stdin=(LARGEST + "#").encode())
+    check(code == 3 and "too-big" in err and not os.path.exists(m.CONFIG), err)
+    check(verb("import", "-", stdin=LARGEST.encode())[0] == 0, "64 KiB imported")
+    check(m.read_file(m.CONFIG) == LARGEST.encode() and status()["config"] == "ok",
+          "and kept and read whole")
+    check(verb("remove")[0] == 0, "removed")
+    calls.clear()
 
     code, out, err = verb("import", "-", stdin=GOOD.encode())
     check(code == 0 and len(calls) == 1 and PRIVATE not in out + err, "imported")
@@ -296,20 +305,26 @@ routes = """default via 192.0.2.1 dev eth0
 172.20.0.0/16 via 192.0.2.254 dev eth0 
 192.0.2.1 dev eth0 scope link 
 default dev tern-wg0 scope link"""
-defaults, routed = m.parse_routes(routes)
+defaults, routed, onlink = m.parse_routes(routes)
 check(defaults == [("192.0.2.1", "eth0")], defaults)
 check([str(n) for n in routed] == ["8.8.8.8/32", "172.20.0.0/16"], routed)
+check([str(n) for n in onlink] == ["192.0.2.0/24", "192.0.2.1/32"], onlink)
+check(m.parse_routes("unreachable default dev lo metric 1\nfd00::/64 dev eth0 metric 2\n"
+                     "nexthop via fe80::1 dev eth0 weight 1")
+      == ([], [], [ipaddress.ip_network("fd00::/64")]), "lo, nexthop lines")
 
-network = m.Network(m.parse_addresses(addresses), defaults, routed)
+network = m.Network(m.parse_addresses(addresses), defaults, routed, onlink)
 c = parse(GOOD)
 rules = m.desired_rules(4, network)
-check((90, "fwmark 0xca6c lookup main") in rules, rules)
-check((94, "lookup main suppress_prefixlength 0") in rules and (95, "lookup 200") in rules, rules)
+check((m.PREF_MARK, "fwmark 0xca6c lookup main") in rules, rules)
+check((m.PREF_MAIN, "lookup main suppress_prefixlength 0") in rules
+      and (m.PREF_TUNNEL, "lookup 200") in rules, rules)
 for to in ("8.8.8.8", "172.20.0.0/16"):
-    check((93, "to %s lookup 200" % to) in rules, to)
-check((91, "to 224.0.0.0/4 lookup main") in rules, "multicast")
+    check((m.PREF_ROUTED, "to %s lookup 200" % to) in rules, to)
+check((m.PREF_MULTICAST, "to 224.0.0.0/4 lookup main") in rules, "multicast")
+check(not any(p == m.PREF_LOCAL for p, _ in rules), "a plain network: no rule for it")
 six = m.desired_rules(6, network)
-check({p for p, _ in six} == {90, 94, 95}, six)
+check({p for p, _ in six} == {m.PREF_MARK, m.PREF_MAIN, m.PREF_TUNNEL}, six)
 check(m.dns_wanted(4, c) == ["10.0.0.1"] and m.dns_wanted(6, c) == [], "dns by port")
 check(m.dns_wanted(4, None) == ["1.1.1.1", "9.9.9.9"], "without a config")
 
@@ -323,8 +338,21 @@ while at < len(message):
     size, name = struct.unpack("=HH", message[at:at + 4])
     attributes[name] = message[at + 4:at + size]
     at += size + (-size % 4)
-check(attributes == {1: bytes([10, 0, 0, 1]), 6: struct.pack("=I", 92), 22: b"\x11",
-                     24: struct.pack("=HH", 53, 53)}, attributes)
+check(attributes == {1: bytes([10, 0, 0, 1]), 6: struct.pack("=I", m.PREF_DNS),
+                     22: b"\x11", 24: struct.pack("=HH", 53, 53)}, attributes)
+
+# DHCP's: no address, both ports, the main table
+message = m.dhcp_rule()
+check(struct.unpack("=IHH", message[:8]) == (len(message), 32, 0x605), "RTM_NEWRULE")
+check(message[16:28] == struct.pack("=8BI", 2, 0, 0, 0, 254, 0, 0, 1, 0), "main, any address")
+attributes, at = {}, 28
+while at < len(message):
+    size, name = struct.unpack("=HH", message[at:at + 4])
+    attributes[name] = message[at + 4:at + size]
+    at += size + (-size % 4)
+check(attributes == {6: struct.pack("=I", m.PREF_DHCP), 22: b"\x11",
+                     23: struct.pack("=HH", 68, 68), 24: struct.pack("=HH", 67, 67)},
+      attributes)
 
 text = m.ruleset(network)
 check("192.0.2.0/24" in text and "100.64.0.0/10" in text, "the box's own subnets")
@@ -332,6 +360,137 @@ check(text.index("th dport { 53, 853 } reject") < text.index("ip daddr {"), "no 
 check(text.index("meta mark 0xca6c accept") < text.index("th dport { 53"), "but ours")
 huge = m.ruleset(m.Network([ipaddress.ip_network("0.0.0.0/1")]))
 check("0.0.0.0/1" not in huge, "a subnet of half of everything is not local")
+
+
+# --- what of the network's claims is local ---
+def nets(*texts):
+    return [ipaddress.ip_network(t) for t in texts]
+
+
+def claims(subnets=(), onlink=(), routed=(), gateways=()):
+    network = m.Network(nets(*subnets), [(g, "eth0") for g in gateways], nets(*routed),
+                        nets(*onlink))
+    local, away = m.local_and_away(network)
+    return network, {str(n) for n in local}, {str(n) for n in away}
+
+
+def lan_of(network, address):
+    """Whether the nftables chain lets this address out beside the tunnel."""
+    a = ipaddress.ip_address(address)
+    line = [x for x in m.ruleset(network).splitlines()
+            if x.strip().startswith("ip%s daddr {" % ("" if a.version == 4 else "6"))][0]
+    return any(a in n for n in nets(*line.split("{")[1].split("}")[0].strip().split(", ")))
+
+
+# private ones, whatever their size; public ones only small and the box's own
+for subnet in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+               "100.64.0.0/10", "fe80::/64", "fc00::/7", "fd00:7::/48", "198.51.100.0/24",
+               "198.51.100.64/30", "2001:db8:1:2::/64", "2001:db8:1:2::5/128"):
+    _, local, away = claims([subnet], [subnet])
+    check(subnet in local and not away, (subnet, local, away))
+for subnet in ("198.51.0.0/23", "198.51.0.0/16", "8.0.0.0/8", "0.0.0.0/1",
+               "2001:db8:1::/63", "2001:db8::/32", "2000::/3"):
+    network, local, away = claims([subnet], [subnet], gateways=["198.51.0.1"])
+    check(away == {subnet} and subnet not in local, (subnet, local, away))
+    check(not lan_of(network, str(nets(subnet)[0][77])), "not out beside the tunnel " + subnet)
+    version = nets(subnet)[0].version
+    check((m.PREF_ROUTED, "to %s lookup 200" % subnet) in m.desired_rules(version, network),
+          "into the tunnel " + subnet)
+
+# the gateway and, by a rule of its own, DHCP stay direct on such a network
+network, local, away = claims(["198.51.0.0/16"], ["198.51.0.0/16"], gateways=["198.51.0.1"])
+check(local == {"198.51.0.1/32"} and lan_of(network, "198.51.0.1"), local)
+check(not lan_of(network, "198.51.0.2"), "only the gateway")
+rules = m.desired_rules(4, network)
+check((m.PREF_LOCAL, "to 198.51.0.1 lookup main suppress_prefixlength 0") in rules, rules)
+check(m.PREF_LOCAL < m.PREF_ROUTED < m.PREF_MAIN and m.PREF_DNS < m.PREF_LOCAL
+      and m.PREF_MARK < m.PREF_DNS, "the order")
+
+# public routes on the link that no address of the box is in (DHCP's option 121, a router
+# advertisement's prefix) take the tunnel, however small; private ones stay
+network, local, away = claims(["192.168.1.0/24"], ["192.168.1.0/24", "198.51.100.0/24",
+                                                   "203.0.113.9/32", "192.168.2.0/24"])
+check(away == {"198.51.100.0/24", "203.0.113.9/32"} and "192.168.2.0/24" in local, away)
+check(not lan_of(network, "198.51.100.7") and lan_of(network, "192.168.2.1"), "nft agrees")
+# nor does a small one inside a large public subnet of the box's
+_, local, away = claims(["8.0.0.0/8"], ["8.0.0.0/8", "8.8.8.0/24"])
+check(away == {"8.0.0.0/8", "8.8.8.0/24"}, (local, away))
+# DHCPv6: the box's address a single host, the prefix on the link
+network, local, away = claims(["2001:db8:77::2/128"],
+                              ["2001:db8:77::/64", "2001:db8:88::/64"])
+check("2001:db8:77::/64" in local and away == {"2001:db8:88::/64"}, (local, away))
+check(lan_of(network, "2001:db8:77::1") and not lan_of(network, "2001:db8:88::1"), "v6")
+
+# a mask too wide for a private network (/8 on 192.168): the private part stays
+network, local, away = claims(["192.0.0.0/8"], ["192.0.0.0/8"])
+check(away == {"192.0.0.0/8"} and "192.168.0.0/16" in local, (local, away))
+check((m.PREF_LOCAL, "to 192.168.0.0/16 lookup main suppress_prefixlength 0")
+      in m.desired_rules(4, network), "and before the rule for the whole")
+check(lan_of(network, "192.168.1.1") and not lan_of(network, "192.0.2.1"), "nft too")
+
+# routes by a router that cover the LAN (both halves of everything, all of 10/8): the LAN
+# and the gateway have their rules first
+for covering in (("0.0.0.0/1", "128.0.0.0/1"), ("10.0.0.0/8",)):
+    network, local, away = claims(["10.7.0.0/24"], ["10.7.0.0/24"], covering, ["10.7.0.1"])
+    rules = m.desired_rules(4, network)
+    check(away == set(covering), away)
+    check({r for p, r in rules if p == m.PREF_LOCAL} == {
+        "to 10.7.0.0/24 lookup main suppress_prefixlength 0",
+        "to 10.7.0.1 lookup main suppress_prefixlength 0"}, rules)
+    check(lan_of(network, "10.7.0.9") and not lan_of(network, "8.8.8.8"), "nft")
+# a route that covers none of it adds no such rule
+network, _, _ = claims(["10.7.0.0/24"], ["10.7.0.0/24"], ["172.20.0.0/16"])
+check(not any(p == m.PREF_LOCAL for p, _ in m.desired_rules(4, network)), "no need")
+check(claims(gateways=["", "inet6"])[1] == set(), "a route without a gateway's address")
+
+# --- the table is loaded again when it isn't as it was loaded ---
+real_run = m.run
+kernel = {"table": None, "loads": 0, "shown": 0, "unsteady": False, "refuse": False}
+
+
+def fake_nft(args, data=None):
+    if args == ["nft", "-f", "-"]:
+        if kernel["refuse"]:
+            return 1, ""
+        kernel["table"], kernel["loads"] = data.decode(), kernel["loads"] + 1
+        return 0, ""
+    check(args == ["nft", "-s", "list", "table", "inet", m.NFT_TABLE], args)
+    kernel["shown"] += 1
+    if kernel["table"] is None:
+        return 1, ""
+    return 0, kernel["table"] + ("  # %d\n" % kernel["shown"] if kernel["unsteady"] else "")
+
+
+m.run = fake_nft
+loaded = m.put_table("a {\n  b\n}\n", None)
+check(loaded and kernel["loads"] == 1, "loaded")
+for _ in range(5):
+    loaded = m.put_table("a {\n  b\n}\n", loaded)
+check(kernel["loads"] == 1, "as it was: left alone")
+for altered in ("a {\n}\n", "a {\n  accept\n  b\n}\n", None):   # emptied, altered, gone
+    kernel["table"] = altered
+    before = kernel["loads"]
+    loaded = m.put_table("a {\n  b\n}\n", loaded)
+    check(kernel["loads"] == before + 1 and kernel["table"] == "a {\n  b\n}\n", altered)
+    loaded = m.put_table("a {\n  b\n}\n", loaded)
+    check(kernel["loads"] == before + 1 and loaded.changed == 0, "once: " + str(altered))
+loaded = m.put_table("another\n", loaded)
+check(kernel["table"] == "another\n", "a new text")
+# a listing that is another one every time: not loaded at every look
+kernel["unsteady"], kernel["loads"] = True, 0
+loaded = m.put_table("another\n", None)
+for _ in range(50):
+    loaded = m.put_table("another\n", loaded)
+check(kernel["loads"] == 1 + m.NFT_CHANGED, kernel["loads"])
+loaded.at -= m.NFT_AGAIN
+loaded = m.put_table("another\n", m.put_table("another\n", loaded))
+check(kernel["loads"] == 2 + m.NFT_CHANGED, "again after a while: %d" % kernel["loads"])
+kernel["table"] = None
+loaded = m.put_table("another\n", loaded)
+check(kernel["table"] == "another\n", "a table that is gone is loaded at once")
+kernel["refuse"], kernel["table"] = True, None
+check(m.put_table("another\n", loaded) is None, "a failed load is told")
+m.run = real_run
 
 check(m.outside_nameservers(m.Network(gateways=[("192.0.2.1", "eth0")]))[-2:]
       == ["1.1.1.1", "9.9.9.9"], "fallbacks")
@@ -394,7 +553,9 @@ m.log = lambda text: None
 
 # --- the tunnel's rule only once main's is in ---
 real_ip, real_current, real_port = m.ip, m.current_rules, m.add_port_rule
+real_dhcp = m.add_dhcp_rule
 m.add_port_rule = lambda address, protocol: True
+m.add_dhcp_rule = lambda: True
 for version in (4, 6):
     for refuse in (True, False):
         for had_tunnel in (True, False):
@@ -405,18 +566,94 @@ for version in (4, 6):
                 return (2 if refuse and "suppress_prefixlength" in args else 0), ""
 
             m.ip = fake_ip
-            m.current_rules = lambda v: [(95, "lookup 200")] if had_tunnel else []
+            m.current_rules = lambda v: [(m.PREF_TUNNEL, "lookup 200")] if had_tunnel else []
             good = m.apply_rules(version, m.Network(), None)
-            added = [a[3] for a in done if a[:2] == ("rule", "add")]
-            gone = [a[3] for a in done if a[:2] == ("rule", "del")]
+            added = [int(a[3]) for a in done if a[:2] == ("rule", "add")]
+            gone = [int(a[3]) for a in done if a[:2] == ("rule", "del")]
             case = (version, refuse, had_tunnel, done)
             check(good != refuse, case)
+            tunnel = m.PREF_TUNNEL
             if refuse:
-                check("95" not in added and ("95" in gone) == had_tunnel, case)
+                check(tunnel not in added and (tunnel in gone) == had_tunnel, case)
             else:
-                check(("95" in added) != had_tunnel and "95" not in gone, case)
-                check(added.index("94") < (added.index("95") if "95" in added else 99), case)
+                check((tunnel in added) != had_tunnel and tunnel not in gone, case)
+                check(added.index(m.PREF_MAIN)
+                      < (added.index(tunnel) if tunnel in added else 99), case)
+
+# --- the local network's rule before the one that covers it, or neither ---
+covered = m.Network(nets("10.7.0.0/24"), [], nets("10.0.0.0/8"))
+for refuse in (True, False):
+    done = []
+
+    def fake_ip(v, *args):
+        done.append(args)
+        return (2 if refuse and "10.7.0.0/24" in args else 0), ""
+
+    m.ip = fake_ip
+    m.current_rules = lambda v: []
+    good = m.apply_rules(4, covered, None)
+    added = [int(a[3]) for a in done if a[:2] == ("rule", "add")]
+    check(good != refuse and (m.PREF_ROUTED in added) != refuse, (refuse, done))
+    if not refuse:
+        check(added.index(m.PREF_LOCAL) < added.index(m.PREF_ROUTED), done)
+
+# --- DHCP's rule: by netlink only, once, never by ip (which knows no ports) ---
+asked_for = []
+m.add_dhcp_rule = lambda: asked_for.append(1) or True
+for have, want_add, want_del in (([], 1, 0), ([(m.PREF_DHCP, "lookup main")], 0, 0),
+                                 ([(m.PREF_DHCP, "lookup main")] * 2, 1, 2)):
+    done, asked_for[:] = [], []
+    m.ip = lambda v, *args: (done.append(args) or (0, ""))
+    m.current_rules = lambda v: list(have)
+    for version in (4, 6):
+        m.apply_rules(version, m.Network(), None)
+    check(len(asked_for) == want_add, (have, asked_for))
+    check(sum(a[:4] == ("rule", "del", "pref", str(m.PREF_DHCP)) for a in done)
+          == want_del, (have, done))
+    check(not any(a[:4] == ("rule", "add", "pref", str(m.PREF_DHCP)) for a in done), done)
 m.ip, m.current_rules, m.add_port_rule = real_ip, real_current, real_port
+m.add_dhcp_rule = real_dhcp
+
+# --- a handshake that can't be read ---
+with tempfile.TemporaryDirectory() as d:
+    m.CACHE = d
+    now = time.time()
+    wg = {"code": 0, "when": int(now) - 2}
+    real_present = m.link_present
+    m.link_present = lambda: True
+    m.run = lambda args, data=None: (wg["code"], "key\t%d\n" % wg["when"])
+    service = m.Service()
+    service.raised = True
+    check(service.watch_handshake(), "connected")
+
+    def look():
+        if service.handshake_read is not None:
+            service.handshake_read -= m.FULL_EVERY
+        return service.watch_handshake()
+
+    wg["code"] = 1
+    check(not look() and service.unread, "no answer: not connected, at once")
+    check(not service.watch_handshake(), "nor between two questions")
+    wg["code"] = 0
+    check(look() and not service.unread, "answered again, a fresh handshake: connected")
+    # it has grown old meanwhile: a look without an answer must not make it new
+    wg["code"] = 1
+    check(not look(), "no answer")
+    service.handshake_at -= 1000
+    wg["code"] = 0
+    check(not look(), "the same old handshake is still old")
+    # none was ever read, and the first one read is old
+    service = m.Service()
+    service.raised = True
+    wg["code"] = 1
+    check(not look(), "no answer")
+    wg["code"], wg["when"] = 0, int(now) - 1000
+    check(not look(), "an old one, first read after a failure, is old")
+    # (a clock that jumped, with every look answered: still taken as just now)
+    service = m.Service()
+    service.raised = True
+    check(look(), "a raised tunnel's first handshake is new whatever the clock says")
+    m.link_present, m.run = real_present, real_run
 
 # --- the tunnel's addresses are single hosts ---
 done = []

@@ -198,8 +198,10 @@ def clear():
     open("/run/e2e/packets", "w").close()
 
 
+# the box's local network (the last three only where the lan group adds them)
 LAN = [ipaddress.ip_network(n) for n in
-       ("10.7.0.0/24", "fd00:7::/64", "fe80::/10", "ff00::/8", "224.0.0.0/4")]
+       ("10.7.0.0/24", "fd00:7::/64", "fe80::/10", "ff00::/8", "224.0.0.0/4",
+        "192.0.2.0/24", "2001:db8:7::/64", "2001:db8:77::/64")]
 
 
 def leaks():
@@ -304,8 +306,8 @@ def ntp(address):
 
 jobs = []
 if role == "router":
-    jobs = [(tcp, "10.7.0.1", 80), (tcp, "fd00:7::1", 80), (tcp, "10.7.0.53", 80),
-            (dns, "10.7.0.1")]
+    # whatever address a group gives it on the LAN
+    jobs = [(tcp, "0.0.0.0", 80), (tcp, "::", 80), (dns, "10.7.0.1")]
 else:
     for a in ("198.51.100.7", "2001:db8:100::7"):
         jobs += [(tcp, a, 80), (udp_echo, a, 7)]
@@ -528,7 +530,8 @@ class Box:
         # an inbound service on the box (SSH's stand-in)
         self.background.append(subprocess.Popen(
             in_ns("box") + ["python3", "-I", "-c",
-             "import socket\ns=socket.socket()\ns.bind(('0.0.0.0',22))\ns.listen(9)\n"
+             "import socket\ns=socket.create_server(('::',22),family=socket.AF_INET6,"
+             "dualstack_ipv6=True)\n"
              "while True:\n c,_=s.accept(); c.sendall(b'ssh'); c.close()"]))
         open(LOG, "w").close()
         network_up()
@@ -583,7 +586,7 @@ class Box:
         """The kernel's state as after a boot, /storage as it was; no service yet."""
         self.stop_for_good()
         sh("%s link del tern-wg0; %s link set eth0 down; %s addr flush dev eth0;"
-           "nft flush ruleset; for f in '' -6; do for p in 90 91 92 93 94 95; do"
+           "nft flush ruleset; for f in '' -6; do for p in 88 89 90 91 92 93 94 95; do"
            " while %s $f rule del pref $p 2>/dev/null; do :; done; done;"
            " %s $f route flush table 200 2>/dev/null; done; true" % ((IP,) * 5), "box")
         sh("echo 0 >/proc/sys/net/ipv4/conf/all/src_valid_mark", "box")

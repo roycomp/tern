@@ -163,6 +163,29 @@ def closed():
     connected(40)
     check(reaches(WEB, dev="eth0") is None, "closed again")
 
+    section("the table emptied or altered by hand: loaded again, and only then")
+
+    def table(flags="-s"):
+        return sh("nft %s list table inet tern_wireguard" % flags, "box", fail=False)
+
+    whole = table()
+    for how in ("flush table inet tern_wireguard",
+                "flush chain inet tern_wireguard output",
+                "insert rule inet tern_wireguard output accept",
+                "delete table inet tern_wireguard"):
+        sh("nft " + how, "box")
+        check(table() != whole, "altered by " + how)
+        box.lan_works("right after nft " + how)
+        check(reaches(WEB) in (None, "10.200.0.2"), "the routes still hold after " + how)
+        wait("loaded again after " + how, 15, lambda: table() == whole)
+        check(reaches(WEB, dev="eth0") is None, "a bound socket closed again: " + how)
+        box.lan_works("once loaded again after " + how)
+    check("the nftables table was changed" in read(LOG), "said")
+    # with its handles, which another load would change
+    held = table("-a -s")
+    time.sleep(25)
+    check(table("-a -s") == held, "left alone while nothing changes")
+
     section("the cable out and in")
     sh("%s link set eth0 down" % IP, "box")
     wait("no network seen", 45,
@@ -229,6 +252,14 @@ def files():
     box = Box()
     before = snapshot()
     box.start()
+
+    section("a config of 64 KiB, the core's limit, is taken; a byte more isn't")
+    largest = box.config() + b"#" * (65536 - len(box.config()))
+    check("refused: too-big" in tool("import", "-", data=largest + b"#", expect=3), "65537")
+    tool("import", "-", data=largest)
+    wait("the service takes it", 15, lambda: os.path.getsize(CONFIG) == 65536
+         and status()["config"] == "ok")
+    connected(40)
 
     section("a broken file copied over: the tunnel stays, the status says so")
     Box.put(CONFIG, "[Interface]\nPrivateKey = half\n")
@@ -571,6 +602,7 @@ def written():
 
 def quiet():
     shim("wg", "[ -e /run/e2e/no-setconf ] && [ \"$1\" = setconf ] && exit 1\n"
+         "[ -e /run/e2e/no-show ] && [ \"$1\" = show ] && exit 1\n"
          "exec /usr/bin/wg \"$@\"\n")
     box = Box()
     # one time server only: its answer is a big step, which one alone doesn't get
@@ -586,6 +618,20 @@ def quiet():
     box.closed("while it can't be raised")
     os.unlink("/run/e2e/no-setconf")
     connected(40)
+
+    section("a tunnel whose state can't be read isn't called connected")
+    wait("connected", 40, lambda: status().get("state") == "connected")
+    Box.put("/run/e2e/no-show", "")
+    wait("no longer says connected", 14,
+         lambda: status()["state"] == "connecting" and "handshake" not in status())
+    end = time.monotonic() + 14
+    while time.monotonic() < end:
+        check(status()["state"] != "connected", str(status()))
+        time.sleep(1)
+    check(status().get("problem") == "internal", str(status()))
+    check(read(LOG).count("could not read the tunnel's last handshake") == 1, "said once")
+    os.unlink("/run/e2e/no-show")
+    connected(30)
 
     section("one NTP server doesn't move the clock far")
     wait("says so", 30, lambda: "do not agree on a big step" in read(LOG))
@@ -623,9 +669,171 @@ def quiet():
     box.finish()
 
 
+def lan():
+    box = Box()
+    # the tunnel's own address and its name server inside the LAN's range
+    box.server_down()
+    box.server_up("10.7.0.200/32,fd00:200::2/128")
+    sh("%s route add 10.7.0.200/32 dev wg0" % IP, "inet")
+    # more of a LAN: a small public /24, a global IPv6 /64, and DHCPv6's way (the box's
+    # address a single host, the prefix on the link)
+    sh("%s addr add 192.0.2.1/24 dev lan0; %s addr add 2001:db8:7::1/64 dev lan0 nodad;"
+       "%s addr add 2001:db8:77::1/64 dev lan0 nodad" % ((IP,) * 3), "router")
+    sh("%s addr add 192.0.2.2/24 dev eth0; %s addr add 2001:db8:7::2/64 dev eth0 nodad;"
+       "%s addr add 2001:db8:77::2/128 dev eth0 nodad;"
+       "%s -6 route add 2001:db8:77::/64 dev eth0" % ((IP,) * 4), "box")
+    hosts = (("private", "10.7.0.1", "10.7.0.2"),
+             ("private v6", "fd00:7::1", "fd00:7::2"),
+             ("a small public /24", "192.0.2.1", "192.0.2.2"),
+             ("a global /64", "2001:db8:7::1", "2001:db8:7::2"),
+             ("a global /64 by DHCPv6", "2001:db8:77::1", "2001:db8:77::2"))
+
+    def lan_ok(what):
+        for name, host, own in hosts:
+            seen = reaches(host)
+            check(seen == own, "to a LAN host, %s, %s: %s" % (name, what, seen))
+            check(reaches(host, dev="eth0") == own,
+                  "by a socket bound to eth0, %s, %s" % (name, what))
+            check(reaches(own, ns="router", port=22) == "ssh",
+                  "from a LAN host, %s, %s" % (name, what))
+        check(reaches("10.7.0.53") == "10.7.0.2",
+              "the LAN host at the tunnel's name server's address " + what)
+
+    def internet_through(what):
+        clear()
+        check(reaches(WEB) == "10.7.0.200", "through the tunnel " + what)
+        check(reaches(WEB, dev="eth0") is None, "bound to eth0 " + what)
+        check(not leaks(), "leaks %s: %s" % (what, leaks()[:5]))
+
+    def internet_closed(what):
+        clear()
+        ways = all_ways()
+        check(not any(ways.values()), "closed %s: %s" % (what, ways))
+        check(not leaks(), "leaks %s: %s" % (what, leaks()[:5]))
+
+    lan_ok("without a config")
+    tool("import", "-", data=box.config(address="10.7.0.200/24, fd00:200::2/64",
+                                        endpoint=NAMED, dns="10.7.0.53"))
+    connected(40, source="10.7.0.200")
+
+    section("the tunnel up")
+    lan_ok("with the tunnel up")
+    internet_through("with the tunnel up")
+    check(lookup() == "198.51.100.77", "names by the tunnel's server: %s" % lookup())
+
+    section("the endpoint dead")
+    box.server_down()
+    lan_ok("with the endpoint dead")
+    internet_closed("with the endpoint dead")
+    box.server_up("10.7.0.200/32,fd00:200::2/128")
+    sh("%s route add 10.7.0.200/32 dev wg0" % IP, "inet")
+    connected(60, source="10.7.0.200")
+
+    section("after the table was emptied")
+    sh("nft flush table inet tern_wireguard", "box")
+    lan_ok("with the table empty")
+    wait("loaded again", 15, lambda: "reject" in sh("nft list ruleset", "box"))
+    lan_ok("after it was loaded again")
+    internet_through("after it was loaded again")
+
+    section("routes by the router that cover the whole LAN: it stays direct")
+    covering = (("-4", "0.0.0.0/1", "10.7.0.1"), ("-4", "128.0.0.0/1", "10.7.0.1"),
+                ("-4", "10.0.0.0/8", "10.7.0.1"), ("-4", "192.0.0.0/8", "10.7.0.1"),
+                ("-6", "::/1", "fd00:7::1"), ("-6", "2000::/3", "fd00:7::1"),
+                ("-6", "fc00::/7", "fd00:7::1"))
+    for version, net, via in covering:
+        sh("%s %s route add %s via %s" % (IP, version, net, via), "box")
+    wait("taken into the tunnel", 10, lambda: "to 10.0.0.0/8 lookup 200" in rules()
+         and "to fc00::/7 lookup 200" in rules("-6"))
+    lan_ok("under the router's routes")
+    internet_through("under the router's routes")
+    box.server_down()
+    lan_ok("under the router's routes, the endpoint dead")
+    internet_closed("under the router's routes, the endpoint dead")
+    for version, net, via in covering:
+        sh("%s %s route del %s via %s" % (IP, version, net, via), "box")
+    wait("their rules go", 10, lambda: " lookup main suppress_prefixlength 0"
+         not in rules().replace("from all lookup main suppress", "")
+         and "to 10.0.0.0/8" not in rules())
+    lan_ok("once they are gone")
+    box.finish()
+
+
+def wide():
+    box = Box()
+    sh("%s addr add 198.51.0.1/16 dev lan0; %s addr add 198.51.7.7/32 dev lan0"
+       % (IP, IP), "router")
+    # a network that says all of 198.51/16 is next door: the internet's hosts among them
+    sh("%s addr flush dev eth0 scope global; %s addr add 198.51.0.2/16 dev eth0;"
+       "%s route replace default via 198.51.0.1" % ((IP,) * 3), "box")
+
+    def sends(address, sport, dport):
+        sh("python3 -I -c \"import socket;s=socket.socket(2,2);"
+           "s.setsockopt(1,2,1);s.bind(('',%d))\n"
+           "try: s.sendto(b'x',('%s',%d))\nexcept OSError: pass\"" % (sport, address, dport),
+           "box")
+
+    def on_wire(address, dport):
+        time.sleep(0.5)
+        return any(p.get("dst") == address and p.get("dport") == dport for p in sniffed())
+
+    def holds(what, through):
+        clear()
+        check(reaches(WEB) == through, "an internet host 'on the link' %s: %s"
+              % (what, reaches(WEB)))
+        check(reaches(WEB, dev="eth0") is None, "nor from a socket bound to eth0 " + what)
+        sends(WEB, 4000, 67)                    # not DHCP's client: no way round
+        stray = [p for p in leaks() if p.get("dst") != "198.51.0.1"]
+        check(not stray, "nothing to it on the wire %s: %s" % (what, stray[:5]))
+        check(reaches("198.51.0.1") == "198.51.0.2", "the gateway " + what)
+        check(reaches("198.51.0.2", ns="router", port=22) == "ssh",
+              "SSH from the gateway " + what)
+        for server in ("198.51.0.1", "198.51.7.7"):
+            clear()
+            sends(server, 68, 67)
+            check(on_wire(server, 67), "a DHCP renewal to %s %s" % (server, what))
+
+    tool("import", "-", data=box.config(endpoint=NAMED))
+    connected(40)
+    section("a public /16 on the link: its hosts through the tunnel, the gateway direct")
+    holds("with the tunnel up", "10.200.0.2")
+    check("198.51.0.0/16" not in sh("nft list ruleset", "box"), "nor in the nftables chain")
+
+    section("the endpoint dead")
+    box.server_down()
+    holds("with the endpoint dead", None)
+    box.server_up()
+    connected(60)
+
+    section("after the table was emptied")
+    sh("nft flush table inet tern_wireguard", "box")
+    check(reaches(WEB) == "10.200.0.2", "the routes alone keep it in the tunnel")
+    wait("loaded again", 15, lambda: "reject" in sh("nft list ruleset", "box"))
+    holds("after the table was loaded again", "10.200.0.2")
+
+    section("public routes on the link, as DHCP can push: however small, into the tunnel")
+    sh("%s addr flush dev eth0 scope global" % IP, "box")
+    network_up()
+    for pushed in (["198.51.100.0/24"], ["198.51.100.7/32"],
+                   ["0.0.0.0/1", "128.0.0.0/1"]):
+        for net in pushed:
+            sh("%s route add %s dev eth0" % (IP, net), "box")
+        wait("its rule", 10, lambda: "to %s lookup 200" % pushed[0].replace("/32", "")
+             in rules())
+        clear()
+        check(reaches(WEB) == "10.200.0.2", "through the tunnel, pushed %s" % pushed)
+        check(reaches(WEB, dev="eth0") is None, "bound to eth0, pushed %s" % pushed)
+        check(not leaks(), "leaks, pushed %s: %s" % (pushed, leaks()[:5]))
+        box.lan_works("with %s pushed" % pushed)
+        for net in pushed:
+            sh("%s route del %s dev eth0" % (IP, net), "box")
+    box.finish()
+
+
 GROUPS = {"tunnel": tunnel, "closed": closed, "boot": boot, "files": files,
           "endpoint": endpoint, "public_dns": public_dns, "overlap": overlap,
-          "storage": storage, "rules": rules_group, "quiet": quiet}
+          "storage": storage, "rules": rules_group, "quiet": quiet, "lan": lan,
+          "wide": wide}
 
 
 def main():

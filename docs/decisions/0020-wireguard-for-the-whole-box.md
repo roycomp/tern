@@ -18,9 +18,22 @@ while the tunnel is down.
    (main's default route suppressed, the tunnel's table, then unreachable) and an nftables output
    chain, which also holds sockets bound to a device (ConnMan's own). IPv6 the same, blocked when the
    config has none.
-3. **The local network stays direct**: directly connected subnets, DHCP, multicast. SSH, shares,
-   Radarr, Sonarr and the setup page work with the tunnel up, down or misconfigured, so the box can't
-   be locked out of. Other private networks go through the tunnel.
+3. **The local network stays direct**: directly connected subnets, the gateway, DHCP, multicast.
+   SSH, shares, Radarr, Sonarr and the setup page work with the tunnel up, down or misconfigured, so
+   the box can't be locked out of. Other private networks go through the tunnel. The box learns its
+   subnets from what the network says (DHCP, router advertisements), so not all of it is believed
+   (2026-12-22):
+   - private, link-local, unique local and multicast ranges (and 100.64/10): a directly connected
+     subnet in one is local whatever its size, and so is such a part of a larger one;
+   - a public subnet is local only when the box has an address in it and it is small: IPv4 /24 or
+     longer, IPv6 /64 or longer (a home network numbered with public addresses still works);
+   - anything else the network claims takes the tunnel, or is dropped while it is down: a larger
+     public subnet, other public routes on the link, every route by a gateway. Routing and nftables
+     agree. So a hostile network can claim only its own small subnet (and the gateway's address),
+     not the internet; and on a network with a larger public subnet, its other machines aren't
+     reached while WireGuard is on.
+   - Where a route into the tunnel covers the local network (all of 10/8 by the router, or both
+     halves of everything), the local network stays direct.
 4. **Outside the tunnel**: WireGuard's own packets, and the lookup of the endpoint's name (this
    program's socket only, by its mark). Nothing else.
 5. **DNS**: the config's servers, through the tunnel; without any, 1.1.1.1 and 9.9.9.9 through it,
