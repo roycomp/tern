@@ -284,10 +284,16 @@ pub enum SetupShot {
     Password,
     /// The summary: what is set and skipped, SSH on with the default password, warned.
     Summary,
-    /// Settings > LibreELEC: Services: SSH on with the default password, the warning, the
-    /// focus on "Change SSH password".
-    Services,
-    /// Settings > LibreELEC: Network: WireGuard's rows, or its config's phone screen.
+    /// Settings > Network, WireGuard connected, SSH on with the default password and its
+    /// warning: the focus on "Change SSH password".
+    NetworkSsh,
+    /// The same, on the section's last row: the wait for the network at start.
+    NetworkEnd,
+    /// Settings > Network with nothing set up: no config, SSH off.
+    NetworkNone,
+    /// One of LibreELEC's old sections, by its name: inactive rows only.
+    Old(&'static str),
+    /// Settings > Network: WireGuard's rows, or its config's phone screen.
     WireGuard(WireGuardShot),
 }
 
@@ -466,7 +472,11 @@ impl Shot {
             "wizard-change" => Some(Shot::Setup(SetupShot::Change)),
             "wizard-password" => Some(Shot::Setup(SetupShot::Password)),
             "wizard-summary" => Some(Shot::Setup(SetupShot::Summary)),
-            "settings-ssh" => Some(Shot::Setup(SetupShot::Services)),
+            "settings-ssh" => Some(Shot::Setup(SetupShot::NetworkSsh)),
+            "settings-network-end" => Some(Shot::Setup(SetupShot::NetworkEnd)),
+            "settings-network-none" => Some(Shot::Setup(SetupShot::NetworkNone)),
+            "settings-old-network" => Some(Shot::Setup(SetupShot::Old("LibreELEC: Network"))),
+            "settings-old-services" => Some(Shot::Setup(SetupShot::Old("LibreELEC: Services"))),
             "wireguard-none" => Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::None))),
             "wireguard-connecting" => {
                 Some(Shot::Setup(SetupShot::WireGuard(WireGuardShot::Connecting)))
@@ -1384,7 +1394,39 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
     later
 }
 
-/// Settings on WireGuard's rows in a state, or its config's phone screen (`session` open).
+/// Settings on the section named, its rows entered.
+fn on_section(home: &mut Home, name: &str, now: Duration) {
+    open_sources(home, now);
+    home.key(Key::Back, false, now);
+    let at = home.settings.sections().iter().position(|s| s.name == name);
+    if let Some(i) = at {
+        home.settings.section = i;
+    }
+    home.key(Key::Right, false, now);
+}
+
+/// The focus on the row `id` of the section shown.
+fn on_setting(home: &mut Home, id: &crate::settings::RowId) {
+    let rows = home.settings.rows(home.frost_now());
+    if let Some(i) = rows.iter().position(|r| r.id == *id) {
+        home.settings.row = i;
+    }
+}
+
+/// SSH's state as the core answers it: on with the image's password, or off.
+fn ssh_state(on: bool) -> tern_api::setup::SetupEvent {
+    use tern_api::setup::{SetupEvent, SetupId, SshPassword, SshStatus};
+    SetupEvent::Ssh {
+        id: SetupId(900),
+        status: Ok(SshStatus {
+            on,
+            password: SshPassword::Default,
+        }),
+    }
+}
+
+/// Settings on WireGuard's rows in a state, SSH off below them, or its config's phone screen
+/// (`session` open).
 fn wireguard(home: &mut Home, which: WireGuardShot, session: Option<&SetupSession>, now: Duration) {
     use crate::settings::RowId;
     use tern_api::setup::{
@@ -1415,35 +1457,20 @@ fn wireguard(home: &mut Home, which: WireGuardShot, session: Option<&SetupSessio
             ..connected
         },
     };
-    open_sources(home, now);
-    home.key(Key::Back, false, now);
-    if let Some(i) = home
-        .settings
-        .sections()
-        .iter()
-        .position(|s| s.name == crate::wireguard::SECTION)
-    {
-        home.settings.section = i;
-    }
-    home.key(Key::Right, false, now);
+    on_section(home, crate::wireguard::SECTION, now);
     home.on_wireguard(SetupId(900), &Ok(status), now);
-    let focus = |home: &mut Home, id: RowId| {
-        let rows = home.settings.rows(home.frost_now());
-        if let Some(i) = rows.iter().position(|r| r.id == id) {
-            home.settings.row = i;
-        }
-    };
+    home.on_setup(&ssh_state(false), now);
     let saved = match which {
         WireGuardShot::None
         | WireGuardShot::Connecting
         | WireGuardShot::Connected
         | WireGuardShot::Failed
         | WireGuardShot::Ignored => {
-            focus(home, RowId::WireGuard);
+            on_setting(home, &RowId::WireGuard);
             return;
         }
         WireGuardShot::Remove => {
-            focus(home, RowId::WireGuardRemove);
+            on_setting(home, &RowId::WireGuardRemove);
             home.key(Key::Select, false, now);
             return;
         }
@@ -1453,7 +1480,7 @@ fn wireguard(home: &mut Home, which: WireGuardShot, session: Option<&SetupSessio
             WireGuardError::Refused(WireGuardProblem::BadPrivateKey),
         ))),
     };
-    focus(home, RowId::WireGuardAdd);
+    on_setting(home, &RowId::WireGuardAdd);
     let asked = home.key(Key::Select, false, now);
     let start = asked.iter().find_map(|a| {
         if let Action::Setup(SetupRequest::Start { id }) = a {
@@ -1482,45 +1509,30 @@ fn wireguard(home: &mut Home, which: WireGuardShot, session: Option<&SetupSessio
 /// The setup's shots: the wizard at a step (the phone's with `session` open), or Settings'
 /// SSH or WireGuard rows; SSH on with the image's password, as on a new box.
 fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now: Duration) {
+    use crate::settings::RowId;
     use crate::wizard::Step;
-    use tern_api::setup::{
-        CheckFailure, Section, SectionResult, SetupEvent, SetupId, SetupRequest, SshPassword,
-        SshStatus,
-    };
-    let ssh = SetupEvent::Ssh {
-        id: SetupId(900),
-        status: Ok(SshStatus {
-            on: true,
-            password: SshPassword::Default,
-        }),
-    };
-    if which == SetupShot::Services {
-        open_sources(home, now);
-        home.key(Key::Back, false, now);
-        if let Some(i) = home
-            .settings
-            .sections()
-            .iter()
-            .position(|s| s.name == crate::ssh::SECTION)
-        {
-            home.settings.section = i;
+    use tern_api::setup::{CheckFailure, Section, SectionResult, SetupEvent, SetupRequest};
+    let ssh = ssh_state(true);
+    match which {
+        SetupShot::NetworkSsh | SetupShot::NetworkEnd => {
+            wireguard(home, WireGuardShot::Connected, session, now);
+            home.on_setup(&ssh, now);
+            let last = RowId::Setting("network.wait_at_boot".to_string());
+            let end = which == SetupShot::NetworkEnd;
+            on_setting(home, if end { &last } else { &RowId::SshPassword });
+            return;
         }
-        home.key(Key::Right, false, now);
-        home.on_setup(&ssh, now);
-        let live = home.frost_now();
-        if let Some(i) = home
-            .settings
-            .rows(live)
-            .iter()
-            .position(|r| r.id == crate::settings::RowId::SshPassword)
-        {
-            home.settings.row = i;
-        }
-        return;
-    }
-    if let SetupShot::WireGuard(which) = which {
-        wireguard(home, which, session, now);
-        return;
+        SetupShot::NetworkNone => return wireguard(home, WireGuardShot::None, session, now),
+        SetupShot::WireGuard(which) => return wireguard(home, which, session, now),
+        SetupShot::Old(name) => return on_section(home, name, now),
+        SetupShot::Welcome
+        | SetupShot::Choice
+        | SetupShot::Phone
+        | SetupShot::Tv
+        | SetupShot::Ssh
+        | SetupShot::Change
+        | SetupShot::Password
+        | SetupShot::Summary => {}
     }
     // the sources listed (the summary and the TV's part say them)
     open_sources(home, now);
@@ -1533,7 +1545,13 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
         }
     };
     match which {
-        SetupShot::Welcome | SetupShot::Services | SetupShot::WireGuard(_) => {}
+        // Settings' own are done above
+        SetupShot::Welcome
+        | SetupShot::NetworkSsh
+        | SetupShot::NetworkEnd
+        | SetupShot::NetworkNone
+        | SetupShot::Old(_)
+        | SetupShot::WireGuard(_) => {}
         SetupShot::Choice => {
             home.key(Key::Select, false, now);
         }

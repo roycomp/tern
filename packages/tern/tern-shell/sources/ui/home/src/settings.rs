@@ -52,9 +52,12 @@
 //! fetched as it opens: Up and Down move over what can be picked, OK picks (its default empties
 //! the setting; "Type it instead", offered when the instance can't answer, opens the keyboard).
 //!
-//! LibreELEC: Network starts with WireGuard's rows ([`crate::wireguard`]): its switch with the
-//! state in words, why it isn't connected under it, a config from the phone (the setup page's
-//! screen alone), the server, what of the config isn't used, and Remove (OK twice).
+//! The section Network (before Interface) holds what Tern has for the network: WireGuard's
+//! rows ([`crate::wireguard`]: its switch with the state in words, why it isn't connected under
+//! it, a config from a phone or computer (the setup page's screen alone), the server, what of
+//! the config isn't used, and Remove, OK twice), then SSH's ([`crate::ssh`]: its switch, the
+//! warning, the password), then the core's wait for the network. LibreELEC's old sections hold
+//! inactive rows only: nothing that works has its place there (a test holds it).
 
 pub mod catalogue;
 pub mod words;
@@ -66,7 +69,9 @@ use tern_api::settings::{
     AutoGroup, Kind, Lock, Refusal, Setting, SettingKey, SettingsId, Snapshot, TextRule, Value,
 };
 
-use tern_api::setup::{SetupId, WireGuardConfig, WireGuardError, WireGuardStatus};
+use tern_api::setup::{
+    SetupId, SshError, SshStatus, WireGuardConfig, WireGuardError, WireGuardStatus,
+};
 use tern_api::sources::{SourceName, SourcesEvent, SourcesRequest};
 
 use crate::frost::{self, Frost};
@@ -150,13 +155,13 @@ pub enum RowId {
     Hook(Arr),
     /// Settings › System's "Setup wizard": the wizard again.
     SetupWizard,
-    /// SSH on or off (LibreELEC: Services › SSH).
+    /// SSH on or off (Network › SSH).
     Ssh,
     /// "Change SSH password".
     SshPassword,
-    /// WireGuard on or off (LibreELEC: Network › WireGuard).
+    /// WireGuard on or off (Network › WireGuard).
     WireGuard,
-    /// A WireGuard config from the phone: the first, or one in its place.
+    /// A WireGuard config from a phone or computer: the first, or one in its place.
     WireGuardAdd,
     /// The VPN's server: nothing to change.
     WireGuardServer,
@@ -375,11 +380,11 @@ pub struct SettingsView {
     /// The pick list of an instance's profile or folder, while it is open (its choices as
     /// fetched).
     pub pick: Option<requests::Pick>,
-    /// SSH as the core last said it, a change on its way (LibreELEC: Services › SSH).
+    /// SSH as the core last said it, a change on its way (Network › SSH).
     pub ssh: SshView,
     /// A new SSH password typed twice, over the rows.
     pub ssh_entry: Option<PasswordEntry>,
-    /// WireGuard as the core last said it, a change on its way (LibreELEC: Network).
+    /// WireGuard as the core last said it, a change on its way (Network › WireGuard).
     pub wireguard: WireGuardView,
     /// The wizard's part on the TV shown: only its rows, Skip or Next at their end.
     pub scope: Option<Scope>,
@@ -642,12 +647,12 @@ impl SettingsView {
         self.section_name() == Some(requests::SECTION)
     }
 
-    /// Whether the section shown is SSH's (LibreELEC: Services), not a wizard's part.
+    /// Whether the section shown is SSH's (Network), not a wizard's part.
     pub fn on_ssh(&self) -> bool {
         self.scope.is_none() && self.section_name() == Some(ssh::SECTION)
     }
 
-    /// Whether the section shown is WireGuard's (LibreELEC: Network), not a wizard's part.
+    /// Whether the section shown is WireGuard's (Network), not a wizard's part.
     pub fn on_wireguard(&self) -> bool {
         self.scope.is_none() && self.section_name() == Some(wireguard::SECTION)
     }
@@ -743,6 +748,12 @@ impl SettingsView {
         if places.iter().any(|(s, _)| *s == requests::SECTION) {
             names.insert(at + 1, requests::SECTION);
         }
+        // Tern's own, there without a setting of the core's too
+        let at = names
+            .iter()
+            .position(|n| *n == "Interface")
+            .unwrap_or(names.len());
+        names.insert(at, words::NETWORK);
         for (section, _) in places {
             if !names.contains(&section) {
                 names.push(section);
@@ -1022,9 +1033,8 @@ impl SettingsView {
         out
     }
 
-    /// Rows of Home's own in `section`, not the core's settings, by category: System's
-    /// "Setup wizard" (first), WireGuard's in LibreELEC: Network (first), SSH's in LibreELEC:
-    /// Services.
+    /// Rows of Home's own in `section`, not the core's settings, by category, before the
+    /// core's: System's "Setup wizard"; WireGuard's and SSH's in Network.
     fn own_rows(&self, section: &str) -> Vec<(&'static str, Vec<Row>)> {
         if section == SETUP_PLACE.0 {
             return vec![(
@@ -1042,11 +1052,11 @@ impl SettingsView {
                 }],
             )];
         }
-        if section == ssh::SECTION {
-            return vec![(ssh::CATEGORY, self.ssh_rows())];
-        }
-        if section == wireguard::SECTION {
-            return vec![(wireguard::CATEGORY, self.wireguard_rows())];
+        if section == words::NETWORK {
+            return vec![
+                (wireguard::CATEGORY, self.wireguard_rows()),
+                (ssh::CATEGORY, self.ssh_rows()),
+            ];
         }
         Vec::new()
     }
@@ -1146,20 +1156,43 @@ impl SettingsView {
         let Some(before) = before else {
             return (said.is_some(), said);
         };
+        let changed = self.keep_focus(&before, &RowId::WireGuard, live);
+        (changed || said.is_some(), said)
+    }
+
+    /// The core's answer to an SSH request (the wizard's too): a line to say. The warning
+    /// that came or went leaves the focus on its row.
+    pub fn ssh_answered(
+        &mut self,
+        id: SetupId,
+        status: &Result<SshStatus, SshError>,
+        live: Frost,
+    ) -> Option<String> {
+        let before = self.on_ssh().then(|| self.rows(live));
+        let said = self.ssh.answered(id, status);
+        if let Some(before) = before {
+            self.keep_focus(&before, &RowId::Ssh, live);
+        }
+        said
+    }
+
+    /// The rows were `before` and an answer came: the focus stays on its row, or goes to `or`
+    /// when its own went. Whether the rows changed.
+    fn keep_focus(&mut self, before: &[Row], or: &RowId, live: Frost) -> bool {
         let rows = self.rows(live);
         if rows == before {
-            return (said.is_some(), said);
+            return false;
         }
         let at = before.get(self.row).and_then(|f| {
             rows.iter()
                 .position(|r| r.id == f.id)
-                .or_else(|| rows.iter().position(|r| r.id == RowId::WireGuard))
+                .or_else(|| rows.iter().position(|r| r.id == *or))
         });
         if let Some(i) = at {
             self.row = i;
         }
         self.fit(&rows);
-        (true, said)
+        true
     }
 
     /// SSH's rows: its switch, the warning while it is on with the image's password, the
@@ -1290,21 +1323,15 @@ impl SettingsView {
         }
         let c = Catalogue::builtin();
         let mut out = Vec::new();
-        let mut active: Vec<(&str, Vec<Row>)> = places(&self.snap)
-            .into_iter()
-            .filter(|(s, _)| *s == section)
-            .map(|(s, cat)| (cat, self.core_rows(s, cat, Some(live))))
-            .filter(|(_, rows)| !rows.is_empty())
-            .collect();
-        for (i, own) in self.own_rows(section).into_iter().enumerate() {
-            // the wizard's button first in System, WireGuard first in Network; SSH's after
-            // the core's
-            if section == SETUP_PLACE.0 || section == wireguard::SECTION {
-                active.insert(i, own);
-            } else {
-                active.push(own);
-            }
-        }
+        // Home's own first: the wizard's button in System, WireGuard and SSH in Network
+        let mut active: Vec<(&str, Vec<Row>)> = self.own_rows(section);
+        active.extend(
+            places(&self.snap)
+                .into_iter()
+                .filter(|(s, _)| *s == section)
+                .map(|(s, cat)| (cat, self.core_rows(s, cat, Some(live))))
+                .filter(|(_, rows)| !rows.is_empty()),
+        );
         if !active.is_empty() {
             out.push(Row::heading(RowKind::Heading, "Active", String::new()));
             for (cat, rows) in active {

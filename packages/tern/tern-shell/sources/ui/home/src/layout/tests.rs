@@ -599,6 +599,7 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
         Key::Down,
         Key::Down,
         Key::Down,
+        Key::Down,
         Key::Right,
     ] {
         h.key(k, false, NOW);
@@ -2064,6 +2065,9 @@ fn wireguard_s_words_are_whole_on_the_rows_and_on_the_phone_s_screen() {
         h.on_setup(&SetupEvent::Section { section, result }, NOW);
         assert!(said(&h, &f).contains(&words), "{words}");
     }
+    // the line under its row, on one line in the larger type
+    let room = crate::layout::settings_pane::LINE_W;
+    assert!(f.measure(Face::Body, crate::wireguard::ADD_NOTE) <= room);
     // Settings: why it isn't connected and the lines not used, whole
     let mut h = home(4);
     h.overlay = Some(crate::home::Overlay::Settings);

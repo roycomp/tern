@@ -884,7 +884,8 @@ fn settings_opens_a_pane_that_back_closes() {
 }
 
 /// From Settings' column: Interface, onto its first row, the glass frost.
-const TO_FROST: [Key; 6] = [
+const TO_FROST: [Key; 7] = [
+    Key::Down,
     Key::Down,
     Key::Down,
     Key::Down,

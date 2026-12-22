@@ -12,8 +12,9 @@
 //! otherwise. An answer that says what shows already draws nothing: how long ago the server
 //! answered differs each time and isn't shown, so it isn't kept.
 //!
-//! A config is given on the phone's page (`crate::wizard`, its phone's screen alone) or over
-//! SSH, never typed on the TV; no key of it is ever here to show.
+//! A config is given on the setup's page, on a phone or a computer (`crate::wizard`, its
+//! phone's screen alone), or over SSH, never typed on the TV; no key of it is ever here to
+//! show.
 
 use std::time::Duration;
 
@@ -22,11 +23,11 @@ use tern_api::setup::{
     WireGuardState, WireGuardStatus, WireGuardTrouble,
 };
 
-/// Settings' place for WireGuard: the network's section, first in it.
-pub const SECTION: &str = "LibreELEC: Network";
+/// Settings' place for WireGuard: first in Network.
+pub const SECTION: &str = crate::settings::words::NETWORK;
 pub const CATEGORY: &str = "WireGuard";
 /// The rows' labels.
-pub const ADD: &str = "Add a config from your phone";
+pub const ADD: &str = "Add a config from your phone or computer";
 pub const REPLACE: &str = "Replace the config\u{2026}";
 pub const REMOVE: &str = "Remove";
 /// The lines under the rows.
@@ -41,8 +42,8 @@ const TROUBLE_NOTE: &str = "Tern keeps trying. If this stays, get a new config f
 const INVALID_NOTE: &str = "Replace it with a new config from your VPN provider, or turn \
                             WireGuard off";
 const OFF_NOTE: &str = "Off: this box uses the internet without the VPN. The config is kept";
-pub const ADD_NOTE: &str = "Shows a code to scan: choose the file from your VPN provider on your \
-                            phone, and it connects at once";
+pub const ADD_NOTE: &str = "Scan a code or open an address, and choose the file from your VPN \
+                            provider: it connects at once";
 pub const SERVER_NOTE: &str = "The VPN server the config names";
 pub const REMOVE_NOTE: &str = "Deletes the config: this box uses the internet without the VPN then";
 /// OK on the switch before the core's first answer.

@@ -522,7 +522,7 @@ fn summary(l: &mut Layer, fonts: &Fonts, home: &Home, top: f32) -> f32 {
             l,
             fonts,
             Face::Small,
-            "Settings > LibreELEC: Services > Change SSH password",
+            "Settings > Network > Change SSH password",
             X0,
             y,
             grey(1.0, 0.62),

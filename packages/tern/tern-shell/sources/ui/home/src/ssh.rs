@@ -2,7 +2,7 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! SSH's choice as decisions and words (docs/decisions/0017-phone-setup-first-boot-and-ssh.md,
-//! point 4), shared by the wizard (`crate::wizard`) and Settings > LibreELEC: Services: SSH's
+//! point 4), shared by the wizard (`crate::wizard`) and Settings > Network: SSH's
 //! status as the core last said it, the new password typed twice on the on-screen keyboard
 //! ([`PasswordEntry`]), and the words for what the core answers. The user and the default stay
 //! root / tern; changing the password is offered and recommended, never forced.
@@ -27,8 +27,8 @@ pub const CHANGE_ASK: &str = "SSH's login is root / tern, which anyone can look 
 /// The warning while SSH is on with the image's password (Settings, the wizard's summary).
 pub const WARN: &str = "Anyone on your network can log in with Tern's default password. \
                         Change it.";
-/// Settings' place for SSH: where LibreELEC's SSH rows used to be.
-pub const SECTION: &str = "LibreELEC: Services";
+/// Settings' place for SSH: in Network, after WireGuard.
+pub const SECTION: &str = crate::settings::words::NETWORK;
 pub const CATEGORY: &str = "SSH";
 
 /// The setup's request ids, minted by Home for the wizard and Settings alike: the core

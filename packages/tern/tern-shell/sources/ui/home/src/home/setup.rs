@@ -104,7 +104,9 @@ impl Home {
 
     /// Whether WireGuard's rows show, and nothing over them: its state is asked only then.
     pub(super) fn wireguard_shows(&self) -> bool {
-        self.overlay == Some(Overlay::Settings) && self.settings.on_wireguard()
+        self.overlay == Some(Overlay::Settings)
+            && self.settings.on_wireguard()
+            && self.settings.ssh_entry.is_none()
     }
 
     /// Settings shows what the wizard's step needs: its part's rows on the TV, else nothing
@@ -197,8 +199,9 @@ impl Home {
 
     /// The core's news of the setup: the wizard's and Settings' SSH rows'.
     pub fn on_setup(&mut self, e: &SetupEvent, now: Duration) -> Vec<Action> {
+        let live = self.frost_now();
         if let SetupEvent::Ssh { id, status } = e
-            && let Some(said) = self.settings.ssh.answered(*id, status)
+            && let Some(said) = self.settings.ssh_answered(*id, status, live)
         {
             self.toast(&said, now);
         }

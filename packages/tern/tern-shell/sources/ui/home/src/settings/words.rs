@@ -50,6 +50,13 @@ const fn at(
     }
 }
 
+/// The section of what Tern has for the network: WireGuard, SSH, the wait for it at start.
+pub const NETWORK: &str = "Network";
+/// How the names of LibreELEC's old sections start: they hold inactive rows only, so what
+/// works never has its place in one (the user, 2026-12-22).
+#[cfg(test)]
+pub const LIBREELEC: &str = "LibreELEC: ";
+
 const PLACES: [Place; 49] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
@@ -127,11 +134,10 @@ const PLACES: [Place; 49] = [
         "Hero rotation",
     ),
     at("interface.time_zone", "Interface", "Regional", "Time zone"),
-    // where LibreELEC had its wait for the network
     at(
         "network.wait_at_boot",
-        "LibreELEC: Network",
-        "Advanced Network Settings",
+        NETWORK,
+        "At start",
         "Wait for the network at start",
     ),
     // the library's (TMDB), where the old library settings were
@@ -313,6 +319,12 @@ const IDLE_TRUEHD: &str = "audio.idle_truehd";
 
 fn find(key: &str) -> Option<&'static Place> {
     PLACES.iter().find(|p| p.key == key)
+}
+
+/// The sections the core's settings have their places in.
+#[cfg(test)]
+pub fn placed() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PLACES.iter().map(|p| (p.key, p.section))
 }
 
 /// A setting's section and category.

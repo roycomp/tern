@@ -53,7 +53,7 @@ pub(super) fn choose(r: &mut Rig, b: Button) {
 }
 
 /// A password typed on the remote's digits, then Done (the last key of the last row).
-fn type_password(r: &mut Rig, digits: &str) {
+pub(super) fn type_password(r: &mut Rig, digits: &str) {
     for d in digits.bytes() {
         if let Some(k) = Key::number(d - b'0') {
             press(r, k);

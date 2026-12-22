@@ -15,10 +15,10 @@ use tern_api::setup::{
     WireGuardState, WireGuardStatus, WireGuardTrouble,
 };
 
-use super::wizard::{choose, focus_row, press, settings_on, setup_asked, step};
+use super::wizard::{choose, focus_row, press, settings_on, setup_asked, step, type_password};
 use super::*;
 use crate::home::Overlay;
-use crate::settings::{Control, Row, RowId, RowKind};
+use crate::settings::{Control, Pane, Row, RowId, RowKind};
 use crate::wizard::{Button, Session, Step};
 
 fn asked(r: &Rig) -> usize {
@@ -34,6 +34,16 @@ fn row(r: &Rig, id: &RowId) -> Row {
         .into_iter()
         .find(|x| x.id == *id)
         .expect("the row shows")
+}
+
+/// WireGuard's lines in the warm red (SSH's own warning is another's).
+fn warned(r: &Rig) -> Vec<String> {
+    let ours = |id: &RowId| matches!(id, RowId::Heading(h) if h.starts_with("wireguard-warn"));
+    rows(r)
+        .into_iter()
+        .filter(|x| x.kind == RowKind::Warn && ours(&x.id))
+        .map(|x| x.label)
+        .collect()
 }
 
 fn focused(r: &Rig) -> RowId {
@@ -80,7 +90,7 @@ fn each_state_shows_in_words_as_the_answers_come() {
     );
     assert_eq!(
         row(&r, &RowId::WireGuardAdd).label,
-        "Add a config from your phone"
+        "Add a config from your phone or computer"
     );
     assert!(
         !rows(&r)
@@ -104,7 +114,7 @@ fn each_state_shows_in_words_as_the_answers_come() {
         .wireguard_connects(Duration::from_secs(1));
     later(&mut r);
     assert_eq!(row(&r, &RowId::WireGuard).value, "On, connected");
-    assert!(!rows(&r).iter().any(|x| x.kind == RowKind::Warn));
+    assert_eq!(warned(&r), Vec::<String>::new());
     // no answer: the warm red, and what it means under it; the focus stays on its row
     focus_row(&mut r, &RowId::WireGuardRemove);
     r.core
@@ -120,14 +130,12 @@ fn each_state_shows_in_words_as_the_answers_come() {
             warn: true
         }
     );
-    let warn = rows(&r)
-        .into_iter()
-        .find(|x| x.kind == RowKind::Warn)
-        .expect("said");
     assert_eq!(
-        warn.label,
-        "No answer from the VPN server. The internet is blocked until it connects; your local \
-         network works."
+        warned(&r),
+        [
+            "No answer from the VPN server. The internet is blocked until it connects; your \
+             local network works."
+        ]
     );
     assert_eq!(focused(&r), RowId::WireGuardRemove);
     // the lines not used, named
@@ -373,6 +381,20 @@ fn the_state_is_asked_again_while_the_rows_show_and_never_otherwise() {
     assert_eq!(asked(&r), left);
     press(&mut r, Key::Up);
     assert_eq!(asked(&r), left + 1, "at once as it shows again");
+    // SSH's password typed over the rows: not asked until its keyboard is gone
+    press(&mut r, Key::Right);
+    focus_row(&mut r, &RowId::SshPassword);
+    press(&mut r, Key::Select);
+    assert!(r.front.home.settings.ssh_entry.is_some());
+    let over = asked(&r);
+    for _ in 0..5 {
+        later(&mut r);
+    }
+    assert_eq!(asked(&r), over);
+    press(&mut r, Key::Back);
+    assert!(r.front.home.settings.ssh_entry.is_none());
+    assert_eq!(asked(&r), over + 1);
+    press(&mut r, Key::Back);
     press(&mut r, Key::Back);
     assert_eq!(r.front.home.overlay, None);
     r.rest();
@@ -399,6 +421,45 @@ fn the_state_is_asked_again_while_the_rows_show_and_never_otherwise() {
         row(&r2, &RowId::WireGuard).note,
         "WireGuard can't be used on this system"
     );
+}
+
+#[test]
+fn network_asks_ssh_and_wireguard_and_the_focus_stays_on_its_row_as_they_answer() {
+    let mut r = Rig::new();
+    connected(&mut r);
+    let last = RowId::Setting("network.wait_at_boot".to_string());
+    // the rows as they are before any answer, the focus on the last
+    let h = &mut r.front.home;
+    h.overlay = Some(Overlay::Settings);
+    h.settings.open();
+    let names = h.settings.section_names();
+    h.settings.section = names
+        .iter()
+        .position(|n| *n == crate::ssh::SECTION)
+        .expect("Network");
+    assert!(
+        h.settings.on_ssh() && h.settings.on_wireguard(),
+        "one section"
+    );
+    h.settings.pane = Pane::Rows;
+    focus_row(&mut r, &last);
+    let before = rows(&r).len();
+    r.turn();
+    r.turn();
+    let ssh = |s: &SetupRequest| matches!(s, SetupRequest::SshStatus { .. });
+    assert_eq!((asked(&r), setup_asked(&r, ssh)), (1, 1), "both, once");
+    // WireGuard's three rows and SSH's warning came in above it
+    assert_eq!(rows(&r).len(), before + 4);
+    assert_eq!(focused(&r), last);
+    // the password changed: the warning goes, the focus stays
+    focus_row(&mut r, &RowId::SshPassword);
+    press(&mut r, Key::Select);
+    for _ in 0..2 {
+        type_password(&mut r, "13572468");
+    }
+    assert_eq!(r.core.setup().passwords_set(), 1);
+    assert_eq!(rows(&r).len(), before + 3);
+    assert_eq!(focused(&r), RowId::SshPassword);
 }
 
 #[test]

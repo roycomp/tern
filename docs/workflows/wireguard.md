@@ -22,9 +22,10 @@ AllowedIPs = 0.0.0.0/0, ::/0
 Endpoint = vpn.example.com:51820
 ```
 
-It can be added from Settings, from the phone's setup page, or over SSH. It is switched on and
-connected at once, and again at every boot. After `off`, a different config given by any of these
-ways switches WireGuard on again, and from then on it stays on.
+It can be added from Settings (Network, WireGuard: "Add a config from your phone or computer"
+shows a code and an address for the setup page), from the setup wizard's phone page, or over SSH.
+It is switched on and connected at once, and again at every boot. After `off`, a different config
+given by any of these ways switches WireGuard on again, and from then on it stays on.
 
 ```
 ssh root@box tern-wireguard import - < wg.conf      # checked before it is kept

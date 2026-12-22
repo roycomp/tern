@@ -66,14 +66,14 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
      (the same sections as screens of the existing settings rows and on-screen keyboard);
      then SSH (point 4) unless done on the phone; then a summary and Finish.
    - Every section but SSH's choice can be skipped and done later in Settings.
-4. **SSH's choice**, in the wizard (TV or phone) and in Settings › Services:
+4. **SSH's choice**, in the wizard (TV or phone) and in Settings › Network:
    - "SSH lets a computer on your network control this box. Most people don't need it."
      **Off** or **On**.
    - On: "SSH's login is root / tern, which anyone can look up. Change the password?
      (strongly recommended)" **Change password (recommended)** (focused) or **Keep the
      default**. Never forced. A new password: at least 8 characters, typed twice (on the
      phone, or the TV's keyboard).
-   - While SSH is on with the default password, Settings › Services shows a warning line
+   - While SSH is on with the default password, Settings › Network shows a warning line
      and the action to change it; the wizard's summary says so too.
    - The user and default stay root / tern (`ROOT_PASSWORD`); the image's SSH default stays
      as it is until the wizard's choice.

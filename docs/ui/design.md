@@ -579,11 +579,18 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   return to the regions on the one left, and Back there closes the list. Both steps scroll
   (eight items show); the zone held and its region carry the dot, and the list opens on
   them. OK on a zone or on Automatic sets it; a refusal goes back and says why.
-- **Wait for the network at start** (LibreELEC: Network, Advanced Network Settings; it
-  stands for LibreELEC's old "Wait for network before starting Kodi" row, so that one isn't
-  listed under Inactive): a switch, on by default. Its line says it applies when the box
-  next boots, not when Tern restarts, and that On waits up to 10 s for the network before
-  the shares are mounted.
+- **Network** (2026-12-22, the user: what works doesn't live in a section named after
+  LibreELEC; just before Interface, after the old Services): what Tern has for the network,
+  by category: **WireGuard**, **SSH** (both below), **At start**
+  (the wait for the network). It has no Inactive part. The sections named "LibreELEC: …"
+  hold inactive rows only, whatever the state of SSH and WireGuard: a new setting that works
+  gets its place in a section of Tern's own, and a test holds that
+  (`libreelec_s_sections_hold_inactive_rows_only_in_every_state`). An answer that brings
+  or takes rows leaves the focus on its row.
+- **Wait for the network at start** (Network, At start; it stands for LibreELEC's old
+  "Wait for network before starting Kodi" row, so that one isn't listed under Inactive): a
+  switch, on by default. Its line says it applies when the box next boots, not when Tern
+  restarts, and that On waits up to 10 s for the network before the shares are mounted.
 - **The keyboard:** OK on a key's row (TMDB, MDBList) or on a text the core suggests
   nothing for opens a glass keyboard over the rows, in the style of the small lists: the
   setting's name, a field with the text and a caret, and a grid of rounded keys under it,
@@ -740,22 +747,23 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   button, "Runs the first-start setup again: from your phone or on the TV". OK asks the core
   for `SetupRequest::Again` (`setup.done` off: the wizard shows again after a restart too,
   until finished) and opens the wizard; Back from its Welcome returns to Settings.
-- **SSH** (LibreELEC: Services, category SSH, where LibreELEC's "Enable SSH" and "SSH
-  Password" rows were: those two left the catalogue, its "Disable SSH Password" stays among
-  the inactive rows): **SSH**, a switch (`SetupRequest::SshSwitch`; "Turning on…" while
-  asked, "Checking…" before the core's first answer), its line "SSH lets a computer on your
-  network control this box. Most people don't need it."; while it is on with the image's
-  password a warning line in the warm red, "Anyone on your network can log in with Tern's
-  default password. Change it."; then **Change SSH password** (its value "Tern's default",
-  "Changed" or "Unknown"): OK opens the keyboard (a source's layout, masked, no character
-  ever in the clear), the password typed twice, the first checked as the helper checks it
-  (`check_ssh_password`: "Too short: at least 8 characters" in the warm red as the
-  keyboard's title), a second that differs starts over. Done the second time asks the core
-  (`SshPassword`); its answer is said for a moment ("SSH's password is changed", or why
-  not). The status is asked each time the section comes into view; nothing else asks it.
-- **WireGuard** (2026-12-21, ADR-0020; LibreELEC: Network, its own category, first in the
-  section; the catalogue had no old VPN row to take over). Nothing of a config but its
-  server's address and the names of its unused lines ever shows. Its rows:
+- **SSH** (Network, category SSH, after WireGuard; LibreELEC's "Enable SSH" and "SSH
+  Password" rows, which it replaces, left the catalogue, its "Disable SSH Password" stays
+  among LibreELEC: Services' inactive rows): **SSH**, a switch (`SetupRequest::SshSwitch`;
+  "Turning on…" while asked, "Checking…" before the core's first answer), its line "SSH
+  lets a computer on your network control this box. Most people don't need it."; while it
+  is on with the image's password a warning line in the warm red, "Anyone on your network
+  can log in with Tern's default password. Change it."; then **Change SSH password** (its
+  value "Tern's default", "Changed" or "Unknown"): OK opens the keyboard (a source's
+  layout, masked, no character ever in the clear), the password typed twice, the first
+  checked as the helper checks it (`check_ssh_password`: "Too short: at least 8
+  characters" in the warm red as the keyboard's title), a second that differs starts over.
+  Done the second time asks the core (`SshPassword`); its answer is said for a moment
+  ("SSH's password is changed", or why not). The status is asked each time the section
+  comes into view; nothing else asks it.
+- **WireGuard** (2026-12-21, ADR-0020; Network, its own category, first in the section;
+  the catalogue had no old VPN row to take over). Nothing of a config but its server's
+  address and the names of its unused lines ever shows. Its rows:
   - **WireGuard**, a switch with its state in words before it: "Not set up", "Off", "On,
     connecting…", "On, connected", and in the warm red "On, not connected"; "Turning on…",
     "Turning off…", "Removing…" while a change is on its way (the rows dimmed), "Checking…"
@@ -766,8 +774,8 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
     works."; a config that can't be used says what is wrong with it, and that on a second
     line. Its line under the rows says what the state means, and while connected that things
     at home are reached by address: names only the router knows aren't found.
-  - **Add a config from your phone** (**Replace the config…** once there is one): the phone's
-    screen alone (below).
+  - **Add a config from your phone or computer** (**Replace the config…** once there is one):
+    the phone's screen alone (below), whose address opens on a computer too.
   - **Server**: the config's, to read only. Under it, quiet, "Lines of the config Tern
     doesn't use: PostUp, PostDown", when there are any.
   - **Remove**: OK twice ("Press OK again to remove" in the warm red, as a media source's;
@@ -837,14 +845,14 @@ first start it does nothing; opened from Settings it returns there). The steps:
    default** ("root / tern: anyone on your network could log in"). Keeping it is allowed,
    never refused; the summary warns.
 7. **A new SSH password**: the keyboard panel of Settings in the middle of the pane, as in
-   Settings > SSH (typed twice, checked, masked). A refusal of the helper's types it afresh
-   and says why.
+   Settings > Network, SSH (typed twice, checked, masked). A refusal of the helper's types it
+   afresh and says why.
 8. **Ready**: what is set and what was skipped, a line each (label grey, value white when set,
    grey when skipped: "None yet: Settings > Media sources", "Not set: Explore and the pictures
    need it", "Off (optional)", "On, with Tern's default password"); while SSH is on with the
-   default password the warning line in the warm red and where to change it; **Finish**
-   (`SetupRequest::Finish`): the wizard closes on the core's answer and "Tern is set up" shows
-   for a moment.
+   default password the warning line in the warm red and where to change it ("Settings >
+   Network > Change SSH password"); **Finish** (`SetupRequest::Finish`): the wizard closes on
+   the core's answer and "Tern is set up" shows for a moment.
 
 ### The QR code
 

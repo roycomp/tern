@@ -173,8 +173,8 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     let sections = r.view.sections();
     assert_eq!(
         sections.len(),
-        14,
-        "the catalogue's, Media sources and Requests"
+        15,
+        "the catalogue's, Media sources, Requests and Network"
     );
     assert_eq!(sections[1].name, crate::sources::SECTION, "before Media");
     assert_eq!(
@@ -183,6 +183,8 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
         "after Media sources"
     );
     assert_eq!(sections[3].name, "Media");
+    assert_eq!(sections[5].name, words::NETWORK, "before Interface");
+    assert_eq!(sections[6].name, "Interface");
     assert!(
         sections.iter().all(|s| s.name != "Tern"),
         "nothing unplaced"
@@ -1113,14 +1115,21 @@ fn the_time_zone_is_picked_in_two_steps_regions_then_zones() {
 }
 
 #[test]
-fn the_wait_for_the_network_is_where_libreelec_had_it_and_says_it_means_the_next_boot() {
+fn network_ends_with_the_wait_for_it_and_says_it_means_the_next_boot() {
     let mut r = Rig::new();
     let key = "network.wait_at_boot";
-    assert_eq!(
-        words::place(key),
-        ("LibreELEC: Network", "Advanced Network Settings")
-    );
-    r.go("LibreELEC: Network", &setting(key));
+    assert_eq!(words::place(key), ("Network", "At start"));
+    r.go("Network", &setting(key));
+    // WireGuard's first, then SSH's, then this; nothing inactive
+    let rows = r.rows();
+    let categories: Vec<&str> = rows
+        .iter()
+        .filter(|x| x.kind == RowKind::Category)
+        .map(|x| x.label.as_str())
+        .collect();
+    assert_eq!(categories, ["WireGuard", "SSH", "At start"]);
+    assert_eq!(rows.last().map(|x| &x.id), Some(&setting(key)));
+    assert!(!rows.iter().any(|x| x.kind == RowKind::Old));
     let row = r.focused().expect("the switch");
     assert_eq!(row.label, "Wait for the network at start");
     assert_eq!(row.control, Control::Switch(true), "on by default");
@@ -1138,6 +1147,7 @@ fn the_wait_for_the_network_is_where_libreelec_had_it_and_says_it_means_the_next
             .iter()
             .any(|x| x.label == "Wait for network before starting Kodi")
     );
+    r.go("Network", &setting(key));
     let Some(SettingsRequest::Set { value, .. }) = r.key(Nav::Ok) else {
         panic!("the switch not asked");
     };
@@ -1310,6 +1320,151 @@ fn the_sections_names_alone_are_the_sections_and_name_the_one_shown() {
         assert!(!r.view.on_ssh() && !r.view.on_wireguard());
         r.view.leave_scope();
     }
+}
+
+/// What works in LibreELEC's old sections as `v` shows them: a section that counts something
+/// active, a row that is more than an old one or its headings.
+fn works_in_libreelec(v: &SettingsView) -> Vec<String> {
+    let mut found = Vec::new();
+    for s in v.sections() {
+        if !s.name.starts_with(words::LIBREELEC) {
+            continue;
+        }
+        if s.active != 0 {
+            found.push(format!("{}: {} active", s.name, s.active));
+        }
+        for row in v.rows_of(&s.name, LIVE) {
+            let old = match row.kind {
+                RowKind::Old | RowKind::Category | RowKind::Group => true,
+                RowKind::Heading => row.label == "Inactive",
+                RowKind::Setting | RowKind::Auto | RowKind::Warn | RowKind::Info => false,
+            };
+            if !old {
+                found.push(format!("{}: {}", s.name, row.label));
+            }
+        }
+    }
+    found
+}
+
+/// The user, 2026-12-22: what works is never in a section named after LibreELEC, whatever
+/// the state of SSH and WireGuard; a setting of the core's placed in one fails here.
+#[test]
+fn libreelec_s_sections_hold_inactive_rows_only_in_every_state() {
+    use tern_api::setup::{
+        SshPassword, WireGuardError, WireGuardProblem, WireGuardState, WireGuardTrouble,
+    };
+    for (key, section) in words::placed() {
+        assert!(!section.starts_with(words::LIBREELEC), "{key}: {section}");
+    }
+    let mut r = Rig::new();
+    let e = r.core.connect(tv());
+    r.feed(e);
+    let old = |v: &SettingsView| {
+        let names = v.section_names();
+        names
+            .iter()
+            .filter(|n| n.starts_with(words::LIBREELEC))
+            .count()
+    };
+    assert_eq!(old(&r.view), 7, "they are there, to look into");
+    let mut ssh = vec![SshView::default()];
+    for on in [false, true] {
+        for password in [
+            SshPassword::Default,
+            SshPassword::Changed,
+            SshPassword::Unknown,
+        ] {
+            ssh.push(SshView {
+                status: Some(SshStatus { on, password }),
+                ..SshView::default()
+            });
+        }
+    }
+    for change in [
+        Change::Switch(true),
+        Change::Switch(false),
+        Change::Password,
+    ] {
+        ssh.push(SshView {
+            pending: Some((SetupId(1), change)),
+            ..ssh[4].clone()
+        });
+    }
+    ssh.push(SshView {
+        failed: Some(ssh::error(&SshError::Unavailable)),
+        ..SshView::default()
+    });
+    let mut wg = vec![WireGuardView::default()];
+    let mut say = |s: Result<WireGuardStatus, WireGuardError>| {
+        let mut v = WireGuardView::default();
+        v.answered(SetupId(1), &s, Duration::ZERO);
+        wg.push(v);
+    };
+    say(Ok(WireGuardStatus::none()));
+    say(Err(WireGuardError::Unavailable));
+    let configs = [
+        WireGuardConfig::Ok,
+        WireGuardConfig::Invalid(WireGuardProblem::BadEndpoint),
+    ];
+    for (config, enabled) in configs.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        for state in [
+            WireGuardState::Off,
+            WireGuardState::Connecting,
+            WireGuardState::Connected,
+            WireGuardState::Failed,
+        ] {
+            for trouble in [None, Some(WireGuardTrouble::NoHandshake)] {
+                say(Ok(WireGuardStatus {
+                    config,
+                    enabled,
+                    state,
+                    trouble,
+                    endpoint: Some("vpn.example.com:51820".to_string()),
+                    handshake: None,
+                    ignored: vec!["PostUp".to_string()],
+                }));
+            }
+        }
+    }
+    let set_up = wg[3].clone();
+    for change in [
+        wireguard::Change::Switch(true),
+        wireguard::Change::Switch(false),
+        wireguard::Change::Remove,
+    ] {
+        let mut v = set_up.clone();
+        v.pending = Some((SetupId(1), change));
+        wg.push(v);
+    }
+    let mut v = set_up;
+    v.sure = true;
+    wg.push(v);
+    for s in &ssh {
+        for w in &wg {
+            r.view.ssh = s.clone();
+            r.view.wireguard = w.clone();
+            assert_eq!(
+                works_in_libreelec(&r.view),
+                Vec::<String>::new(),
+                "{s:?} {w:?}"
+            );
+            // Tern's own section has them all, and nothing inactive
+            let own = r.view.rows_of(words::NETWORK, LIVE);
+            for id in [
+                RowId::WireGuard,
+                RowId::Ssh,
+                setting("network.wait_at_boot"),
+            ] {
+                assert!(own.iter().any(|x| x.id == id), "{id:?}: {s:?} {w:?}");
+            }
+            assert!(own.iter().all(|x| x.kind != RowKind::Old));
+        }
+    }
+    // the core without its settings (an older one): Network is there with Tern's own rows
+    r.view.snap.settings.clear();
+    assert!(works_in_libreelec(&r.view).is_empty());
+    assert!(r.view.section_names().contains(&words::NETWORK));
 }
 
 #[test]

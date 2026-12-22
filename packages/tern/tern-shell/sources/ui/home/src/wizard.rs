@@ -20,8 +20,8 @@
 //! SSH's choice can be skipped, and the default SSH password kept (the summary warns).
 //!
 //! The phone's screen also shows alone ([`Wizard::alone`]), for one section of the page:
-//! Settings' "Add a config from your phone" (WireGuard). No other step, `setup.done` as it
-//! is; Done or Back ends the session and returns to the rows it was opened from.
+//! Settings' "Add a config from your phone or computer" (WireGuard). No other step,
+//! `setup.done` as it is; Done or Back ends the session and returns to the rows it was opened from.
 
 use std::time::Duration;
 

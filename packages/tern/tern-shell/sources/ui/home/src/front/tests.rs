@@ -288,12 +288,13 @@ fn core_frost() -> u8 {
 }
 
 /// From Home: the gear, Settings, Interface, onto its first row (the glass frost).
-const TO_FROST: [Key; 11] = [
+const TO_FROST: [Key; 12] = [
     Key::Up,
     Key::Right,
     Key::Right,
     Key::Right,
     Key::Select,
+    Key::Down,
     Key::Down,
     Key::Down,
     Key::Down,
