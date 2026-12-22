@@ -71,6 +71,34 @@ fn lines_that_are_not_an_index_s_are_passed_over() {
     parse(&(0..=255u8).cycle().take(100_000).collect::<Vec<u8>>());
 }
 
+/// Hours up to what 32 bits hold, in a time and in a delay: left out, not wrapped.
+#[test]
+fn times_past_any_film_s_length_are_left_out() {
+    let cues = |lines: &str| {
+        let idx = parse(format!("id: en, index: 0\n{lines}").as_bytes());
+        let l = idx.languages.into_iter().next();
+        l.map_or(Vec::new(), |l| l.cues)
+    };
+    let at = |t: &str| format!("timestamp: {t}, filepos: 0\n");
+    for t in [
+        "4294967295:4294967295:4294967295:4294967295",
+        "4294967295:00:00:000",
+        "2562047789:00:00:000",
+        "48:00:00:001",
+        "00:4294967295:00:000",
+    ] {
+        assert_eq!(cues(&at(t)), [], "{t}");
+        // as a delay it moves nothing
+        for sign in ["", "+", "-"] {
+            let moved = format!("delay: {sign}{t}\n{}", at("00:00:01:000"));
+            assert_eq!(cues(&moved), [(1_000_000, 0)], "{sign}{t}");
+        }
+    }
+    assert_eq!(cues(&at("48:00:00:000")), [(MAX_TIME_US, 0)]);
+    let late = format!("delay: 47:00:00:000\n{}", at("01:00:00:001"));
+    assert_eq!(cues(&late), [], "past it with the delay");
+}
+
 /// A pack and in it a packet of the private stream with `data` for the subtitle stream
 /// `stream`, padded to the 2048 bytes of a disc's sector.
 fn sector(stream: u8, data: &[u8]) -> Vec<u8> {
@@ -138,6 +166,74 @@ fn a_picture_is_put_together_from_its_packets() {
     }
     let mut other = Pictures::new(Cursor::new(&sub), language(3, &[(5, 4096)]));
     assert_eq!(other.read().unwrap(), Some((5, picture(50, 9))));
+}
+
+/// A `.sub` that counts the places it is read at.
+struct Counted {
+    sub: Cursor<Vec<u8>>,
+    seeks: usize,
+}
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.sub.read(buf)
+    }
+}
+
+impl Seek for Counted {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.seeks += 1;
+        self.sub.seek(to)
+    }
+}
+
+/// A pair whose places are all wrong costs a few reads a call and a bounded number in all,
+/// however often it is asked: the thread that reads the film is the one that waits.
+#[test]
+fn missing_pictures_are_passed_over_a_few_at_a_time_and_then_no_more() {
+    let sub = Counted {
+        sub: Cursor::new(vec![0xAA; 1 << 16]),
+        seeks: 0,
+    };
+    let cues: Vec<(i64, u64)> = (0..MAX_CUES as i64).map(|i| (i, 0)).collect();
+    let mut p = Pictures::new(sub, language(0, &cues));
+    assert!(p.read().is_err());
+    assert_eq!(p.sub.seeks, MISSING_IN_A_ROW);
+    for i in 0..1_000 {
+        p.seek(i * 20);
+        let before = p.sub.seeks;
+        assert!(p.read().is_err());
+        assert!(p.sub.seeks - before <= MISSING_IN_A_ROW);
+    }
+    assert_eq!(p.sub.seeks as u64, MAX_MISSING);
+    assert_eq!(p.missing, MAX_MISSING);
+}
+
+/// A gap in a pair that is otherwise good: each missing picture is looked for once, and what
+/// comes after the gap is still read.
+#[test]
+fn a_damaged_part_of_a_pair_does_not_end_it() {
+    let good = picture(100, 1);
+    let sub = Counted {
+        sub: Cursor::new([sector(0, &good), vec![0xAA; 2048]].concat()),
+        seeks: 0,
+    };
+    let few = MISSING_IN_A_ROW as i64 - 1;
+    let gap = few + 1 + MISSING_IN_A_ROW as i64;
+    // some missing, a good one, as many missing as end a call, a good one
+    let place = |i: i64| if i == few || i == gap { 0 } else { 2048 };
+    let cues: Vec<(i64, u64)> = (0..=gap).map(|i| (i, place(i))).collect();
+    let mut p = Pictures::new(sub, language(0, &cues));
+    assert_eq!(p.read().unwrap(), Some((few, good.clone())));
+    assert!(p.read().is_err());
+    assert_eq!(p.read().unwrap(), Some((gap, good.clone())));
+    assert_eq!(p.read().unwrap(), None);
+    // back to the start: none of the missing ones is looked for again
+    let before = p.sub.seeks;
+    p.seek(0);
+    assert_eq!(p.read().unwrap(), Some((few, good.clone())));
+    assert_eq!(p.read().unwrap(), Some((gap, good)));
+    assert_eq!(p.sub.seeks - before, 2);
 }
 
 #[test]

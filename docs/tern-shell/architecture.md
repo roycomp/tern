@@ -430,7 +430,9 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
     picture's packets are put together from the `.sub` (a `MediaFile`) at the place the
     `.idx` gives, 1 MB at most, and go to the `dvd_subtitle` decoder with the `.idx`'s
     header as extradata (`HwSource::VobSub`), so palette and forced pictures are an embedded
-    VobSub track's. A seek is a look-up in the `.idx`; a picture that isn't there is skipped.
+    VobSub track's. A seek is a look-up in the `.idx`. A picture that isn't there is skipped
+    and not looked for again; after 8 in a row the pair is read no further until a seek, after
+    64 in all not again until it is picked anew.
   - Opened when chosen: a text file is read whole (`MediaFile`), its bytes decoded
     to UTF-8 in Rust (`subfile::decode_text`: a UTF-8, UTF-16 or UTF-32 BOM, valid UTF-8,
     else the language's Windows code page, 1250 to 1257, else 1252; never fails), demuxed

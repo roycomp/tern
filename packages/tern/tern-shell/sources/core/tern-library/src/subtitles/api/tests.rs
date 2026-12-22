@@ -147,6 +147,7 @@ fn a_page_read_tolerantly() {
       {"attributes":{"language":"en","files":[]}},
       {"attributes":{"files":[{"file_id":505}]}},
       {"attributes":{"language":"en","files":[{"file_id":-3}]}},
+      {"attributes":{"language":"en","files":[{"file_id":"9007199254740993"}]}},
       {"attributes":{"language":"en","files":[{"file_id":1.5}]}},
       {"attributes":null}, null, 7, "x"
     ]}"#;

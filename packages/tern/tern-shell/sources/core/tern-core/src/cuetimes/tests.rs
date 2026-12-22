@@ -395,7 +395,33 @@ fn hostile_files_end_in_an_answer() {
         }
         if let Ok(tracks) = get(&file) {
             assert!(tracks.iter().all(|t| t.starts_us.is_sorted()));
+            let range = 0..=MAX_TIME_US as i64;
+            let mut all = tracks.iter().flat_map(|t| &t.starts_us);
+            assert!(all.all(|us| range.contains(us)));
         }
+    }
+}
+
+/// A time and a scale near the top of what the format can say: neither a wrapped time nor a
+/// panic.
+#[test]
+fn times_past_any_film_s_length_are_left_out() {
+    let list = [video(), sub(2, "S_TEXT/UTF8", "eng", Vec::new())];
+    let points = [point(5, &[2]), point(u64::MAX, &[2])];
+    // a second a tick, the longest taken
+    let file = film(MAX_SCALE, &list, &points, 4);
+    assert_eq!(get(&file).unwrap()[0].starts_us, [5_000_000]);
+    for scale in [MAX_SCALE + 1, 1 << 63, u64::MAX] {
+        let file = film(scale, &list, &points, 4);
+        assert!(matches!(get(&file), Err(Unavailable::Damaged)), "{scale}");
+    }
+    // the product alone, whatever its scale: past i128, and just past it into the negative
+    let index = cat(&points);
+    let track = || vec![(2, TrackTimes::default())];
+    for scale in [1 << 63, u64::MAX - 1, u64::MAX] {
+        let got = times(&index, scale, track());
+        let none = matches!(&got, Err(Unavailable::NoIndex));
+        assert!(none, "{scale}: {got:?}");
     }
 }
 

@@ -125,10 +125,14 @@ fn time(t: &str) -> Option<i64> {
     let mut seconds = 0;
     let mut parts = 0;
     for p in clock.split(':') {
+        // (before the sum: three parts of three digits are all it has to hold)
+        if parts == 3 {
+            return None;
+        }
         seconds = seconds * 60 + digits(p, 3)?;
         parts += 1;
     }
-    if !(2..=3).contains(&parts) {
+    if parts < 2 {
         return None;
     }
     let millis = if fraction.is_empty() {
@@ -274,6 +278,18 @@ mod tests {
         ] {
             assert_eq!(parse(no), None, "{no}");
         }
+    }
+
+    #[test]
+    fn a_time_of_any_number_of_parts_is_read_or_refused() {
+        for n in [1, 4, 5, 10, 11, 50, 100_000] {
+            let t = vec!["999"; n].join(":");
+            assert_eq!(time(&t), None, "{n} parts");
+            assert_eq!(parse(&format!("{t} --> {t}\nx")), None, "{n} parts");
+        }
+        assert_eq!(time("0:0:0:1"), None);
+        assert_eq!(time("23:59:59,999"), Some(MAX_MILLIS - 1));
+        assert_eq!(time("999:999:999,999"), None, "past a day");
     }
 
     #[test]

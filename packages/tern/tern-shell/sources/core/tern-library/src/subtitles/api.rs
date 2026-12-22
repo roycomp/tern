@@ -372,14 +372,17 @@ fn flag(v: Option<&Value>) -> bool {
     }
 }
 
-/// A whole number from 1, from a number or a string of one.
+/// The largest number a [`Value`] holds exactly: an id past it couldn't be asked for.
+const MAX_ID: u64 = 1 << 53;
+
+/// A whole number from 1 to [`MAX_ID`], from a number or a string of one.
 fn id(v: Option<&Value>) -> Option<u64> {
     let v = v?;
     let n = match v.as_text() {
         Some(t) => t.parse().ok()?,
         None => u64::try_from(v.as_i64()?).ok()?,
     };
-    (n > 0).then_some(n)
+    (1..=MAX_ID).contains(&n).then_some(n)
 }
 
 fn small(v: Option<&Value>) -> Option<u32> {

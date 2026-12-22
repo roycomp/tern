@@ -187,6 +187,8 @@ const MAX_TRACKS: usize = 128;
 const MAX_STARTS: usize = 100_000;
 /// Times past this are not a film's (an index written in the wrong unit).
 const MAX_TIME_US: i128 = 48 * 3600 * 1_000_000;
+/// The longest tick taken, in ns: a second (files have a millisecond, some 10 or 20 µs).
+const MAX_SCALE: u64 = 1_000_000_000;
 /// One read's size: the time is looked at between two.
 const CHUNK: usize = 256 << 10;
 
@@ -438,6 +440,9 @@ pub fn read_from<R: Read + Seek>(mut r: R, limits: Limits) -> Result<Vec<TrackTi
         None => None,
     }
     .unwrap_or(1_000_000);
+    if scale > MAX_SCALE {
+        return Err(Unavailable::Damaged);
+    }
 
     let index = src.element(id::CUES, cues, limits.bytes)?;
     times(&index, scale, subtitles)
@@ -459,8 +464,9 @@ fn times(
         let time = Elements(point).find(|(i, _)| *i == id::CUE_TIME);
         let us = time
             .and_then(|(_, d)| uint(d))
-            .map(|t| i128::from(t) * i128::from(scale) / 1000)
-            .filter(|us| *us <= MAX_TIME_US)
+            .and_then(|t| i128::from(t).checked_mul(i128::from(scale)))
+            .map(|ns| ns / 1000)
+            .filter(|us| (0..=MAX_TIME_US).contains(us))
             .and_then(|us| i64::try_from(us).ok());
         let Some(us) = us else {
             continue;

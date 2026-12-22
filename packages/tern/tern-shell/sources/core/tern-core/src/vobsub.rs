@@ -12,7 +12,8 @@
 //!
 //! Neither file is believed: an `.idx` is read up to [`MAX_IDX_BYTES`], lines that aren't what
 //! they should be are passed over, and a picture is read from where the `.idx` says it is, at
-//! most [`MAX_PICTURE_READ`] of the `.sub`; one that isn't there is skipped.
+//! most [`MAX_PICTURE_READ`] of the `.sub`; one that isn't there is skipped, within the bounds
+//! of [`Pictures::read`].
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -30,6 +31,13 @@ pub const MAX_PICTURE_READ: usize = 1 << 20;
 pub const MAX_LANGUAGES: usize = 32;
 /// Pictures taken of one language (a film has 1000 to 2000).
 const MAX_CUES: usize = 20_000;
+/// The latest time taken: 48 hours.
+const MAX_TIME_US: i64 = 48 * 3600 * 1_000_000;
+/// Pictures passed over in one [`Pictures::read`] because they aren't where the `.idx` says,
+/// and those of one language in all: each costs a read of the share, on the thread that reads
+/// the film.
+const MISSING_IN_A_ROW: usize = 8;
+const MAX_MISSING: u64 = 64;
 /// The header kept for the decoder (`size:` and `palette:` are what it reads).
 const MAX_HEADER: usize = 16 << 10;
 
@@ -55,12 +63,14 @@ pub struct Language {
     pub cues: Vec<(i64, u64)>,
 }
 
-/// `h:m:s:ms` in milliseconds.
+/// `h:m:s:ms` in milliseconds, up to [`MAX_TIME_US`].
 fn clock(text: &str) -> Option<i64> {
     let mut parts = text.trim().split(':').map(|p| p.trim().parse::<u32>().ok());
     let mut next = || parts.next().flatten().map(i64::from);
     let (h, m, s, ms) = (next()?, next()?, next()?, next()?);
-    Some(((h * 60 + m) * 60 + s) * 1000 + ms)
+    // (four parts of 32 bits: the sum fits)
+    let ms = ((h * 60 + m) * 60 + s) * 1000 + ms;
+    (ms <= MAX_TIME_US / 1000).then_some(ms)
 }
 
 /// Reads an `.idx`'s text. The lines: `id: en, index: 0` begins a language, `alt: English`
@@ -117,8 +127,9 @@ pub fn parse(bytes: &[u8]) -> Index {
                 };
                 let cue = value.split_once(',').and_then(|(t, rest)| {
                     let at = rest.trim().strip_prefix("filepos:")?.trim();
-                    let ms = clock(t)? + delay;
-                    (ms >= 0).then_some((ms * 1000, u64::from_str_radix(at, 16).ok()?))
+                    let us = clock(t)?.checked_add(delay)?.checked_mul(1000)?;
+                    let at = u64::from_str_radix(at, 16).ok()?;
+                    (0..=MAX_TIME_US).contains(&us).then_some((us, at))
                 });
                 if let Some(cue) = cue.filter(|_| l.cues.len() < MAX_CUES) {
                     l.cues.push(cue);
@@ -169,7 +180,7 @@ pub struct Pictures<R> {
     stream: u8,
     cues: Vec<(i64, u64)>,
     next: usize,
-    /// Pictures that weren't where the `.idx` says.
+    /// Pictures that weren't where the `.idx` says; they are looked for once.
     pub missing: u64,
 }
 
@@ -191,17 +202,28 @@ impl<R: Read + Seek> Pictures<R> {
     }
 
     /// The next picture's time (µs) and bytes, a whole DVD subpicture; none after the last.
+    /// Pictures that aren't there are passed over, [`MISSING_IN_A_ROW`] at most: then it is an
+    /// error, and the next call goes on after them. Once [`MAX_MISSING`] were missing the pair
+    /// is taken for broken: every call is an error, and nothing more is read.
     pub fn read(&mut self) -> io::Result<Option<(i64, Vec<u8>)>> {
-        while let Some(&(start, at)) = self.cues.get(self.next) {
-            // one that can't be read (the share gone) is not passed over
-            let picture = subpicture(&mut self.sub, at, self.stream)?;
-            self.next += 1;
-            match picture {
-                Some(p) => return Ok(Some((start, p))),
-                None => self.missing += 1,
+        let broken = |what: &str| Err(io::Error::new(io::ErrorKind::InvalidData, what));
+        for _ in 0..MISSING_IN_A_ROW {
+            if self.missing >= MAX_MISSING {
+                return broken("too many pictures aren't where the .idx says");
             }
+            let Some(&(start, at)) = self.cues.get(self.next) else {
+                return Ok(None);
+            };
+            // one that can't be read (the share gone) is not passed over
+            if let Some(p) = subpicture(&mut self.sub, at, self.stream)? {
+                self.next += 1;
+                return Ok(Some((start, p)));
+            }
+            // not looked for again after a seek
+            self.cues.remove(self.next);
+            self.missing += 1;
         }
-        Ok(None)
+        broken("several pictures in a row aren't where the .idx says")
     }
 }
 
