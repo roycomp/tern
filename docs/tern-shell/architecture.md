@@ -36,8 +36,11 @@ checks, ELD parsing, idle fill), `noise` (decoded audio's low-level noise), `aud
 stream's choice), `pcm` (decoded audio's layout),
 `subtitle` (the subtitle choice, cues, pictures, placement, HDR colours; `subtitle::text`:
 text events, the layout, Tern's style, the blend of libass's images, the render schedule),
-`subfile` (subtitle files beside the media: names, caps, character sets), `language` (ISO
-639 codes),
+`subfile` (subtitle files beside the media: names, caps, character sets), `cuetimes` (when
+the cues of a film's own subtitle tracks start, from the Matroska index alone: a few small
+reads and the index, 24 MB and 5 s at most, on a read-only handle of its own; what a subtitle
+got online is compared with; "not available" is a normal answer, as for a file that isn't
+Matroska), `language` (ISO 639 codes),
 `chapters` (chapter steps), `tag` (a file's text, bounded and cleaned), `status` (below) are
 `media-dev`'s; `key` and `event` (below), `prefs` and `store` ("Settings" below), `browse`
 (the media places and a folder's listing, with typed failures: "Read-only media" below) are
