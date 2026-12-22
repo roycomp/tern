@@ -2,7 +2,7 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! Subtitles got online, as the player's subtitle list has them (ADR-0021; the core's part is
-//! `tern_api::subtitles`): the list's last row, "Get more subs…", opens the languages in the
+//! `tern_api::subtitles`): the list's third row, "Get more subs…", opens the languages in the
 //! same panel (the user's own first, the likeliest focused, so OK and OK again gets one; a
 //! switch at the top for the forced ones only); a language picked is a search, whose steps and
 //! end the panel says ([`Page`]). A subtitle surely this file's closes the panel; one only
@@ -28,7 +28,7 @@ pub mod words;
 
 /// How long the panel says that a match is only likely, unless a key is pressed: the film may
 /// be playing under it.
-pub const LIKELY_FOR: Duration = Duration::from_secs(10);
+pub const LIKELY_FOR: Duration = Duration::from_secs(20);
 
 /// What tells which language is wanted most, beyond the core's offer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -325,7 +325,7 @@ impl Online {
 
     // --- what shows ---
 
-    /// The subtitle list's last row.
+    /// The subtitle list's row that gets more, after Off and Forced only.
     pub fn row(&self) -> Item {
         Item {
             detail: words::get_more(self.key()).to_string(),
@@ -417,7 +417,7 @@ impl Online {
         let (name, content) = self.searched();
         match self.page {
             Page::Working(step) => words::working(step),
-            Page::Likely { timing, left_today } => words::likely(&name, timing, left_today),
+            Page::Likely { timing, left_today } => words::likely(timing, left_today),
             Page::Trouble(t) => words::trouble(t, &name, content, self.account(), episode),
         }
     }

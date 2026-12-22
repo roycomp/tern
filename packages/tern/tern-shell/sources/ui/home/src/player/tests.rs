@@ -517,8 +517,7 @@ fn the_subtitles_list_has_off_first_and_each_choice_asks_the_core() {
     r.key(Key::Select);
     let items = r.p.items(ListKind::Subtitles);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-    assert_eq!(labels[..2], ["Off", "Forced only"]);
-    assert_eq!(labels.last(), Some(&"Get more subs\u{2026}"));
+    assert_eq!(labels[..3], ["Off", "Forced only", "Get more subs\u{2026}"]);
     assert_eq!(items.len(), 6);
     // on what shows: the fake core starts a file on Forced only
     assert_eq!(r.p.popup.map(|p| p.focus), Some(1));
@@ -538,6 +537,7 @@ fn the_subtitles_list_has_off_first_and_each_choice_asks_the_core() {
     r.key(Key::Select);
     r.key(Key::Down);
     r.key(Key::Down);
+    r.key(Key::Down);
     r.key(Key::Select);
     assert_eq!(
         r.p.facts.subtitles.map(|s| s.selection),
@@ -547,7 +547,7 @@ fn the_subtitles_list_has_off_first_and_each_choice_asks_the_core() {
     r.key(Key::Select);
     r.held(Key::Down);
     r.held(Key::Down);
-    assert_eq!(r.p.popup.map(|p| p.focus), Some(4));
+    assert_eq!(r.p.popup.map(|p| p.focus), Some(5));
     let asked = r.asked.len();
     r.key(Key::Select);
     assert_eq!(r.asked.len(), asked);

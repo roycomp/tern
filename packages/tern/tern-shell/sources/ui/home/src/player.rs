@@ -165,7 +165,7 @@ impl Control {
 pub enum ListKind {
     Audio,
     Subtitles,
-    /// The languages subtitles are got online in, opened from the subtitles' last row.
+    /// The languages subtitles are got online in, opened from the subtitles' third row.
     Languages,
     /// How getting one goes, or went, and what can be done about it.
     Getting,
@@ -478,6 +478,8 @@ impl Player {
                         current: matches!(sel, Some(SubtitleSelection::Forced(_))),
                         ..Item::plain("Forced only", Pick::SubtitlesForced)
                     },
+                    // before the tracks: in sight however many there are
+                    self.online.row(),
                 ];
                 out.extend(m.subtitles.iter().map(|t| {
                     let (label, detail) = words::subtitle_item(t);
@@ -492,7 +494,6 @@ impl Player {
                         pick: Pick::Subtitles(t.id),
                     }
                 }));
-                out.push(self.online.row());
                 out
             }
             ListKind::Languages => self.online.languages_items(&m.subtitles),
@@ -746,21 +747,23 @@ impl Player {
         self.popup = Some(Popup { kind, focus });
     }
 
-    /// The subtitles' list, on what shows; on its last row ("Get more subs…") when the file
-    /// has none, or `on_last`.
-    fn open_tracks(&mut self, on_last: bool) {
+    /// The subtitles' list, on what shows; on "Get more subs…" when the file has none, or
+    /// `on_more`.
+    fn open_tracks(&mut self, on_more: bool) {
         let items = self.items(ListKind::Subtitles);
-        let last = items.len().saturating_sub(1);
         let none = self
             .facts
             .media
             .as_deref()
             .is_some_and(|m| m.subtitles.is_empty());
-        let focus = if on_last || none {
-            last
-        } else {
-            items.iter().position(|i| i.current).unwrap_or(0)
+        let on = |i: &Item| {
+            if on_more || none {
+                i.pick == Pick::GetMore
+            } else {
+                i.current
+            }
         };
+        let focus = items.iter().position(on).unwrap_or(0);
         self.open_list(ListKind::Subtitles, focus);
     }
 

@@ -76,6 +76,8 @@ const THIN_Y: f32 = VIEW_H - 92.0;
 const OVER_VIDEO: [f32; 4] = [0.06, 0.07, 0.09, 0.62];
 /// A list's glass: darker, it lies over the panel too.
 const LIST_GLASS: [f32; 4] = [0.05, 0.06, 0.08, 0.92];
+/// As a list's body shows, its glass over it: what an edge row fades into.
+const LIST_BODY: [f32; 4] = [0.052, 0.062, 0.082, 1.0];
 /// A focused control or item: light glass.
 const LENS: [f32; 4] = [1.0, 1.0, 1.0, 0.26];
 
@@ -86,17 +88,51 @@ fn video_glass(x: f32, y: f32, w: f32, h: f32, r: f32, focus: f32, tint: [f32; 4
         .color(tint)
 }
 
-/// Where a list's window starts, in items, to keep `focus` in it (the last start `current`).
+/// Where a list's window starts, in items, to keep `focus` in it (the last start `current`),
+/// and off the edge rows while there is more past them: those fade ([`more`]).
 pub fn popup_scroll(n: usize, focus: usize, current: f32) -> f32 {
     let max = n.saturating_sub(POP_MAX) as f32;
     let mut top = current.round().clamp(0.0, max);
     let f = focus as f32;
-    if f < top {
-        top = f;
-    } else if f >= top + POP_MAX as f32 {
-        top = f + 1.0 - POP_MAX as f32;
+    if f - 1.0 < top {
+        top = f - 1.0;
+    } else if f + 2.0 > top + POP_MAX as f32 {
+        top = f + 2.0 - POP_MAX as f32;
     }
     top.clamp(0.0, max)
+}
+
+/// How much of an edge row fades, and in how many steps.
+const MORE_H: f32 = 60.0;
+const MORE_STEPS: usize = 12;
+
+/// The quiet sign that a list goes on: its edge row fades into the list's body, toward the
+/// bottom while there is more below, toward the top while there is more above. (The seasons'
+/// menu dims the row; here a dim row is one that can't be shown.) `rows` is the window's
+/// `[x, y, w, h]`.
+pub fn more(rows: [f32; 4], above: bool, below: bool, a: f32) -> Option<Layer> {
+    if !above && !below {
+        return None;
+    }
+    let [x, y, w, h] = rows;
+    let sh = MORE_H / MORE_STEPS as f32;
+    let mut l = Layer {
+        alpha: a,
+        ..Layer::new()
+    };
+    for n in 0..MORE_STEPS {
+        let ink = scale(LIST_BODY, 0.9 * (n + 1) as f32 / MORE_STEPS as f32);
+        let inner = MORE_H - n as f32 * sh;
+        let tops = [
+            below.then_some(y + h - inner),
+            above.then_some(y + inner - sh),
+        ];
+        for top in tops.into_iter().flatten() {
+            l.shapes
+                .push(Shape::new(Kind::Fill, x, top, w, sh, 0.0).color(ink));
+        }
+    }
+    Some(l)
 }
 
 /// What a list says over its items, laid out: a line, and more under it over as many lines as
@@ -757,13 +793,13 @@ fn panel(
     l
 }
 
-/// A list open above its control, in a layer of its own over the panel.
-fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
+/// A list open above its control, in a layer of its own over the panel, its edge rows' fade
+/// in one over that.
+fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Vec<Layer> {
     let t = view.play.popup.value;
-    let q = p.popup?;
-    if t <= 0.01 {
-        return None;
-    }
+    let Some(q) = p.popup.filter(|_| t > 0.01) else {
+        return Vec::new();
+    };
     let items = p.items(q.kind);
     let shown = items.len().min(POP_MAX);
     let ([x, y, _, h], said) = popup_place(fonts, p, q, items.len());
@@ -897,7 +933,16 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
         }
     }
     l.shapes.extend(over);
-    Some(l)
+    let rows = [
+        x + POP_PAD,
+        top,
+        POP_W - 2.0 * POP_PAD,
+        shown as f32 * POP_ITEM,
+    ];
+    let below = first + (shown as f32) < items.len() as f32 - 0.5;
+    let mut out = vec![l];
+    out.extend(more(rows, first > 0.5, below, a * t));
+    out
 }
 
 /// The thin bar a skip brings up: the times over a capsule, and the chapter after a chapter

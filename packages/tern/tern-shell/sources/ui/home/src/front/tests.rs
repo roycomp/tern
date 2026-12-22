@@ -971,19 +971,15 @@ fn a_subtitle_is_got_online_from_the_player_and_its_language_kept_for_the_next_f
             .filter(|q| matches!(q, Request::Subtitles(SubtitlesRequest::Find { .. })))
             .count()
     };
-    // the list (the opening's overlay is up still), its last row, the languages, French:
+    // the list (the opening's overlay is up still), Get more subs…, the languages, French:
     // only then is anything asked online
     r.key(Key::Right);
     r.key(Key::Select);
     r.turn();
-    for _ in 0..8 {
-        r.key(Key::Down);
-    }
-    r.key(Key::Select);
     let to = |r: &mut Rig, name: &str| {
         for _ in 0..80 {
             let p = r.front.home.playing.as_ref().expect("playing");
-            let q = p.popup.expect("the languages");
+            let q = p.popup.expect("a list");
             if p.items(q.kind)[q.focus].label == name {
                 return;
             }
@@ -991,6 +987,11 @@ fn a_subtitle_is_got_online_from_the_player_and_its_language_kept_for_the_next_f
         }
         panic!("no {name}");
     };
+    for _ in 0..8 {
+        r.key(Key::Up);
+    }
+    to(&mut r, "Get more subs\u{2026}");
+    r.key(Key::Select);
     to(&mut r, "French");
     r.turn();
     assert_eq!(online(&r), 0);

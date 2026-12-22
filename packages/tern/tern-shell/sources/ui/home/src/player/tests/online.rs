@@ -31,16 +31,20 @@ fn open_list(r: &mut Rig) {
 /// The same, on to the languages.
 fn at_languages(name: &str) -> Rig {
     let mut r = listed(name);
-    to_last(&mut r);
+    to_more(&mut r);
     r.key(Key::Select);
     assert_eq!(kind(&r), Some(ListKind::Languages));
     r
 }
 
-fn to_last(r: &mut Rig) {
+/// Up to the first row, then two Downs: "Get more subs…", wherever the list opened.
+fn to_more(r: &mut Rig) {
     for _ in 0..r.p.items(ListKind::Subtitles).len() {
-        r.held(Key::Down);
+        r.held(Key::Up);
     }
+    r.key(Key::Down);
+    r.key(Key::Down);
+    assert_eq!(focused_label(r), said::GET_MORE);
 }
 
 fn kind(r: &Rig) -> Option<ListKind> {
@@ -134,9 +138,9 @@ fn a_film_without_subtitles_gets_some_with_ok_three_times() {
     );
     let items = r.p.items(ListKind::Subtitles);
     let on = items.iter().position(|i| i.current);
-    assert_eq!(on, Some(2), "after Off and Forced only: {items:?}");
-    assert_eq!(items[2].label, "English");
-    assert!(items[2].detail.starts_with("Got online"), "{items:?}");
+    assert_eq!(on, Some(3), "after the rows every film has: {items:?}");
+    assert_eq!(items[3].label, "English");
+    assert!(items[3].detail.starts_with("Got online"), "{items:?}");
     assert_eq!(r.asked.iter().filter(|q| pauses(q)).count(), 0);
 }
 
@@ -149,30 +153,33 @@ fn the_list_tells_the_files_own_those_beside_it_and_those_got_online_apart() {
     let mut r = listed(TRACKS);
     let e = r.core.subtitles_found(Match::Likely, Timing::InTime, None);
     assert!(e.is_empty(), "no search runs");
-    if let Some(m) = r.p.facts.media.as_deref_mut() {
-        m.subtitles[0].origin = tern_api::playback::tracks::SubtitleOrigin::Beside;
-    }
-    to_last(&mut r);
+    to_more(&mut r);
     r.key(Key::Select);
     r.key(Key::Up);
     r.key(Key::Select);
     r.key(Key::Down);
     r.key(Key::Select);
     found(&mut r, Match::SameRelease, Timing::NotCompared, None);
+    if let Some(m) = r.p.facts.media.as_deref_mut() {
+        m.subtitles[0].origin = tern_api::playback::tracks::SubtitleOrigin::Beside;
+    }
     let items = r.p.items(ListKind::Subtitles);
     let details: Vec<&str> = items.iter().map(|i| i.detail.as_str()).collect();
-    assert!(!details[3].contains("online") && !details[3].contains("beside"));
-    let last = &items[items.len() - 2];
+    assert!(details[3].contains("beside"), "{details:?}");
+    assert!(!details[4].contains("online") && !details[4].contains("beside"));
+    let last = &items[items.len() - 1];
     assert!(
         last.detail
             .starts_with("Got online \u{b7} forced \u{b7} Some.Film"),
         "{}",
         last.detail
     );
-    assert_eq!(items.last().map(|i| i.pick), Some(Pick::GetMore));
-    // the menu's own order: Off, Forced only, the tracks, Get more subs…
-    assert_eq!(items[0].pick, Pick::SubtitlesOff);
-    assert_eq!(items[1].pick, Pick::SubtitlesForced);
+    // the menu's own order: Off, Forced only, Get more subs…, the tracks
+    let first: Vec<Pick> = items.iter().take(3).map(|i| i.pick).collect();
+    assert_eq!(
+        first,
+        [Pick::SubtitlesOff, Pick::SubtitlesForced, Pick::GetMore]
+    );
 }
 
 #[test]
@@ -199,7 +206,7 @@ fn the_languages_are_the_users_first_then_by_name_the_switch_over_them() {
     );
     assert!(names[3..].is_sorted(), "{names:?}");
     assert_eq!(r.p.popup.map(|p| p.focus), Some(1));
-    // Back returns to the list, on its last row; Back again closes it
+    // Back returns to the list, on the row they came from; Back again closes it
     r.key(Key::Back);
     assert_eq!(kind(&r), Some(ListKind::Subtitles));
     assert_eq!(focused_label(&r), said::GET_MORE);
@@ -317,7 +324,8 @@ fn a_likely_match_says_so_and_the_same_language_gets_the_next() {
     assert!(r.toasts.is_empty());
     let (head, more) = says(&r);
     assert!(head.contains("likely"), "{head}");
-    assert!(more.contains("pick English again"), "{more}");
+    assert!(more.contains("out of sync"), "{more}");
+    assert!(!more.contains("again"), "Get another is under it: {more}");
     let labels: Vec<String> =
         r.p.items(ListKind::Getting)
             .into_iter()
@@ -335,7 +343,7 @@ fn a_likely_match_says_so_and_the_same_language_gets_the_next() {
     assert_eq!(kind(&r), None);
     r.key(Key::Select);
     assert_eq!(focused(&r).map(|i| i.current), Some(true));
-    r.key(Key::Down);
+    to_more(&mut r);
     r.key(Key::Select);
     let english = focused(&r).expect("a language");
     assert_eq!(
@@ -354,9 +362,11 @@ fn the_likely_words_go_by_themselves_and_a_key_keeps_them() {
     found(&mut r, Match::Likely, Timing::NotCompared, None);
     r.wait(LIKELY_FOR - Duration::from_secs(1));
     assert_eq!(kind(&r), Some(ListKind::Getting));
-    r.key(Key::Down);
-    r.wait(LIKELY_FOR - Duration::from_secs(1));
-    assert_eq!(kind(&r), Some(ListKind::Getting), "a key starts it again");
+    for k in [Key::Down, Key::Up, Key::Info, Key::FastForward, Key::Red] {
+        r.key(k);
+        r.wait(LIKELY_FOR - Duration::from_secs(1));
+        assert_eq!(kind(&r), Some(ListKind::Getting), "{k:?} starts it over");
+    }
     let until = r.p.next_deadline(r.now).expect("a deadline");
     assert!(until <= r.now + Duration::from_secs(1));
     r.wait(Duration::from_secs(1) + NO_WAIT);

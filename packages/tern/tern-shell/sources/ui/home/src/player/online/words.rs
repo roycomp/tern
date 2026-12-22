@@ -10,7 +10,7 @@ use tern_api::subtitles::{AccountState, Content, FindError, KeyState, Match, Ste
 
 use super::Trouble;
 
-/// The subtitle list's last row.
+/// The subtitle list's row after Off and Forced only.
 pub const GET_MORE: &str = "Get more subs\u{2026}";
 /// The languages' title.
 pub const GET_MORE_TITLE: &str = "Get more subs";
@@ -21,7 +21,7 @@ pub const FORCED_DETAIL: &str = "Just signs and foreign parts";
 pub const GETS_ANOTHER: &str = "Got one: this gets another";
 
 /// Where the key and the account are set, in the box's own words.
-const WHERE: &str = "Settings > Media > Library, or from your phone with Settings > System > \
+const WHERE: &str = "Settings > Media > Library, or on your phone with Settings > System > \
                      Setup wizard";
 
 /// Under "Get more subs…".
@@ -61,12 +61,14 @@ pub fn shown(matched: Match, timing: Timing) -> &'static str {
         (Match::SameRelease, Timing::NotCompared | Timing::InTime) => {
             "Subtitles on, made for this release"
         }
-        (Match::Likely, Timing::NotCompared | Timing::InTime) => "Subtitles on",
+        (Match::Likely, Timing::NotCompared | Timing::InTime) => {
+            "Subtitles on, only a likely match"
+        }
     }
 }
 
-/// A subtitle on the screen that is only likely this film's, and how to get another.
-pub fn likely(language: &str, timing: Timing, left_today: Option<u32>) -> (String, String) {
+/// A subtitle on the screen that is only likely this film's ("Get another" is under it).
+pub fn likely(timing: Timing, left_today: Option<u32>) -> (String, String) {
     let left = match left_today {
         None => String::new(),
         Some(0) => " No more downloads today.".to_string(),
@@ -74,12 +76,12 @@ pub fn likely(language: &str, timing: Timing, left_today: Option<u32>) -> (Strin
         Some(n) => format!(" {n} more downloads today."),
     };
     let how = match timing {
-        Timing::NotCompared => "It may be for another version, and out of time.",
-        Timing::InTime | Timing::Corrected { .. } => "It is in time with this file.",
+        Timing::NotCompared => "It may be for another version, and out of sync.",
+        Timing::InTime | Timing::Corrected { .. } => "It is in sync with this file.",
     };
     (
         "On now, but only a likely match".to_string(),
-        format!("{how} For another, pick {language} again.{left}"),
+        format!("{how}{left}"),
     )
 }
 
@@ -115,7 +117,7 @@ pub fn trouble(
         Trouble::Find(e) => match e {
             FindError::NoKey => (
                 "An OpenSubtitles.com key is needed".to_string(),
-                format!("It is free with an account there. Set it in {WHERE}."),
+                format!("Add a free key in {WHERE}."),
             ),
             FindError::KeyRefused => (
                 "OpenSubtitles.com refused the key".to_string(),
@@ -219,15 +221,17 @@ mod tests {
     }
 
     #[test]
-    fn a_likely_match_says_how_to_get_another() {
-        let (_, more) = likely("English", Timing::NotCompared, Some(3));
-        assert!(more.contains("out of time") && more.contains("pick English again"));
-        assert!(more.ends_with("3 more downloads today."));
+    fn a_likely_match_says_what_may_be_wrong_with_it() {
+        let (_, more) = likely(Timing::NotCompared, Some(3));
+        assert_eq!(
+            more,
+            "It may be for another version, and out of sync. 3 more downloads today."
+        );
         let fixed = Timing::Corrected {
             shift_millis: 900,
             rate: false,
         };
-        let (_, more) = likely("English", fixed, None);
-        assert!(more.contains("in time") && more.contains("pick English again"));
+        let (_, more) = likely(fixed, None);
+        assert_eq!(more, "It is in sync with this file.");
     }
 }

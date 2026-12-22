@@ -19,7 +19,8 @@
 //!      slide-<movies|tile|search|explore|title|show>-<open|close>-<percent>|
 //!      versions-<hero|detail>-<percent>|collection-card|collection-view|collection-view-<n>|
 //!      collection-info|
-//!      subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings>]
+//!      subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|
+//!      many|scrolled>]
 //!     [out.png] [frost percent]
 //! ```
 //!
@@ -240,7 +241,8 @@ fn main() -> ExitCode {
              phone-refused|phone-closed>|\
              versions-hero-<pct>|versions-detail-<pct>|collection-card|collection-view|\
              collection-view-<n>|collection-info|\
-             subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings>] \
+             subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|\
+             many|scrolled>] \
              [out.png] [frost percent]"
         );
         return ExitCode::from(2);

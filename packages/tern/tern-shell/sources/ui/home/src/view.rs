@@ -173,7 +173,13 @@ impl PlaySprings {
         target(&mut self.popup, kind.is_some());
         if let Some(q) = p.popup {
             let n = p.items(q.kind).len();
-            let scroll = layout::popup_scroll(n, q.focus, self.pop_scroll.target);
+            // a list just opened starts from its top
+            let from = if kind == self.popup_kind {
+                self.pop_scroll.target
+            } else {
+                0.0
+            };
+            let scroll = layout::popup_scroll(n, q.focus, from);
             let focus = q.focus as f32;
             if kind != self.popup_kind {
                 self.pop_was = focus;

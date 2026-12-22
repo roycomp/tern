@@ -10,10 +10,10 @@ use tern_api::subtitles::{
     SubtitlesRequest, Timing, languages,
 };
 
-use super::super::player::{POP_MAX, Panel, SAID_LINES, popup_place};
+use super::super::player::{POP_MAX, Panel, SAID_LINES, popup_place, popup_scroll};
 use super::*;
 use crate::player::online::{Page, Trouble};
-use crate::player::{ListKind, Player, Popup};
+use crate::player::{ListKind, Pick, Player, Popup};
 
 /// Home with the fake's film (no subtitles) paused, a key set and the languages offered.
 fn film(preferred: &[&str]) -> Home {
@@ -56,7 +56,12 @@ fn checked(h: &Home, f: &Fonts) -> [f32; 4] {
     let [lx, _, lw, _] = super::super::player::LOGO_BOX;
     assert!(x > lx + lw, "beside the logo");
     let s = scene(h, &settled(h), f, NOW, Transfer::Sdr);
-    let l = s.layers.last().expect("the list's layer");
+    // the list's layer, and the edge rows' fade over it
+    let of_list = |l: &&Layer| l.shapes.iter().any(|s| s.kind == Kind::Shadow);
+    let l = s.layers.iter().rfind(of_list).expect("the list's layer");
+    for sh in s.layers.last().iter().flat_map(|l| &l.shapes) {
+        assert!(sh.kind == Kind::Shadow || (sh.x >= x && sh.x + sh.w <= x + w + 0.01));
+    }
     for g in &l.glyphs {
         assert_eq!((g.x, g.y), (g.x.round(), g.y.round()), "whole pixels");
         assert!(g.x >= x && g.x + g.w <= x + w - 10.0, "{g:?} in {x} {w}");
@@ -153,7 +158,12 @@ fn long_track_names_are_cut_inside_the_list_and_the_switch_keeps_clear_of_its_wo
         checked(&h, &f);
         h.key(Key::Down, true, NOW);
     }
-    // on the last row: the languages; the switch's words end before the switch
+    // on Get more subs…: the languages; the switch's words end before the switch
+    for _ in 0..12 {
+        h.key(Key::Up, true, NOW);
+    }
+    h.key(Key::Down, false, NOW);
+    h.key(Key::Down, false, NOW);
     h.key(Key::Select, false, NOW);
     let [x, _, w, _] = checked(&h, &f);
     let switch = player(&h).items(ListKind::Languages).remove(0);
@@ -162,6 +172,88 @@ fn long_track_names_are_cut_inside_the_list_and_the_switch_keeps_clear_of_its_wo
         .measure(Face::Body, &switch.label)
         .max(f.measure(Face::Small, &switch.detail));
     assert!(x + 58.0 + words < x + w - 36.0 - 64.0);
+}
+
+/// The edge rows that fade: `(above, below)`, and that the fade is no more than their rows.
+fn goes_on(h: &Home, v: &View, f: &Fonts) -> (bool, bool) {
+    let p = player(h);
+    let q = p.popup.expect("a list open");
+    let n = p.items(q.kind).len();
+    let ([_, y, _, hh], _) = popup_place(f, p, q, n);
+    let s = scene(h, v, f, NOW, Transfer::Sdr);
+    let l = s.layers.last().expect("a layer");
+    if l.shapes.iter().any(|s| s.kind != Kind::Fill) {
+        return (false, false);
+    }
+    assert!(l.glyphs.is_empty());
+    let (top, end) = (y + 56.0 + 10.0, y + hh - 10.0);
+    let above = |s: &Shape| s.y >= top - 0.01 && s.y + s.h <= top + 74.0;
+    let below = |s: &Shape| s.y >= end - 74.0 && s.y + s.h <= end + 0.01;
+    assert!(l.shapes.iter().all(|s| above(s) || below(s)));
+    (l.shapes.iter().any(above), l.shapes.iter().any(below))
+}
+
+#[test]
+fn a_list_that_goes_on_fades_at_that_edge_never_over_the_focus() {
+    let f = fonts();
+    let mut h = film(&["eng"]);
+    let one = tern_api::playback::fake::sample_media("Clip 1080p.mkv").subtitles;
+    let session = SessionId(1);
+    for count in [0, 3, 4, 9, 40] {
+        let tracks = one.iter().cloned().cycle().take(count).collect();
+        h.on_playback(PlaybackEvent::SubtitleTracks { session, tracks }, NOW);
+        h.key(Key::Right, false, NOW);
+        h.key(Key::Select, false, NOW);
+        let n = player(&h).items(ListKind::Subtitles).len();
+        assert_eq!(n, count + 3);
+        for _ in 0..n {
+            h.key(Key::Up, true, NOW);
+        }
+        // opened on Off: Get more subs… is the third row, in sight and whole
+        let mut v = settled(&h);
+        assert_eq!(v.play.pop_scroll.value, 0.0);
+        assert_eq!(player(&h).items(ListKind::Subtitles)[2].pick, Pick::GetMore);
+        assert_eq!(goes_on(&h, &v, &f), (false, n > POP_MAX));
+        for focus in 0..n {
+            v.sync(&h, NOW);
+            v.settle();
+            let first = v.play.pop_scroll.value;
+            let (above, below) = goes_on(&h, &v, &f);
+            assert_eq!(above, first > 0.0);
+            assert_eq!(below, first as usize + POP_MAX < n);
+            let at = focus as f32 - first;
+            assert!(!above || at >= 1.0, "{focus} of {n} under the fade");
+            assert!(!below || at <= POP_MAX as f32 - 2.0, "{focus} of {n}");
+            checked(&h, &f);
+            h.key(Key::Down, true, NOW);
+        }
+        h.key(Key::Back, false, NOW);
+        h.key(Key::Left, false, NOW);
+    }
+}
+
+#[test]
+fn a_list_opened_anew_starts_from_its_top_whatever_was_scrolled_before() {
+    // Get more subs… in sight with a track of the first ones on
+    assert_eq!(popup_scroll(12, 4, 0.0), 0.0);
+    assert_eq!(popup_scroll(12, 5, 0.0), 1.0);
+    assert_eq!(popup_scroll(12, 11, 0.0), 6.0);
+    assert_eq!(popup_scroll(6, 5, 0.0), 0.0);
+    let mut h = film(&["eng"]);
+    h.key(Key::Right, false, NOW);
+    h.key(Key::Select, false, NOW);
+    h.key(Key::Select, false, NOW);
+    for _ in 0..30 {
+        h.key(Key::Down, true, NOW);
+    }
+    let mut v = settled(&h);
+    assert!(v.play.pop_scroll.value > 20.0);
+    h.key(Key::Back, false, NOW);
+    v.sync(&h, NOW);
+    assert_eq!(v.play.pop_scroll.value, 0.0);
+    h.key(Key::Select, false, NOW);
+    v.sync(&h, NOW);
+    assert_eq!(v.play.pop_scroll.value, 0.0);
 }
 
 /// Every way a search shows, but the languages'.

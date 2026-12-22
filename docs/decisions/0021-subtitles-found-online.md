@@ -8,9 +8,9 @@ automatic (the version that matches the film, so it is in sync), forced ones too
 
 1. **Off by default** (`player.subtitles`, was Forced only): nothing shows, forced ones included, until
    the user picks something in the player or changes the setting. A value the user set stays.
-2. **What is listed:** Off, Forced only, the file's own tracks, files beside it (also in a `Subs` or
-   `Subtitles` folder beside it, and VobSub's `.idx` with `.sub`), those got online before, then
-   **Get more subs…**.
+2. **What is listed:** Off, Forced only, **Get more subs…** (after Off and Forced only, so it is always
+   in sight), the file's own tracks, files beside it (also in a `Subs` or `Subtitles` folder beside it,
+   and VobSub's `.idx` with `.sub`), those got online before.
 3. **Nothing is asked online on its own.** Only that row, then a language, sends anything.
 4. **The provider is OpenSubtitles.com** (its REST API): the only free one found that matches by the
    file's hash and says frame rate, forced, machine translated and trusted. SubDL may be a fallback later.

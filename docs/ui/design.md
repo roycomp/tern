@@ -529,8 +529,9 @@ arranged them (2026-12-13):
   core and the overlay follows its answer.
   The remote's audio and subtitle keys (green, yellow) step the tracks and show the overlay
   on that button. While opening, "Opening…" stands where the position goes.
-- **The Subtitles list** (ADR-0021, 2026-12-22; `player/online.rs`): Off, Forced only, the
-  file's tracks, the files beside it, those got online, and last **Get more subs…**. **Off is
+- **The Subtitles list** (ADR-0021, 2026-12-22; `player/online.rs`): Off, Forced only,
+  **Get more subs…** (always the third row, so in sight however many tracks there are), the
+  file's tracks, the files beside it, those got online. **Off is
   the default: nothing shows, forced ones neither, until the person picks some**, and nothing
   is searched for online before a language is picked. A row's detail tells where a track is
   from: its format, "beside the file", or "Got online" and the release it was made for. The
@@ -548,9 +549,9 @@ arranged them (2026-12-13):
     skip and Stop keys keep their meaning.
   - **Found:** a subtitle made for the file or its release, or timed to it, closes the panel
     with a message ("Subtitles on, made for this file"). One only likely this film's is on
-    too, but the panel says so, that picking the language again gets another, and how many
-    downloads are left today, with **Keep it** (focused) and **Get another**; it closes itself
-    after 10 s.
+    too, but the panel says so, that it may be out of sync, and how many downloads are left
+    today, with **Keep it** (focused) and **Get another**; it closes itself 20 s after the
+    last key, whichever that was.
   - **Not found:** the reason in a few words, a line on what to do, and the rows that help
     (Another language, Try again, Close), for each reason the core has: no key or one refused,
     an account needed or refused (each with where to set it: Settings > Media > Library, or
@@ -559,6 +560,11 @@ arranged them (2026-12-13):
     failing, the file unreadable.
 - **A list's panel** has a nearly opaque body (0.97; 0.86 until 2026-12-22, when the times
   under it showed beside a short row's words), and the dot stands level with a row's name.
+  Six rows show; where a list goes on, its edge row fades into the body (toward the bottom
+  with more below, toward the top with more above; still, nothing animated). The focus is
+  never on a faded row: the list scrolls one row ahead of it. Dimming the row, as a show's
+  seasons do, would read as "can't be shown" here. A list opens at its top,
+  scrolled only as far as what is on needs.
 - **The Info panel:** OK on Info shows (and again hides) a glass panel above the bottom one
   with the file's facts: the chapter ("Chapter 5 of 13"), then two columns (video: codec,
   size, rate, depth, HDR kind; audio: language, format, channels, passed through or decoded
@@ -1173,9 +1179,8 @@ Two candidates, off in what ships (`AUDIT_CANDIDATE`), to be measured on the box
   is read as the position (not the time of day, which the clock bar has): to confirm. A
   The chapter list is gone with its
   button (Up/Down step chapters).
-- **Subtitles online** (2026-12-22): a file with more than three subtitle tracks has Get more
-  subs… below the fold (six rows show, and a list gives no hint of more): put it higher, or
-  open the list on it? A likely match closing itself after 10 s: to confirm on the TV.
+- **Subtitles online** (2026-12-22): a likely match closing itself after 20 s, and the lists'
+  edge fade: to confirm on the TV.
 - **Settings:** whether the old settings should stay listed under Inactive. Removing a
   service's key from Home (the core takes an empty text for none; Done with nothing typed
   doesn't send it): a "Remove key" item, or not at all? Typing letters from a USB keyboard

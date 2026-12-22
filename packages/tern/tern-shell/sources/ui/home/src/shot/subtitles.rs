@@ -42,6 +42,9 @@ pub enum SubtitlesShot {
     Nothing,
     /// Settings on the key's row, the key set.
     Settings,
+    /// A film with nine tracks, off: the list as it opens, and scrolled partway.
+    Many,
+    Scrolled,
 }
 
 impl SubtitlesShot {
@@ -57,6 +60,8 @@ impl SubtitlesShot {
             "limit" => SubtitlesShot::Limit,
             "nothing" => SubtitlesShot::Nothing,
             "settings" => SubtitlesShot::Settings,
+            "many" => SubtitlesShot::Many,
+            "scrolled" => SubtitlesShot::Scrolled,
             _ => return None,
         })
     }
@@ -147,6 +152,20 @@ pub fn show(home: &mut Home, which: SubtitlesShot, now: Duration) {
             let all = own.into_iter().chain([online]).collect();
             tracks(home, all, Some(4), now);
         }
+        SubtitlesShot::Many | SubtitlesShot::Scrolled => {
+            let nine = [
+                "eng", "eng", "fra", "deu", "spa", "ita", "por-BR", "nld", "swe",
+            ];
+            let all = nine.iter().zip(2..).map(|(l, id)| {
+                let codec = if id % 2 == 0 {
+                    "hdmv_pgs_subtitle"
+                } else {
+                    "subrip"
+                };
+                track(id, l, codec, Stream, "")
+            });
+            tracks(home, all.collect(), None, now);
+        }
         SubtitlesShot::Empty
         | SubtitlesShot::Languages
         | SubtitlesShot::Forced
@@ -165,10 +184,15 @@ pub fn show(home: &mut Home, which: SubtitlesShot, now: Duration) {
     key(home, Key::Right, set, now);
     key(home, Key::Select, set, now);
     match which {
-        SubtitlesShot::List => {
-            key(home, Key::Down, set, now);
+        SubtitlesShot::Scrolled => {
+            for _ in 0..7 {
+                key(home, Key::Down, set, now);
+            }
         }
-        SubtitlesShot::Empty | SubtitlesShot::Settings => {}
+        SubtitlesShot::List
+        | SubtitlesShot::Many
+        | SubtitlesShot::Empty
+        | SubtitlesShot::Settings => {}
         SubtitlesShot::Languages | SubtitlesShot::NoKey => {
             key(home, Key::Select, set, now);
         }
@@ -207,6 +231,8 @@ fn ends(home: &mut Home, which: SubtitlesShot, id: FindId, now: Duration) {
         }),
         SubtitlesShot::Nothing => Err(FindError::NothingFound),
         SubtitlesShot::List
+        | SubtitlesShot::Many
+        | SubtitlesShot::Scrolled
         | SubtitlesShot::Empty
         | SubtitlesShot::Languages
         | SubtitlesShot::Forced
