@@ -714,6 +714,7 @@ impl HwDemuxer {
                     forced: has(c.disposition_forced),
                     hearing_impaired: has(c.disposition_hearing_impaired),
                     external: false,
+                    online: false,
                 }
             })
             .collect();

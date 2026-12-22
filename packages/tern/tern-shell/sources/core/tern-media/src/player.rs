@@ -2201,6 +2201,7 @@ fn external_subtitles(path: &Path, info: &mut MediaInfo) -> Vec<(usize, PathBuf,
             forced: x.forced,
             hearing_impaired: x.hearing_impaired,
             external: true,
+            online: false,
         };
         info.subtitles.push(stream);
         out.push((next, dir.join(&x.file), x));

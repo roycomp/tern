@@ -106,6 +106,8 @@ pub struct SubtitleStream {
     pub hearing_impaired: bool,
     /// A file beside the media (`Movie.en.srt`), not a stream of the media file.
     pub external: bool,
+    /// A file got online and kept on the box ([`crate::kept`]): `external` too.
+    pub online: bool,
 }
 
 impl SubtitleStream {
