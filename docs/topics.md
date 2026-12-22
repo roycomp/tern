@@ -108,6 +108,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | WireGuard: the review's points fixed (leak after off, LAN overlap, lookup, full storage); installed on the box | `journal.md:3473` 2026-12-21 — WireGuard's review points fixed | [0020](decisions/0020-wireguard-for-the-whole-box.md) | `docs/logs/2026-12-21-review-wireguard.md`, `-wireguard-os.md` |
 | Settings: a Network section, LibreELEC's sections inactive only; pixel lock 7 | `journal.md:3487` 2026-12-22 — A Network section | [design](ui/design.md) | `docs/logs/2026-12-21-wireguard-ui.md` (Round 2)<br>`docs/logs/2026-12-22-settings-network/` |
 | Checkpoint v0.1: the review before it, the handoff written anew | `journal.md:3497` 2026-12-22 — Review of 6fa301e..c25aa66 | [handoff.md](handoff.md) | `docs/logs/2026-12-22-review-v0.1.md` |
+| Private details: the unpushed history cleaned, a check before every push | `journal.md:3507` 2026-12-22 — Nothing private is pushed | [CLAUDE.md](../CLAUDE.md) | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

@@ -25,7 +25,9 @@ it, change LibreELEC only through `patches/libreelec/`. See `docs/workflows/buil
 - Open questions go in `docs/considerations.md`; settled decisions in `docs/decisions/NNNN-*.md`.
 - Never write secrets (passwords, keys, tokens) into the KB or commits.
 - Keep the repo generic. Details of the user's own setup (addresses, share paths, region, local
-  paths, account history) go only in `docs/private.md`, which git ignores.
+  paths, account history) go only in `docs/private.md`, which git ignores. Leave out of quoted
+  requests what says where the user is or what they own. `tools/tern/private-check.py` checks
+  every push (its terms: the gitignored `docs/private-terms.txt`; add to them, never commit them).
 
 ## Working through subagents
 

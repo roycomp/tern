@@ -3503,3 +3503,17 @@ that `tern-api`'s new variants need to compile.
 - Checked: 1983 tests pass, 10 ignored; clippy and fmt clean; helper 181, time zone 61; end to end 361 of
   361, `public_dns` 7 of 7 runs.
 - Tagged `v0.1`, local. The box runs 3a687d7-home: the same WireGuard service, without the Network section.
+
+## 2026-12-22 — Nothing private is pushed: history cleaned, every push checked
+
+- Scanned: every commit (357 pushed, 133 not), messages, authors, paths, the current files and pictures'
+  metadata, for the values of `build-options`, the terms of `private.md` and personal remarks. Pushed: nothing
+  private. Not pushed: three lines (a hardware model, two remarks), no key or address.
+- The 133 unpushed commits were rewritten without them; the ids the docs and messages cite are brought in
+  line (53 commits have new ids), the code is the same byte for byte. Names of images built before keep the
+  old ids (`3a687d7-home`, `dfd27c7-home`, `a3cfcca-home-audit`, `96388c5-home-audit`). The old history
+  and the map of ids are in the gitignored `.work/backup/`: never push them.
+- `tools/tern/private-check.py`, git's pre-push hook: stops a push that holds anything private, and says
+  where, never what. On the old history it finds the three lines, on the new one and on what is pushed
+  nothing. Tests: `tools/tern/tests/test_private_check.py` (8, with real pushes between scratch repositories).
+- `v0.1` made anew on the clean history.
