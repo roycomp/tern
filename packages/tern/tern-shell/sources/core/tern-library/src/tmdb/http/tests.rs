@@ -76,6 +76,7 @@ fn api(target: &str, bearer: Option<&str>) -> Request {
         host: API_HOST,
         target: target.into(),
         bearer: bearer.map(str::to_string),
+        api_key: None,
         accept: "application/json",
         body: None,
     }
@@ -95,6 +96,7 @@ fn a_request_s_bytes_and_its_token() {
         host: IMAGE_HOST,
         target: "/t/p/w342/a.jpg".into(),
         bearer: Some("tok.en".into()),
+        api_key: None,
         accept: "image/jpeg",
         body: None,
     };
@@ -316,6 +318,7 @@ fn other_hosts_and_bad_targets_are_never_sent() {
         host: "example.org",
         target: "/".into(),
         bearer: None,
+        api_key: None,
         accept: "*/*",
         body: None,
     };
@@ -392,6 +395,7 @@ fn a_post_to_mdblist_its_limits_and_no_redirect() {
         host: MDBLIST_HOST,
         target: "/tmdb/movie?apikey=invented-KEY-1".into(),
         bearer: None,
+        api_key: None,
         accept: "application/json",
         body: Some(br#"{"ids":[11,12]}"#.to_vec()),
     };
@@ -427,4 +431,96 @@ fn a_post_to_mdblist_its_limits_and_no_redirect() {
         Some(NetError::Redirect)
     );
     assert_eq!(c.hosts.len(), 1, "not followed");
+}
+
+/// OpenSubtitles.com's: its key, a login's token and the name it asks for, to its API's hosts
+/// only; a download link's redirect within its own hosts, and no service's to another's.
+#[test]
+fn opensubtitles_key_token_and_hosts() {
+    let ask = |host: &'static str, target: &str| Request {
+        host,
+        target: target.into(),
+        bearer: Some("invented.token".into()),
+        api_key: Some("inventedKEY".into()),
+        accept: "application/json",
+        body: None,
+    };
+    let r = ask(
+        SUBTITLES_HOST,
+        "/api/v1/subtitles?languages=en&moviehash=0123456789abcdef&tmdb_id=7",
+    );
+    assert_eq!(
+        String::from_utf8(request_bytes(&r)).expect("text"),
+        format!(
+            "GET /api/v1/subtitles?languages=en&moviehash=0123456789abcdef&tmdb_id=7 HTTP/1.1\r\n\
+             Host: api.opensubtitles.com\r\nUser-Agent: {SUBTITLES_AGENT}\r\n\
+             Accept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n\
+             Api-Key: inventedKEY\r\nAuthorization: Bearer invented.token\r\n\r\n"
+        )
+    );
+    assert!(SUBTITLES_AGENT.starts_with("Tern v0") || SUBTITLES_AGENT.starts_with("Tern v1"));
+    assert_eq!(
+        format!("{r:?}"),
+        "https://api.opensubtitles.com/api/v1/subtitles?languages=en&moviehash=…&tmdb_id=7"
+    );
+    // neither goes where the files are, nor to another service
+    for host in [SUBTITLES_FILE_HOST, API_HOST, MDBLIST_HOST, IMAGE_HOST] {
+        let sent = String::from_utf8(request_bytes(&ask(host, "/a/b"))).expect("text");
+        assert!(!sent.contains("Api-Key"), "{sent}");
+        assert_eq!(sent.contains("Bearer"), host == API_HOST, "{sent}");
+    }
+    let link = ask(SUBTITLES_FILE_HOST, "/download/permission/x.srt");
+    assert_eq!(link.redacted(), "https://www.opensubtitles.com/…");
+    // a redirect stays with the service, and leaves the key and the token behind
+    let on = redirected(&r, "https://vip-api.opensubtitles.com/api/v1/subtitles").expect("its own");
+    assert_eq!(
+        (on.host, on.bearer, on.api_key),
+        (SUBTITLES_VIP_HOST, None, None)
+    );
+    let on = redirected(&r, "/api/v1/other").expect("the same host");
+    assert_eq!(on.api_key.as_deref(), Some("inventedKEY"));
+    for elsewhere in [
+        "https://image.tmdb.org/a",
+        "https://api.mdblist.com/a",
+        "https://opensubtitles.com/a",
+        "https://dl.opensubtitles.com.example.org/a",
+    ] {
+        assert_eq!(redirected(&r, elsewhere).err(), Some(NetError::Redirect));
+    }
+    assert_eq!(
+        redirected(&api("/3/a", None), "https://www.opensubtitles.com/x").err(),
+        Some(NetError::Redirect)
+    );
+    // a token an answer gave can't add a header
+    let mut c = FakeConnector::default();
+    for bad in ["a\r\nX: y", "a\u{7f}", "\u{e9}"] {
+        let mut r = ask(SUBTITLES_HOST, "/a");
+        r.bearer = Some(bad.into());
+        assert_eq!(
+            Https::new(&mut c, Limits::default()).get(&r).err(),
+            Some(NetError::Refused)
+        );
+    }
+    assert!(c.hosts.is_empty());
+}
+
+#[test]
+fn a_known_url_is_https_to_a_known_host() {
+    assert_eq!(
+        known_url("https://www.opensubtitles.com/download/a/b.srt?x=1"),
+        Some((SUBTITLES_FILE_HOST, "/download/a/b.srt?x=1".to_string()))
+    );
+    for bad in [
+        "http://www.opensubtitles.com/a",
+        "https://www.opensubtitles.com:8443/a",
+        "https://me@www.opensubtitles.com/a",
+        "https://www.opensubtitles.com.example.org/a",
+        "https://www.opensubtitles.com/a b",
+        "https://www.opensubtitles.com/a\r\nX: y",
+        "https://192.0.2.7/a",
+        "file:///etc/passwd",
+        "",
+    ] {
+        assert_eq!(known_url(bad), None, "{bad}");
+    }
 }

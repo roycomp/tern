@@ -73,6 +73,7 @@ fn get(key: &Key, path: &str, params: &[(&str, &str)]) -> Request {
         host: MDBLIST_HOST,
         target: query(path, &all),
         bearer: None,
+        api_key: None,
         accept: "application/json",
         body: None,
     }

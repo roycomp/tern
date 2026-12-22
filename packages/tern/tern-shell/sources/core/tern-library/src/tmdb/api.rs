@@ -137,6 +137,7 @@ pub fn key_check(key: &Key) -> Request {
         host: API_HOST,
         target,
         bearer,
+        api_key: None,
         accept: "application/json",
         body: None,
     }
@@ -226,6 +227,7 @@ impl Context {
             host: API_HOST,
             target: query(path, &all),
             bearer,
+            api_key: None,
             accept: "application/json",
             body: None,
         }
@@ -487,6 +489,7 @@ pub fn picture(size: &str, path: &str) -> Option<Request> {
         host: IMAGE_HOST,
         target: format!("/t/p/{size}/{file}"),
         bearer: None,
+        api_key: None,
         accept: "image/webp,image/png,image/jpeg",
         body: None,
     })

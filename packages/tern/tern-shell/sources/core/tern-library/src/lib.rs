@@ -38,6 +38,7 @@ pub mod scan;
 pub mod search;
 pub mod sqlite;
 pub mod store;
+pub mod subtitles;
 pub mod tmdb;
 pub mod versions;
 

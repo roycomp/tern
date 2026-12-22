@@ -5,7 +5,7 @@
 //! pictures decoded. Every FFmpeg struct is handled in csrc/ffpic.c (compiled against the
 //! sysroot's headers); Rust holds only opaque pointers and the shim's own `TernPic`.
 //!
-//! - [`Tls`]: a [`Connector`] to TMDB's hosts through FFmpeg's `tls` protocol (OpenSSL):
+//! - [`Tls`]: a [`Connector`] to `crate::tmdb::http::HOSTS` through FFmpeg's `tls` protocol (OpenSSL):
 //!   the certificate verified against `crate::tmdb::CA_FILE` (a parameter) and its name against the host,
 //!   a timeout on each read and write, and the exchange's deadline checked by FFmpeg's
 //!   interrupt callback. [`TlsStream`] closes its context on drop.
@@ -104,7 +104,7 @@ extern "C" fn interrupted(opaque: *mut c_void) -> c_int {
     c_int::from(Instant::now() >= deadline.0)
 }
 
-/// A TLS connection to one of TMDB's hosts.
+/// A TLS connection to one host.
 pub struct TlsStream {
     io: *mut AvioContext,
     // read by `interrupted` through the context: dropped after it
@@ -188,7 +188,7 @@ impl Connector for Tls {
 
 impl Tls {
     /// A TLS connection to `host` (a name or an address; an IPv6 one without brackets) on
-    /// `port`, its certificate checked as [`Tls`] says. TMDB's hosts on 443 through
+    /// `port`, its certificate checked as [`Tls`] says. [`HOSTS`] on 443 through
     /// [`Connector`]; the user's Radarr or Sonarr (`crate::arr::http`) on the port its URL
     /// names.
     pub fn open(

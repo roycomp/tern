@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! HTTPS to TMDB's two hosts and MDBList's, and nothing else: a request ([`Request`]: one of
-//! [`HOSTS`], a path and query, a bearer token or none, a JSON body for a POST), an answer
+//! HTTPS to TMDB's two hosts, MDBList's and OpenSubtitles.com's, and nothing else: a request
+//! ([`Request`]: one of [`HOSTS`], a path and query, a bearer token or none, OpenSubtitles.com's
+//! `Api-Key` or none, a JSON body for a POST), an answer
 //! ([`Response`]: the status, `Retry-After`, MDBList's `X-RateLimit-*`, the body), behind
 //! [`Transport`], so everything above is tested with a fake and no test ever reaches the
 //! network.
@@ -12,14 +13,14 @@
 //! against the image's CA bundle and the host name checked: `crate::ff`). One request per
 //! connection (`Connection: close`), no compression asked, the body read to its
 //! `Content-Length`, its chunks or the connection's end, at most [`Limits::max_body`]; the
-//! whole exchange within [`Limits::timeout`]. A redirect is followed only to one of
-//! [`HOSTS`] over HTTPS, at most [`MAX_REDIRECTS`] times, and the bearer token only to the
-//! host it was for; anything else is refused ([`NetError::Redirect`]), and a POST's redirect
-//! always.
+//! whole exchange within [`Limits::timeout`]. A redirect is followed only to a host of the
+//! same service ([`HOSTS`], [`Service`]) over HTTPS, at most [`MAX_REDIRECTS`] times, the
+//! bearer token and the key only to the host they were for; anything else is refused
+//! ([`NetError::Redirect`]), and a POST's redirect always.
 //!
 //! A request's text names its key when the key is TMDB's v3 `api_key` or MDBList's `apikey`
-//! (in the query), and a search's text (`query`): logs take [`Request::redacted`], never the
-//! request itself.
+//! (in the query), a search's text (`query`) and a film's fingerprint (`moviehash`): logs take
+//! [`Request::redacted`], never the request itself.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -31,8 +32,42 @@ pub const API_HOST: &str = "api.themoviedb.org";
 pub const IMAGE_HOST: &str = "image.tmdb.org";
 /// MDBList's API (ratings, its catalogue).
 pub const MDBLIST_HOST: &str = "api.mdblist.com";
+/// OpenSubtitles.com's API, and the one its paying accounts are told to use.
+pub const SUBTITLES_HOST: &str = "api.opensubtitles.com";
+pub const SUBTITLES_VIP_HOST: &str = "vip-api.opensubtitles.com";
+/// Where its download links lead (docs/logs/2026-12-22-subtitle-providers.md).
+pub const SUBTITLES_FILE_HOST: &str = "www.opensubtitles.com";
 /// The only hosts a request goes to.
-pub const HOSTS: [&str; 3] = [API_HOST, IMAGE_HOST, MDBLIST_HOST];
+pub const HOSTS: [&str; 6] = [
+    API_HOST,
+    IMAGE_HOST,
+    MDBLIST_HOST,
+    SUBTITLES_HOST,
+    SUBTITLES_VIP_HOST,
+    SUBTITLES_FILE_HOST,
+];
+/// What OpenSubtitles.com asks every program to call itself: its name and version (a bare or a
+/// library's name is refused).
+pub const SUBTITLES_AGENT: &str = concat!("Tern v", env!("CARGO_PKG_VERSION"));
+
+/// Whose a host is: a redirect stays within one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Tmdb,
+    MdbList,
+    OpenSubtitles,
+}
+
+/// The service of one of [`HOSTS`]; none for any other host.
+pub fn service(host: &str) -> Option<Service> {
+    match host {
+        API_HOST | IMAGE_HOST => Some(Service::Tmdb),
+        MDBLIST_HOST => Some(Service::MdbList),
+        SUBTITLES_HOST | SUBTITLES_VIP_HOST | SUBTITLES_FILE_HOST => Some(Service::OpenSubtitles),
+        _ => None,
+    }
+}
+
 /// Redirects followed at most, each to one of [`HOSTS`].
 pub const MAX_REDIRECTS: usize = 3;
 /// An answer's head (status line and headers) is at most this long.
@@ -44,8 +79,11 @@ pub struct Request {
     pub host: &'static str,
     /// From `/`, with its query, percent-encoded ([`query`]).
     pub target: String,
-    /// `Authorization: Bearer` (TMDB's v4 token), for [`API_HOST`] only.
+    /// `Authorization: Bearer` (TMDB's v4 token, an OpenSubtitles.com login's), for
+    /// [`API_HOST`], [`SUBTITLES_HOST`] and [`SUBTITLES_VIP_HOST`] only.
     pub bearer: Option<String>,
+    /// `Api-Key`, for [`SUBTITLES_HOST`] and [`SUBTITLES_VIP_HOST`] only.
+    pub api_key: Option<String>,
     /// What `Accept` says.
     pub accept: &'static str,
     /// A POST's JSON body (`Content-Type: application/json`); none: a GET.
@@ -53,10 +91,14 @@ pub struct Request {
 }
 
 impl Request {
-    /// The request for a log: host and path, the query's `api_key`, `apikey` and `query`
-    /// (a search's text) values and the bearer token left out (and the body, which holds ids
-    /// only).
+    /// The request for a log: host and path, the query's `api_key`, `apikey`, `query`
+    /// (a search's text) and `moviehash` values, the bearer token and the key left out, and the
+    /// body (ids, or a login). A download link's path is left out whole: it is the permission
+    /// to fetch it.
     pub fn redacted(&self) -> String {
+        if self.host == SUBTITLES_FILE_HOST {
+            return format!("https://{}/…", self.host);
+        }
         let (path, query) = match self.target.split_once('?') {
             Some((p, q)) => (p, Some(q)),
             None => (self.target.as_str(), None),
@@ -68,6 +110,8 @@ impl Request {
                     Some(("apikey", _)) => "apikey=…".to_string(),
                     // a search's text: what the user typed, or a title from a file's name
                     Some(("query", _)) => "query=…".to_string(),
+                    // which file is played
+                    Some(("moviehash", _)) => "moviehash=…".to_string(),
                     Some((k, v)) => format!("{k}={v}"),
                     None => kv.to_string(),
                 })
@@ -120,7 +164,7 @@ pub enum NetError {
     TooLarge,
     /// Not HTTP/1.x as this reader takes it.
     BadResponse(&'static str),
-    /// A redirect elsewhere than [`HOSTS`] over HTTPS, or too many.
+    /// A redirect elsewhere than the same service's [`HOSTS`] over HTTPS, or too many.
     Redirect,
     /// A host not in [`HOSTS`]: never sent.
     Refused,
@@ -200,7 +244,7 @@ impl<C: Connector> Transport for Https<C> {
     fn get(&mut self, req: &Request) -> Result<Response, NetError> {
         let mut req = req.clone();
         for _ in 0..=MAX_REDIRECTS {
-            if !HOSTS.contains(&req.host) || !sendable(&req.target) {
+            if !HOSTS.contains(&req.host) || !sendable(&req) {
                 return Err(NetError::Refused);
             }
             let deadline = Instant::now() + self.limits.timeout;
@@ -221,38 +265,39 @@ impl<C: Connector> Transport for Https<C> {
     }
 }
 
-/// The request a redirect to `location` makes of `req`: only to one of [`HOSTS`] over
-/// HTTPS (or a path on the same host); the bearer token only to its own host.
+/// An `https://` URL taken apart, for one of [`HOSTS`] on the usual port only: the host and
+/// the target. None for anything else (another scheme, host or port, a user in it, a space or
+/// a control character).
+pub fn known_url(url: &str) -> Option<(&'static str, String)> {
+    let rest = url.trim().strip_prefix("https://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let authority = authority.strip_suffix(":443").unwrap_or(authority);
+    let host = HOSTS.iter().find(|h| h.eq_ignore_ascii_case(authority))?;
+    good_target(path).then(|| (*host, path.to_string()))
+}
+
+/// The request a redirect to `location` makes of `req`: only to a host of the same service
+/// over HTTPS (or a path on the same host); the bearer token and the key only to their own
+/// host.
 pub fn redirected(req: &Request, location: &str) -> Result<Request, NetError> {
     let location = location.trim();
     let (host, target) = if location.starts_with('/') && !location.starts_with("//") {
         (req.host, location.to_string())
     } else {
-        let rest = location
-            .strip_prefix("https://")
-            .ok_or(NetError::Redirect)?;
-        let (authority, path) = match rest.find('/') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, "/"),
-        };
-        let authority = authority.strip_suffix(":443").unwrap_or(authority);
-        let host = HOSTS
-            .iter()
-            .find(|h| h.eq_ignore_ascii_case(authority))
-            .ok_or(NetError::Redirect)?;
-        (*host, path.to_string())
+        known_url(location).ok_or(NetError::Redirect)?
     };
-    if target.bytes().any(|b| b <= b' ' || b == 0x7f) {
+    if !good_target(&target) || service(host) != service(req.host) {
         return Err(NetError::Redirect);
     }
+    let same = host == req.host;
     Ok(Request {
         host,
         target,
-        bearer: if host == req.host {
-            req.bearer.clone()
-        } else {
-            None
-        },
+        bearer: req.bearer.clone().filter(|_| same),
+        api_key: req.api_key.clone().filter(|_| same),
         accept: req.accept,
         body: None,
     })
@@ -261,8 +306,12 @@ pub fn redirected(req: &Request, location: &str) -> Result<Request, NetError> {
 /// The request's bytes.
 pub fn request_bytes(req: &Request) -> Vec<u8> {
     let method = if req.body.is_some() { "POST" } else { "GET" };
+    let agent = match service(req.host) {
+        Some(Service::OpenSubtitles) => SUBTITLES_AGENT,
+        Some(Service::Tmdb | Service::MdbList) | None => "Tern",
+    };
     let mut out = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Tern\r\nAccept: {}\r\n\
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {agent}\r\nAccept: {}\r\n\
          Accept-Encoding: identity\r\nConnection: close\r\n",
         req.target, req.host, req.accept
     );
@@ -272,7 +321,14 @@ pub fn request_bytes(req: &Request) -> Vec<u8> {
             body.len()
         ));
     }
-    if let Some(token) = req.bearer.as_deref().filter(|_| req.host == API_HOST) {
+    let subtitles = matches!(req.host, SUBTITLES_HOST | SUBTITLES_VIP_HOST);
+    if let Some(key) = req.api_key.as_deref().filter(|_| subtitles) {
+        out.push_str("Api-Key: ");
+        out.push_str(key);
+        out.push_str("\r\n");
+    }
+    let takes_token = subtitles || req.host == API_HOST;
+    if let Some(token) = req.bearer.as_deref().filter(|_| takes_token) {
         out.push_str("Authorization: Bearer ");
         out.push_str(token);
         out.push_str("\r\n");
@@ -292,9 +348,19 @@ fn io_error(e: io::Error) -> NetError {
     }
 }
 
-/// Whether a request's target fits a request line: from `/`, no space or control.
-fn sendable(target: &str) -> bool {
+/// Whether a target fits a request line: from `/`, no space or control.
+fn good_target(target: &str) -> bool {
     target.starts_with('/') && !target.bytes().any(|b| b <= b' ' || b == 0x7f)
+}
+
+/// Whether a request can be written: its target fits its line, its token and key a header each
+/// (no control character: a token comes from an answer).
+fn sendable(req: &Request) -> bool {
+    let header = |v: &Option<String>| {
+        v.as_deref()
+            .is_none_or(|v| v.bytes().all(|b| (b' '..0x7f).contains(&b)))
+    };
+    good_target(&req.target) && header(&req.bearer) && header(&req.api_key)
 }
 
 /// One request written and its answer read: the answer and its `Location`.
@@ -303,7 +369,7 @@ pub fn exchange(
     req: &Request,
     max_body: usize,
 ) -> Result<(Response, Option<String>), NetError> {
-    if !sendable(&req.target) {
+    if !sendable(req) {
         return Err(NetError::Refused);
     }
     stream.write_all(&request_bytes(req)).map_err(io_error)?;

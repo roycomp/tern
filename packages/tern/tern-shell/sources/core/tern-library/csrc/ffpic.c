@@ -5,7 +5,7 @@
 // target's compiler against the sysroot's FFmpeg headers; no FFmpeg struct is declared in
 // Rust, so none can drift from the real layout.
 //
-// - TLS: a connection to one of TMDB's hosts (port 443), or to the user's Radarr or Sonarr
+// - TLS: a connection to one of the library's hosts (port 443: src/tmdb/http.rs, HOSTS), or to the user's Radarr or Sonarr
 //   (the port its URL names), through FFmpeg's `tls` protocol (OpenSSL in the
 //   image): only `tls` and `tcp` allowed, the peer's certificate verified against the CA
 //   bundle given and its name checked against the host (FFmpeg's defaults, set outright), a

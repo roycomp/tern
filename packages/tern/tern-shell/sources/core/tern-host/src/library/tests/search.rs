@@ -476,6 +476,7 @@ fn the_query_s_text_is_in_no_log() {
         host: tern_library::tmdb::http::API_HOST,
         target: searched[0].clone(),
         bearer: None,
+        api_key: None,
         accept: "application/json",
         body: None,
     };

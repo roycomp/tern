@@ -405,6 +405,27 @@ pub fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes the folder `dir` on the box's own storage once it is empty (a film's, whose kept
+/// subtitles are gone: `tern-library`'s `subtitles::keep`), with [`remove`]'s checks. One
+/// already gone is no error; one that holds anything is.
+pub fn remove_empty_dir(dir: &Path) -> io::Result<()> {
+    if !writable_path(dir) {
+        return Err(refuse(dir, "a relative path or one under the shares"));
+    }
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no directory"));
+    };
+    if std::fs::symlink_metadata(parent).is_err() {
+        return Ok(());
+    }
+    let held = hold_dir(parent)?;
+    match std::fs::remove_dir(inside(&held, name)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// A directory opened for what is done inside it: never through a link at its last step.
 fn open_dir(path: &Path) -> io::Result<File> {
     File::options()
