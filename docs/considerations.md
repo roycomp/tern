@@ -334,3 +334,13 @@ registration vs typed by the user; a listening port on the box.
   0 of 6 runs with the library's tests failed, during a build, and every full suite run of the day passed.
 - (The two items above are settled; the wizard's turns are what is open here: one pane that stays,
   with only its content changing, is for the user to decide.)
+
+## WireGuard on the box (2026-12-22, open)
+
+- No config has been given on the real box yet. To see there: it connects, internet traffic takes the
+  tunnel, the clock is right, it is up again after a reboot, ConnMan beside the rules (DHCP renewal), a
+  file picked on a real phone.
+- The subnets DHCP gives count as local (up to a /8), so a hostile network could get some traffic sent
+  direct. Documented; limiting "local" to private ranges would close it (ADR-0020, point 3).
+- Left from the review, minor: `take_down` doesn't retry by itself; `remove` fails when the config's path
+  is a directory; an unanswered endpoint lookup holds the service's loop up to about 8 s.

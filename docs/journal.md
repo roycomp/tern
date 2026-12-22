@@ -3483,3 +3483,13 @@ that `tern-api`'s new variants need to compile.
   internet and both shares up, WireGuard off with no config (guard skipped, no rules, no nftables table).
   `status` takes 0.03 s on the Pi. No config given yet: the tunnel itself is still untried on the box.
 - The box no longer has the measuring image: Settings' turn (`once`) needs an audit image again.
+
+## 2026-12-22 — A Network section; no working setting under LibreELEC; loose ends
+
+- 9527414 (Home), 335d3b9 (text UI): **Network**, before Interface, holds WireGuard, SSH and "At start"
+  (the wait for the network); the LibreELEC sections hold inactive rows only, held by a test in each. The
+  row is "Add a config from your phone or computer". No USB stick import (the user). Pixel lock 7
+  (`docs/logs/2026-12-22-ui-pixel-lock-7.txt`) replaces 6: only the sections' places changed. Pictures:
+  `docs/logs/2026-12-22-settings-network/`. Not on the box yet (it runs 9363d3a).
+- Loose ends: ec60d65 the agents' models and efforts, the inspector's Mesa check; f7a2fca the audit
+  tools' lines out of the gate's list. Open on WireGuard: `considerations.md`.

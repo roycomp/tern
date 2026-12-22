@@ -941,3 +941,14 @@ After trying image `bac9910-home`:
 
 - "Increase efforts of any agents currently on high to xhigh and tern-reviewer to fable5.2 xhigh.
   Also set the coder agent effort to xhigh"
+
+## 2026-12-22 — Working settings out of the LibreELEC tabs
+
+- "There should be a Gui method in the settings to add a wire guard config too for users who don't want
+  to use ssh." (there already: Settings, from a phone or a computer's browser)
+- "No USB stick option but rename the row. Also in the settings any settings we enable from the
+  libreelec settings should be moved to another section named appropriately so they don't live in a
+  setting tab named libreelec. The libreelec settings tabs should all only contain inactive settings."
+- "Also once these changes are in place, wrap up any remaining loose ends on the things we've done
+  (don't start any new tasks), then run a review on the outstanding commits and checkpoint/tag the
+  topmost commit as v0.1 so it's easy to find and get back to if things go wrong further down the line."

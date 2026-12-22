@@ -105,6 +105,8 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | /team: table of the subagents with model and effort | `journal.md:3208` 2026-12-20 — /team | — | — |
 | Subagent models pinned: Opus 5.6, Sonnet 5.6, Fable 5.2 | `journal.md:3430` 2026-12-21 — Agents pinned to Opus 5.6 and Sonnet 5.6 | [README](README.md#project-subagents) | |
 | WireGuard for the whole box: config from phone or SSH, on at boot, closed while down, LAN direct | `journal.md:3443` 2026-12-21 — WireGuard for the whole box | [0020](decisions/0020-wireguard-for-the-whole-box.md), [how to](workflows/wireguard.md) | `docs/logs/2026-12-21-wireguard-os.md`, `-shell.md`, `-ui.md`<br>`docs/logs/2026-12-21-wireguard-ui/` |
+| WireGuard: the review's points fixed (leak after off, LAN overlap, lookup, full storage); installed on the box | `journal.md:3473` 2026-12-21 — WireGuard's review points fixed | [0020](decisions/0020-wireguard-for-the-whole-box.md) | `docs/logs/2026-12-21-review-wireguard.md`, `-wireguard-os.md` |
+| Settings: a Network section, LibreELEC's sections inactive only; pixel lock 7 | `journal.md:3487` 2026-12-22 — A Network section | [design](ui/design.md) | `docs/logs/2026-12-21-wireguard-ui.md` (Round 2)<br>`docs/logs/2026-12-22-settings-network/` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |
