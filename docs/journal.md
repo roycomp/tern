@@ -3517,3 +3517,5 @@ that `tern-api`'s new variants need to compile.
   where, never what. On the old history it finds the three lines, on the new one and on what is pushed
   nothing. Tests: `tools/tern/tests/test_private_check.py` (8, with real pushes between scratch repositories).
 - `v0.1` made anew on the clean history.
+- Image `1339a93-home`, built from `v0.1`, installed on the box (gate 17 of 17, one reboot): `tern-shell`
+  active, no failed units, internet and both shares up, WireGuard off with no config.
