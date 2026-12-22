@@ -3601,3 +3601,12 @@ version, use `/usr/bin/.rpi-eeprom-update.real` or the device tree's `build-time
 The user compared the pictures (`docs/logs/2026-12-20-settings-once/`) and said yes. Still off: it is
 measured on the box after the image of `bdc2235` is installed and works, and ships if every frame,
 opening and closing, takes 13 ms or less (22 ms now; 10 to 12 ms is an estimate).
+
+## 2026-12-22 — One image of everything, with the measuring tool
+
+`TERN_AUDIT=yes make image` from `5d890da`: `devel-20261222233506-5d890da-home-audit`. The same kernel
+as the inspected `bdc2235` image and the same files but for `/usr/bin/tern-home-audit` and the
+`tern-ui` marker. The gate: 16 pass, the new kernel refused, as before. The user asked for it to be
+installed; the override is a phrase they type (ADR-0019), not faked through a script. Then Settings'
+`once` is timed with the ignored `.work/box-ab/once.sh`. A normal image follows, with `once` on if it
+passes. Gate log: `docs/logs/2026-12-22-image-all-audit-gate.log`.
