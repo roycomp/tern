@@ -3533,3 +3533,31 @@ that `tern-api`'s new variants need to compile.
 - The box lost power and started again at 15:08 (clock at 1970, power-on reset, the disk's journal
   recovered); all well after it, WireGuard off.
 - Hung update reboots: left alone unless one happens again (the user).
+
+## 2026-12-22 — LibreELEC: the pin moved to 2026-12-21
+
+- c704407 `libreelec.pin` from b20f387f9f (2026-12-07) to c72c6a71b4 (2026-12-21), the commit of LibreELEC's
+  RPi5 nightly of that day. Not master's head (d6cd2fb6b2): it has the kernel 6.18.70, merged hours before, in
+  no nightly yet, with day-old gamma and colour-matrix code in the Pi's display driver. The next move takes it.
+- What comes: kernel 6.18.68 (vblank timestamps on the Pi 5 right, before about one in six was one vblank
+  period early), Mesa 26.3.2, Python 3.14.11, dbus 1.16.6, samba 4.25.4, the Wi-Fi firmware back to 7.45.265,
+  `usb_modeswitch`. FFmpeg 9.0.3, Rust 1.100.1, connman, systemd and OpenSSH as before; the default
+  bootloader is the same file.
+- The four patches apply unchanged; the kernel's configuration differs in its version line only.
+- Built: every changed package but LLVM, and Tern's packages but `tern-shell` (be06c86: the docs' Mesa version).
+- Later: the bootloader of 2026-12-15 can wake on CEC `<Routing Change>` (WAKE_SOURCES bit 6), which some
+  TVs send in place of `<Set Stream Path>`; for `tern-cec-wake` once it is the default release.
+
+## 2026-12-22 — Subtitles: off until asked for, and found online
+
+- ADR-0021. Core 86ad5c9, e2728d3, f6485c5, 104ea1d, 4bc70c7, 416c0ee: `tern_api::subtitles`, OpenSubtitles.com
+  in `tern-library` (hash, search, ranking, check, correction, keeping), the thread `subtitles-online`, the
+  text UI's subtitle list. The recipe's `TERN_OPENSUBTITLES_KEY`: db7e2e1.
+- Playback 1846ae3, eb2fed1, 830333e, 24e74e8: off by default, forced included; `Subs`/`Sub`/`Subtitles`
+  folders and VobSub pairs beside the film; a subtitle got online joins the film playing without reopening it;
+  `cuetimes` reads a Matroska film's own cue times to check a download against (an MP4: "not available").
+- Home 4c1bf42, 191cadc: Get more subs… the third row, the languages with the likeliest focused, a Forced only
+  switch, a likely match kept or another got, failures in plain words; the key and account in Settings; the
+  lists over the video nearly opaque, fading at the edge where they go on.
+- Host tests pass; not yet tried against the live service (it needs a key) or on the Pi, the VobSub pictures
+  least of all.

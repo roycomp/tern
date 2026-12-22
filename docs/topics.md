@@ -110,6 +110,8 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Checkpoint v0.1: the review before it, the handoff written anew | `journal.md:3497` 2026-12-22 — Review of 6fa301e..c25aa66 | [handoff.md](handoff.md) | `docs/logs/2026-12-22-review-v0.1.md` |
 | Private details: the unpushed history cleaned, a check before every push | `journal.md:3507` 2026-12-22 — Nothing private is pushed | [CLAUDE.md](../CLAUDE.md) | |
 | WireGuard: what is local, its table put back; `make image` builds Home by default | `journal.md:3523` 2026-12-22 — WireGuard: the LAN first | [ADR-0020](decisions/0020-wireguard-for-the-whole-box.md)<br>[build](workflows/build.md) | `docs/logs/2026-12-22-wireguard-fixes-os-dev.md` |
+| LibreELEC's pin moved to 2026-12-21: what came with it, what to watch at the first boot | `journal.md:3537` 2026-12-22 — LibreELEC: the pin moved | [build](workflows/build.md) | `docs/logs/2026-12-22-libreelec-sync.md` |
+| Subtitles: off by default, folders, VobSub, Get more subs… from OpenSubtitles.com | `journal.md:3551` 2026-12-22 — Subtitles: off until asked for | [ADR-0021](decisions/0021-subtitles-found-online.md)<br>[design](ui/design.md) | `docs/logs/2026-12-22-subtitle-providers.md`<br>`docs/logs/2026-12-22-subtitles-core.md`, `-media.md`, `-ui.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

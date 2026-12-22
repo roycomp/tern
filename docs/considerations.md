@@ -342,3 +342,15 @@ registration vs typed by the user; a listening port on the box.
   file picked on a real phone.
 - Left from the review, minor: `take_down` doesn't retry by itself; `remove` fails when the config's path
   is a directory; an unanswered endpoint lookup holds the service's loop up to about 8 s.
+
+## Subtitles found online (2026-12-22, open)
+
+- Only the live service can settle: whether an app key alone may download (the docs and the staff disagree; if
+  not, the UI says an account is needed), the download links' host, five rare language codes, how often files
+  match by hash.
+- Only the Pi: a subtitle added in mid-film with passthrough audio (no dropout, no black frame), VobSub's
+  colours, place and forced pictures, `Subs` folders of real releases, how long reading a film's cue times takes
+  over the share.
+- Fonts still cover Latin, Greek, Cyrillic and Hebrew only: a subtitle in Arabic, Chinese, Japanese, Korean,
+  Thai or an Indic script can be found and will not show right.
+- `cuetimes` reads Matroska only; an MP4 is checked by its length alone.
