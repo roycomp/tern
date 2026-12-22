@@ -200,8 +200,12 @@ pub fn channels(t: &AudioTrack) -> String {
     }
 }
 
-/// A language by name: the core's ISO code when it has one Home names, else the tag.
+/// A language by name: its variant when the tag tells one Home names (`por-BR`, a subtitle
+/// got online), the core's ISO code's when Home names it, else the tag.
 pub fn language(tag: &str, code: Option<&str>) -> String {
+    if let Some(n) = crate::languages::of_tag(tag) {
+        return n.to_string();
+    }
     if let Some(n) = code.and_then(crate::settings::words::language) {
         return n.to_string();
     }
@@ -357,9 +361,20 @@ fn subtitle_kind(codec: &str) -> &str {
     }
 }
 
-/// A subtitle track in the list: its language; its kind and flags.
+/// A subtitle track in the list: its language; its kind and flags. One got online says that
+/// first, then the release it was made for (several in a language are told apart by it).
 pub fn subtitle_item(t: &SubtitleTrack) -> (String, String) {
     let mut label = language(&t.language, t.language_code.as_deref());
+    if t.origin == SubtitleOrigin::Online {
+        let mut detail = vec!["Got online"];
+        if t.flags.forced {
+            detail.push("forced");
+        }
+        if !t.title.is_empty() {
+            detail.push(&t.title);
+        }
+        return (label, detail.join(" \u{b7} "));
+    }
     if !t.title.is_empty() {
         label.push_str(" \u{b7} ");
         label.push_str(&t.title);
@@ -369,7 +384,6 @@ pub fn subtitle_item(t: &SubtitleTrack) -> (String, String) {
         (t.flags.forced, "forced"),
         (t.flags.hearing_impaired, "SDH"),
         (t.origin == SubtitleOrigin::Beside, "beside the file"),
-        (t.origin == SubtitleOrigin::Online, "got online"),
         (!t.playable, "can't be shown"),
     ] {
         if on {

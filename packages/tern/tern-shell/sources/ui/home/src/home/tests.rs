@@ -1325,6 +1325,7 @@ fn a_shows_options_send_the_core_its_requests() {
                 // the show's state on Sonarr: not this test's
                 Action::CloseEpisodes | Action::ArrTitleState(..) => continue,
                 Action::Playback(_)
+                | Action::Subtitles(_)
                 | Action::Power(_)
                 | Action::AskAll { .. }
                 | Action::CloseAll

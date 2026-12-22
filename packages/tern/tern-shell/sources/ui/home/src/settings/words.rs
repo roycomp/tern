@@ -143,24 +143,9 @@ const PLACES: [Place; 52] = [
     // the library's (TMDB), where the old library settings were
     at("library.tmdb_key", "Media", "Library", "TMDB key"),
     at("library.mdblist_key", "Media", "Library", "MDBList key"),
-    at(
-        "library.opensubtitles_key",
-        "Media",
-        "Library",
-        "OpenSubtitles key",
-    ),
-    at(
-        "library.opensubtitles_user",
-        "Media",
-        "Library",
-        "OpenSubtitles user name",
-    ),
-    at(
-        "library.opensubtitles_password",
-        "Media",
-        "Library",
-        "OpenSubtitles password",
-    ),
+    at(SUBS_KEY, "Media", "Library", "OpenSubtitles key"),
+    at(SUBS_USER, "Media", "Library", "OpenSubtitles user name"),
+    at(SUBS_PASSWORD, "Media", "Library", "OpenSubtitles password"),
     at("library.language", "Media", "Library", "Language of titles"),
     at("library.adult", "Media", "Library", "Include adult titles"),
     at("library.backdrop_size", "Media", "Library", "Backdrop size"),
@@ -234,47 +219,6 @@ const PLACES: [Place; 52] = [
 /// Where a setting the table doesn't name shows.
 pub const OTHER: (&str, &str) = ("Tern", "Other");
 
-/// The languages the core offers, by name.
-const LANGUAGES: [(&str, &str); 37] = [
-    ("any", "Any"),
-    ("ara", "Arabic"),
-    ("bul", "Bulgarian"),
-    ("zho", "Chinese"),
-    ("hrv", "Croatian"),
-    ("ces", "Czech"),
-    ("dan", "Danish"),
-    ("nld", "Dutch"),
-    ("eng", "English"),
-    ("fin", "Finnish"),
-    ("fra", "French"),
-    ("deu", "German"),
-    ("ell", "Greek"),
-    ("heb", "Hebrew"),
-    ("hin", "Hindi"),
-    ("hun", "Hungarian"),
-    ("isl", "Icelandic"),
-    ("ind", "Indonesian"),
-    ("ita", "Italian"),
-    ("jpn", "Japanese"),
-    ("kor", "Korean"),
-    ("msa", "Malay"),
-    ("nor", "Norwegian"),
-    ("fas", "Persian"),
-    ("pol", "Polish"),
-    ("por", "Portuguese"),
-    ("ron", "Romanian"),
-    ("rus", "Russian"),
-    ("srp", "Serbian"),
-    ("slk", "Slovak"),
-    ("slv", "Slovenian"),
-    ("spa", "Spanish"),
-    ("swe", "Swedish"),
-    ("tha", "Thai"),
-    ("tur", "Turkish"),
-    ("ukr", "Ukrainian"),
-    ("vie", "Vietnamese"),
-];
-
 /// Countries by their ISO 3166-1 codes, for Explore's country: those the core is likely to
 /// suggest; any other shows as its code.
 const COUNTRIES: [(&str, &str); 30] = [
@@ -328,9 +272,22 @@ pub fn country(code: &str) -> String {
         .map_or(upper.clone(), |(_, n)| format!("{n} ({upper})"))
 }
 
+/// TMDB's language for titles as the core has it (`en-US`); empty without the setting.
+pub fn titles_locale(snap: &Snapshot) -> String {
+    match snap.get("library.language").map(|s| &s.value) {
+        Some(Value::Text(t)) => t.clone(),
+        _ => String::new(),
+    }
+}
+
 const RESOLUTION: &str = "video.resolution";
 const REFRESH: &str = "video.refresh_rate";
+const SUBTITLES: &str = "player.subtitles";
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
+/// OpenSubtitles.com's key and the optional account ("Get more subs…" in the player).
+const SUBS_KEY: &str = "library.opensubtitles_key";
+const SUBS_USER: &str = "library.opensubtitles_user";
+pub const SUBS_PASSWORD: &str = "library.opensubtitles_password";
 const KEEP_ALIVE: &str = "audio.keep_alive";
 const IDLE_PCM: &str = "audio.idle_pcm";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
@@ -418,7 +375,10 @@ pub fn mode_item(item: &str) -> String {
 
 /// A language's name by its ISO 639-2/T code, for the ones the core offers.
 pub fn language(code: &str) -> Option<&'static str> {
-    LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n)
+    match code {
+        "any" => Some("Any"),
+        c => crate::languages::name(c),
+    }
 }
 
 /// A language preference (`spa,eng`, `any`) by its languages' names.
@@ -441,9 +401,9 @@ pub fn option(key: &str, option: &str) -> String {
         (REGION, o) => return country(o),
         (SUBTITLE_LANGUAGE, "any") => "None (the audio's)",
         ("player.audio_language" | SUBTITLE_LANGUAGE, o) => return languages(o),
-        ("player.subtitles", "off") => "Off",
-        ("player.subtitles", "forced") => "Forced only",
-        ("player.subtitles", "on") => "On",
+        (SUBTITLES, "off") => "Off",
+        (SUBTITLES, "forced") => "Forced only",
+        (SUBTITLES, "on") => "On",
         ("library.backdrop_size", "720p") => "720p",
         ("library.backdrop_size", "1080p") => "1080p",
         ("library.backdrop_size", "4k") => "4K",
@@ -546,6 +506,14 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
         Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option(key, t),
         Value::Text(t) if key == "interface.time_zone" => zone(t),
         Value::Text(t) if key == REGION => country(t),
+        // a name as it was typed, never read as a language
+        Value::Text(t) if key == SUBS_USER => {
+            if t.is_empty() {
+                "Not set".to_string()
+            } else {
+                t.clone()
+            }
+        }
         // a Radarr's or a Sonarr's: as kept; empty, what that means
         Value::Text(t) if Arr::of_key(key).is_some() => {
             if !t.is_empty() {
@@ -628,6 +596,18 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         "audio.ac3" | "audio.eac3" | "audio.truehd" | "audio.dts" => {
             format!("{when}; Off: decoded and sent as PCM")
         }
+        SUBTITLES => {
+            format!("{when}; Off: none, forced ones neither, until you pick some in the player")
+        }
+        SUBS_KEY => "For Get more subs\u{2026} in the player. A free key from your profile on \
+                     opensubtitles.com; easier from your phone: System > Setup wizard"
+            .to_string(),
+        SUBS_USER => "Optional: with an OpenSubtitles.com account you can download more \
+                      subtitles a day. Set its password too"
+            .to_string(),
+        SUBS_PASSWORD => "The OpenSubtitles.com account's, never shown. If it has a character \
+                          this keyboard lacks, set it from your phone: System > Setup wizard"
+            .to_string(),
         KEEP_ALIVE => {
             format!("{when}; keeps the sound system locked through pauses and seeks")
         }

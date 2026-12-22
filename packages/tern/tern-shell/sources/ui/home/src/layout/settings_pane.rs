@@ -79,7 +79,7 @@ const KB_HEAD: f32 = 56.0;
 /// A key's corner.
 const KB_R: f32 = 18.0;
 /// A switch's track.
-const SWITCH_W: f32 = 64.0;
+pub(super) const SWITCH_W: f32 = 64.0;
 const SWITCH_H: f32 = 36.0;
 /// A slider's track and knob; larger while it is adjusted.
 pub const SLIDER_TRACK: f32 = 6.0;
@@ -796,7 +796,7 @@ pub(super) fn right_aligned(
 }
 
 /// A switch whose track ends at `right`, centred on `cy`.
-fn switch(shapes: &mut Vec<Shape>, on: bool, right: f32, cy: f32, a: f32) {
+pub(super) fn switch(shapes: &mut Vec<Shape>, on: bool, right: f32, cy: f32, a: f32) {
     let (x, y) = (right - SWITCH_W, cy - SWITCH_H * 0.5);
     let track = if on {
         scale(ON, a)

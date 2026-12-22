@@ -528,6 +528,8 @@ pub struct Toast {
 pub enum Action {
     /// A playback request, as it goes to the core.
     Playback(PlaybackRequest),
+    /// Asked of the search for subtitles online (the player's "Get more subs…").
+    Subtitles(tern_api::subtitles::SubtitlesRequest),
     /// A power request asked of the core (the Power menu's Reboot or Shut down).
     Power(PowerRequest),
     /// A library request, as it goes to the core (a play, a scan).
@@ -649,6 +651,9 @@ pub struct Home {
     seed: u64,
 
     pub playing: Option<Player>,
+    /// The language a subtitle was last got online in, since Tern started: the next file's
+    /// likeliest (an episode after another).
+    subs_language: Option<tern_api::subtitles::Language>,
     pub toast: Option<Toast>,
     /// The arrival notices: the one showing, those waiting (`crate::arrivals`).
     pub notices: crate::arrivals::Notices,
@@ -826,6 +831,7 @@ impl Home {
             removing: None,
             seed: 0,
             playing: None,
+            subs_language: None,
             toast: None,
             frost_percent: crate::frost::DEFAULT_PERCENT,
             frost_fixed: false,
@@ -1934,11 +1940,21 @@ impl Home {
         session
     }
 
+    /// The player of a new session, knowing which language subtitles would be wanted in.
+    fn player(&self, session: SessionId, title: String, now: Duration) -> Player {
+        let mut p = Player::open(session, title, now);
+        p.online.wanted = crate::player::online::Wanted {
+            last: self.subs_language.clone(),
+            titles: crate::settings::words::titles_locale(&self.settings.snap),
+        };
+        p
+    }
+
     /// Opens a file as a new session: the player's overlay shows it opening.
     pub fn open(&mut self, path: PathBuf, title: String, now: Duration) -> Vec<Action> {
         let session = self.new_session();
         self.overlay = None;
-        self.playing = Some(Player::open(session, title, now));
+        self.playing = Some(self.player(session, title, now));
         vec![Action::Playback(PlaybackRequest::Open { session, path })]
     }
 
@@ -1960,7 +1976,7 @@ impl Home {
     fn play_id(&mut self, item: ItemId, title: String, now: Duration) -> Vec<Action> {
         let session = self.new_session();
         self.overlay = None;
-        let mut p = Player::open(session, title, now);
+        let mut p = self.player(session, title, now);
         p.heading.item = Some(item);
         self.playing = Some(p);
         vec![
@@ -3548,10 +3564,43 @@ impl Home {
         if let Some(t) = &out.toast {
             self.toast(t, now);
         }
+        if let Some(l) = self
+            .playing
+            .as_ref()
+            .and_then(|p| p.online.wanted.last.as_ref())
+            && self.subs_language.as_ref() != Some(l)
+        {
+            self.subs_language = Some(l.clone());
+        }
         if out.ended {
             self.playing = None;
         }
-        out.requests.into_iter().map(Action::Playback).collect()
+        let online = out.subtitles.into_iter().map(Action::Subtitles);
+        out.requests
+            .into_iter()
+            .map(Action::Playback)
+            .chain(online)
+            .collect()
+    }
+
+    /// What the core tells of subtitles online; what to ask next. A search's end names its
+    /// file: another's is nobody's any more.
+    pub fn on_subtitles(
+        &mut self,
+        e: tern_api::subtitles::SubtitlesEvent,
+        now: Duration,
+    ) -> Vec<Action> {
+        use tern_api::subtitles::SubtitlesEvent;
+        let Some(p) = self.playing.as_mut() else {
+            return Vec::new();
+        };
+        if let SubtitlesEvent::Found { session, .. } = &e
+            && *session != p.session
+        {
+            return Vec::new();
+        }
+        let out = p.on_subtitles(e, now);
+        self.player_out(out, now)
     }
 
     /// A playback event of the core's; what to ask next. Only the session playing is

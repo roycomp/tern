@@ -18,7 +18,8 @@
 //!      phone-refused|phone-closed>|
 //!      slide-<movies|tile|search|explore|title|show>-<open|close>-<percent>|
 //!      versions-<hero|detail>-<percent>|collection-card|collection-view|collection-view-<n>|
-//!      collection-info]
+//!      collection-info|
+//!      subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings>]
 //!     [out.png] [frost percent]
 //! ```
 //!
@@ -238,7 +239,8 @@ fn main() -> ExitCode {
              wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|\
              phone-refused|phone-closed>|\
              versions-hero-<pct>|versions-detail-<pct>|collection-card|collection-view|\
-             collection-view-<n>|collection-info] \
+             collection-view-<n>|collection-info|\
+             subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings>] \
              [out.png] [frost percent]"
         );
         return ExitCode::from(2);

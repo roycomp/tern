@@ -49,6 +49,7 @@ use tern_api::settings::{
     Refusal, SettingKey, SettingsEvent, SettingsId, SettingsRequest, Snapshot, Value,
 };
 use tern_api::setup::{SetupEvent, SetupRequest, WireGuardError};
+use tern_api::subtitles::SubtitlesRequest;
 use tern_api::ui::{Next, Start};
 use tern_api::{CoreEvent, Request};
 
@@ -393,6 +394,13 @@ impl Front {
         for a in actions {
             match a {
                 Action::Playback(r) => self.requests.push(r.into()),
+                Action::Subtitles(r) => {
+                    // that one is asked, never the language nor the file
+                    if matches!(r, SubtitlesRequest::Find { .. }) {
+                        self.say("subtitles: a search online asked");
+                    }
+                    self.requests.push(Request::Subtitles(r));
+                }
                 Action::Library(r) => {
                     if r == tern_api::library::LibraryRequest::Scan {
                         self.say("library: a scan asked");
@@ -544,8 +552,10 @@ impl Front {
             }
             // the core's own policies answer the TV
             CoreEvent::Tv(_) => {}
-            // the search for subtitles online: asked for by no screen yet
-            CoreEvent::Subtitles(_) => {}
+            CoreEvent::Subtitles(e) => {
+                let actions = self.home.on_subtitles(e, now);
+                self.act(actions);
+            }
             CoreEvent::Sources(e) => {
                 if self.home.on_sources(e, now) {
                     self.dirty = true;

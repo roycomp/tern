@@ -19,7 +19,7 @@ use std::time::Duration;
 use tern_api::playback::status::{PlayState, Progress};
 
 use crate::home::Home;
-use crate::player::{Control, Player, words};
+use crate::player::{Control, Player, Popup, words};
 use crate::scene::{Fit, Kind, Layer, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
@@ -59,6 +59,14 @@ const POP_ITEM: f32 = 74.0;
 pub const POP_MAX: usize = 6;
 const POP_PAD: f32 = 10.0;
 const POP_HEAD: f32 = 56.0;
+/// Where a list's words start, from its left; their room to its right end.
+const POP_TEXT: f32 = 30.0;
+/// What a list says over its items: its line's room, a line's of what is under it, the most
+/// of those, and the gap before the items.
+const SAID_HEAD: f32 = 40.0;
+const SAID_LINE: f32 = 30.0;
+pub const SAID_LINES: usize = 5;
+const SAID_GAP: f32 = 12.0;
 /// The thin bar.
 const THIN_W: f32 = 1400.0;
 const THIN_H: f32 = 12.0;
@@ -89,6 +97,42 @@ pub fn popup_scroll(n: usize, focus: usize, current: f32) -> f32 {
         top = f + 1.0 - POP_MAX as f32;
     }
     top.clamp(0.0, max)
+}
+
+/// What a list says over its items, laid out: a line, and more under it over as many lines as
+/// it takes.
+pub struct Said {
+    pub head: String,
+    pub lines: Vec<String>,
+}
+
+impl Said {
+    fn of(fonts: &Fonts, words: (String, String)) -> Said {
+        let room = POP_W - 2.0 * POP_TEXT;
+        Said {
+            head: fonts.fit(Face::Body, &words.0, room),
+            lines: fonts.wrap(Face::Small, &words.1, room, SAID_LINES),
+        }
+    }
+
+    fn height(&self) -> f32 {
+        SAID_HEAD + self.lines.len() as f32 * SAID_LINE + SAID_GAP
+    }
+}
+
+/// An open list's place: `[x, y, w, h]`, what it says over its items, and how many of them
+/// show at once.
+pub fn popup_place(fonts: &Fonts, p: &Player, q: Popup, items: usize) -> ([f32; 4], Option<Said>) {
+    let said = p.list_words(q.kind).map(|w| Said::of(fonts, w));
+    let shown = items.min(POP_MAX) as f32;
+    let h = POP_HEAD + said.as_ref().map_or(0.0, Said::height) + shown * POP_ITEM + 2.0 * POP_PAD;
+    let cx = control_places(fonts, p)
+        .into_iter()
+        .find(|(c, _, _)| *c == q.kind.control())
+        .map_or(VIEW_W * 0.5, |(_, x, w)| x + w * 0.5);
+    let x = (cx - POP_W * 0.5).clamp(MARGIN, VIEW_W - MARGIN - POP_W);
+    let bottom = Panel::of(p.heading.line.is_some()).controls_y - 16.0;
+    ([x, bottom - h, POP_W, h], said)
 }
 
 /// How far a toast goes up over the video: to the top of the frame, clear of the overlay, its
@@ -722,37 +766,56 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
     }
     let items = p.items(q.kind);
     let shown = items.len().min(POP_MAX);
-    let h = POP_HEAD + shown as f32 * POP_ITEM + 2.0 * POP_PAD;
-    let (cx, _) = control_places(fonts, p)
-        .into_iter()
-        .find(|(c, _, _)| *c == q.kind.control())
-        .map_or((VIEW_W * 0.5, 0.0), |(_, x, w)| (x + w * 0.5, w));
-    let x = (cx - POP_W * 0.5).clamp(MARGIN, VIEW_W - MARGIN - POP_W);
-    let bottom = Panel::of(p.heading.line.is_some()).controls_y - 16.0;
-    let y = bottom - h;
+    let ([x, y, _, h], said) = popup_place(fonts, p, q, items.len());
     let mut l = Layer {
         alpha: a * t,
         ..Layer::new()
     };
     l.shapes
         .push(shadow([x, y, POP_W, h], 38.0, 36.0, 16.0, grey(0.0, 0.5)));
-    // a dark body under the glass: what the panel says beneath doesn't show through
+    // a dark body under the glass: what the panel says beneath doesn't show through (at 0.86
+    // the times' white still did, beside a short row's words)
     l.shapes.push(
-        Shape::new(Kind::Fill, x, y, POP_W, h, 38.0).color(scale([0.07, 0.08, 0.10, 1.0], 0.86)),
+        Shape::new(Kind::Fill, x, y, POP_W, h, 38.0).color(scale([0.07, 0.08, 0.10, 1.0], 0.97)),
     );
     l.shapes
         .push(video_glass(x, y, POP_W, h, 38.0, 0.0, LIST_GLASS));
-    text(
+    fitted(
         &mut l,
         fonts,
         Face::Small,
-        q.kind.title(),
-        x + 30.0,
+        &p.list_title(q.kind),
+        x + POP_TEXT,
         y + 38.0,
+        POP_W - 2.0 * POP_TEXT,
         grey(1.0, 0.62),
     );
+    let mut top = y + POP_HEAD + POP_PAD;
+    if let Some(s) = &said {
+        text(
+            &mut l,
+            fonts,
+            Face::Body,
+            &s.head,
+            x + POP_TEXT,
+            top + 24.0,
+            WHITE,
+        );
+        for (i, line) in s.lines.iter().enumerate() {
+            let at = top + SAID_HEAD + 22.0 + i as f32 * SAID_LINE;
+            text(
+                &mut l,
+                fonts,
+                Face::Small,
+                line,
+                x + POP_TEXT,
+                at,
+                grey(1.0, 0.72),
+            );
+        }
+        top += s.height();
+    }
     let first = view.play.pop_scroll.value;
-    let top = y + POP_HEAD + POP_PAD;
     let item_y = |i: f32| top + (i - first) * POP_ITEM;
     // the focus's lens fades from the item it left to the one it is on (it doesn't glide)
     let fade = view.play.pop_fade.value.clamp(0.0, 1.0);
@@ -778,7 +841,7 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
             );
         }
     }
-    let mut dots = Vec::new();
+    let mut over = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let iy = item_y(i as f32);
         if iy < top - 0.5 || iy + POP_ITEM > top + shown as f32 * POP_ITEM + 0.5 {
@@ -786,12 +849,19 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
         }
         let ink = if item.enabled { 1.0 } else { 0.45 };
         if item.current {
-            dots.push(
-                Shape::new(Kind::Fill, x + 30.0, iy + 25.0, 12.0, 12.0, 6.0).color(grey(1.0, ink)),
+            // beside the name: a row's middle, or its first line
+            let dy = if item.detail.is_empty() { 31.0 } else { 25.0 };
+            over.push(
+                Shape::new(Kind::Fill, x + 30.0, iy + dy, 12.0, 12.0, 6.0).color(grey(1.0, ink)),
             );
         }
         let tx = x + 58.0;
-        let max = POP_W - 58.0 - 30.0;
+        let mut max = POP_W - 58.0 - 30.0;
+        if let Some(on) = item.switch {
+            let right = x + POP_W - POP_PAD - 26.0;
+            super::settings_pane::switch(&mut over, on, right, iy + POP_ITEM * 0.5, ink);
+            max -= super::settings_pane::SWITCH_W + 20.0;
+        }
         if item.detail.is_empty() {
             fitted(
                 &mut l,
@@ -826,7 +896,7 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
             );
         }
     }
-    l.shapes.extend(dots);
+    l.shapes.extend(over);
     Some(l)
 }
 

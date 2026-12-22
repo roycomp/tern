@@ -945,6 +945,85 @@ fn ok_pauses_with_the_overlay_drawn_and_a_skip_draws_only_the_bar() {
 }
 
 #[test]
+fn a_subtitle_is_got_online_from_the_player_and_its_language_kept_for_the_next_file() {
+    use tern_api::settings::{SettingKey, SettingsId, SettingsRequest};
+    use tern_api::subtitles::{Language, Match, SubtitlesRequest, Timing};
+    let mut r = Rig::new();
+    r.core.send(
+        SettingsRequest::Set {
+            id: SettingsId(1),
+            key: SettingKey::new("library.opensubtitles_key"),
+            value: Value::Text("invented-key-123".into()),
+        }
+        .into(),
+    );
+    r.core.take_ready();
+    r.stock();
+    r.key(Key::Down);
+    r.key(Key::Select);
+    r.turn();
+    let e = r.core.started();
+    r.events(e);
+    let online = |r: &Rig| {
+        r.core
+            .requests()
+            .iter()
+            .filter(|q| matches!(q, Request::Subtitles(SubtitlesRequest::Find { .. })))
+            .count()
+    };
+    // the list (the opening's overlay is up still), its last row, the languages, French:
+    // only then is anything asked online
+    r.key(Key::Right);
+    r.key(Key::Select);
+    r.turn();
+    for _ in 0..8 {
+        r.key(Key::Down);
+    }
+    r.key(Key::Select);
+    let to = |r: &mut Rig, name: &str| {
+        for _ in 0..80 {
+            let p = r.front.home.playing.as_ref().expect("playing");
+            let q = p.popup.expect("the languages");
+            if p.items(q.kind)[q.focus].label == name {
+                return;
+            }
+            r.key(Key::Down);
+        }
+        panic!("no {name}");
+    };
+    to(&mut r, "French");
+    r.turn();
+    assert_eq!(online(&r), 0);
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(online(&r), 1);
+    let e = r
+        .core
+        .subtitles_found(Match::ThisFile, Timing::InTime, Some(4));
+    r.events(e);
+    r.turn();
+    let home = &r.front.home;
+    assert!(
+        home.toast
+            .as_ref()
+            .is_some_and(|t| t.text.starts_with("Subtitles on"))
+    );
+    assert!(home.playing.as_ref().is_some_and(|p| p.popup.is_none()));
+    // stopped and played again: French is the likeliest now
+    r.key(Key::Stop);
+    r.turn();
+    assert!(r.front.home.playing.is_none());
+    r.key(Key::Select);
+    r.turn();
+    let wanted = r.front.home.playing.as_ref().map(|p| &p.online.wanted);
+    assert_eq!(
+        wanted.and_then(|w| w.last.clone()),
+        Some(Language::new("fra", None))
+    );
+    assert_eq!(wanted.map(|w| w.titles.as_str()), Some("en-US"));
+}
+
+#[test]
 fn a_refused_power_request_is_said_and_the_smoothness_line_comes_every_ten_seconds() {
     let mut r = Rig::new();
     r.core

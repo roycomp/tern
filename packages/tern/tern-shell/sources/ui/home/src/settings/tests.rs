@@ -897,6 +897,58 @@ fn ok_on_a_key_opens_the_keyboard_masked_and_done_sets_it() {
 }
 
 #[test]
+fn opensubtitles_rows_stand_beside_the_other_keys_its_account_optional() {
+    let mut r = Rig::new();
+    let (key, user, password) = (
+        "library.opensubtitles_key",
+        "library.opensubtitles_user",
+        "library.opensubtitles_password",
+    );
+    r.go(words::place(key).0, &setting(key));
+    // right under TMDB's and MDBList's, each saying what it is for
+    let rows = r.rows();
+    let at = r.view.row;
+    let ids: Vec<&RowId> = rows[at - 2..at + 3].iter().map(|x| &x.id).collect();
+    let keys = [
+        "library.tmdb_key",
+        "library.mdblist_key",
+        key,
+        user,
+        password,
+    ];
+    assert_eq!(ids, keys.map(setting).iter().collect::<Vec<_>>());
+    assert!(rows[at..at + 3].iter().all(|x| x.value == "Not set"));
+    assert!(rows[at].note.contains("Get more subs") && rows[at].note.contains("phone"));
+    assert!(rows[at + 1].note.contains("Optional"));
+    // the key as the others: masked, set, its end shown
+    r.key(Nav::Ok);
+    type_in(&mut r, MADE_UP_KEY);
+    assert!(tap(&mut r, "Done").is_some());
+    assert!(r.focused().is_some_and(|x| x.value.starts_with("Set (")));
+    // the name as typed, though it reads as a language's code
+    r.key(Nav::Down);
+    r.key(Nav::Ok);
+    assert!(r.view.keyboard.as_ref().is_some_and(|e| !e.kb.mask));
+    type_in(&mut r, "eng");
+    tap(&mut r, "Done");
+    assert_eq!(r.focused().map(|x| x.value), Some("eng".to_string()));
+    // the password: characters a password has, none ever in the clear
+    r.key(Nav::Down);
+    r.key(Nav::Ok);
+    assert_eq!(r.view.note(&r.rows()), PASSWORD_NOTE);
+    assert_eq!(tap(&mut r, "Done"), None);
+    assert_eq!(r.toasts.last().map(String::as_str), Some(NO_PASSWORD_TYPED));
+    type_in(&mut r, "a!b");
+    let e = r.view.keyboard.as_ref().expect("the keyboard");
+    assert!(e.kb.shown().chars().all(|c| c == keyboard::DOT));
+    let Some(SettingsRequest::Set { key: k, value, .. }) = tap(&mut r, "Done") else {
+        panic!("not sent");
+    };
+    assert_eq!((k.as_str(), &value), (password, &Value::Text("a!b".into())));
+    assert_eq!(r.focused().map(|x| x.value), Some("Set".to_string()));
+}
+
+#[test]
 fn a_key_on_its_way_shows_as_set_never_as_its_text() {
     let mut r = Rig::new();
     let key = "library.mdblist_key";

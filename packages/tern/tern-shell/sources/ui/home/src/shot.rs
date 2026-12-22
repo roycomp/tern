@@ -247,6 +247,8 @@ pub enum Shot {
     SearchNoKey,
     /// The first-start wizard, or Settings' SSH rows (`SetupShot`).
     Setup(SetupShot),
+    /// Subtitles got online ([`subtitles::SubtitlesShot`]).
+    Subtitles(subtitles::SubtitlesShot),
 }
 
 /// Where `Shot::ArtRow` has the focus.
@@ -359,6 +361,9 @@ impl Shot {
     pub fn parse(s: &str) -> Option<Shot> {
         if let Some(v) = versions::VersionsShot::parse(s) {
             return Some(Shot::Versions(v));
+        }
+        if let Some(v) = subtitles::SubtitlesShot::parse(s) {
+            return Some(Shot::Subtitles(v));
         }
         // slide-<place>-<open|close>-<percent>
         if let Some(rest) = s.strip_prefix("slide-") {
@@ -1377,6 +1382,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::Search
         | Shot::SearchNoKey
         | Shot::Setup(_)
+        | Shot::Subtitles(_)
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -1755,7 +1761,8 @@ pub fn png(
         | Shot::ExploreDetailShow
         | Shot::Search
         | Shot::SearchNoKey
-        | Shot::Setup(_) => None,
+        | Shot::Setup(_)
+        | Shot::Subtitles(_) => None,
     };
     if let Some(make) = reference {
         let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
@@ -1857,7 +1864,8 @@ pub fn png(
         | Shot::ExploreDetailShow
         | Shot::Search
         | Shot::SearchNoKey
-        | Shot::Setup(_) => &[],
+        | Shot::Setup(_)
+        | Shot::Subtitles(_) => &[],
         Shot::ArtRow(RowAt::Last) => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::TopWindow) => &[Key::Down, Key::Down, Key::Right, Key::Up],
@@ -1980,6 +1988,11 @@ pub fn png(
             if let (Some(p), Some(ep)) = (home.playing.as_mut(), art_episodes(100, 1).get(1)) {
                 p.heading = crate::player::Heading::of(ep);
             }
+        }
+        Shot::Subtitles(subtitles::SubtitlesShot::Settings) => subtitles::settings(&mut home),
+        Shot::Subtitles(which) => {
+            now = play(&mut home, Shot::Playing, playback, now);
+            subtitles::show(&mut home, which, now);
         }
         Shot::Browser => browse(&mut home, now),
         Shot::Setup(which) => setup(&mut home, which, setup_session, now),
@@ -3042,6 +3055,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
     }
 }
 
+mod subtitles;
 #[cfg(test)]
 mod tests;
 mod versions;

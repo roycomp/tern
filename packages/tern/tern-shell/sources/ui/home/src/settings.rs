@@ -348,8 +348,9 @@ pub const KEY_NOTE: &str = "OK types the key focused, digits type themselves; Do
                             Back leaves it as it was";
 pub const TEXT_NOTE: &str = "OK types the key focused; Done keeps the text, Back leaves it as it \
                              was";
-/// Done on a key's keyboard with nothing typed.
+/// Done on a key's keyboard with nothing typed, and on a password's.
 pub const NOTHING_TYPED: &str = "Nothing typed: the key set is kept. Type one, or Cancel";
+pub const NO_PASSWORD_TYPED: &str = "Nothing typed: the password set is kept. Type one, or Cancel";
 /// Why the glass frost can't be changed.
 const FROST_FIXED: &str = "The glass frost is set by this box's configuration";
 
@@ -1825,7 +1826,7 @@ impl SettingsView {
                             // typed afresh: the key set is never shown
                             self.keyboard = Some(Entry {
                                 key: key.clone(),
-                                kb: Keyboard::new(keyboard::KEY, true, ""),
+                                kb: secret_keyboard(key),
                             });
                         }
                         return out;
@@ -2242,7 +2243,12 @@ impl SettingsView {
                 let text = text.trim();
                 if text.is_empty() {
                     // a stray Done never drops a working key: the keyboard stays
-                    out.toast = Some(NOTHING_TYPED.to_string());
+                    let why = if key == words::SUBS_PASSWORD {
+                        NO_PASSWORD_TYPED
+                    } else {
+                        NOTHING_TYPED
+                    };
+                    out.toast = Some(why.to_string());
                     return out;
                 }
                 out.ask = Some(Ask::Set {
@@ -2340,7 +2346,15 @@ impl SettingsView {
             return HOOK_NOTE.to_string();
         }
         match self.pane {
-            Pane::Rows if self.ssh_entry.is_some() => PASSWORD_NOTE.to_string(),
+            Pane::Rows
+                if self.ssh_entry.is_some()
+                    || self
+                        .keyboard
+                        .as_ref()
+                        .is_some_and(|e| e.key == words::SUBS_PASSWORD) =>
+            {
+                PASSWORD_NOTE.to_string()
+            }
             Pane::Rows if self.keyboard.as_ref().is_some_and(|e| e.kb.mask) => KEY_NOTE.to_string(),
             Pane::Rows if self.keyboard.is_some() => TEXT_NOTE.to_string(),
             Pane::Rows if self.adjust => ADJUSTING.to_string(),
@@ -2363,6 +2377,16 @@ pub fn press_of(nav: Nav) -> Press {
         Nav::Ok => Press::Ok,
         Nav::Back => Press::Back,
         Nav::Char(c) => Press::Char(c),
+    }
+}
+
+/// The keyboard for a secret: a service's key as they are written; a password with the
+/// characters one may have, not even its last one shown.
+fn secret_keyboard(key: &str) -> Keyboard {
+    if key == words::SUBS_PASSWORD {
+        Keyboard::new(keyboard::SOURCE, true, "").unrevealed()
+    } else {
+        Keyboard::new(keyboard::KEY, true, "")
     }
 }
 

@@ -210,6 +210,8 @@ fn playing(h: &mut Home) {
     }
 }
 
+mod online;
+
 /// White fills a bar's part done is drawn with, by width.
 fn fills(s: &Scene) -> Vec<f32> {
     s.shapes()
@@ -270,7 +272,14 @@ fn the_overlay_and_its_lists_fit_the_frame_at_1080p_and_scale_to_2160p() {
     playing(&mut h);
     h.key(Key::Select, false, NOW);
     // the facts on, then the audio list over them
-    for k in [Key::Right, Key::Select, Key::Left, Key::Left, Key::Left] {
+    for k in [
+        Key::Right,
+        Key::Right,
+        Key::Select,
+        Key::Left,
+        Key::Left,
+        Key::Left,
+    ] {
         h.key(k, false, NOW);
     }
     assert_eq!(

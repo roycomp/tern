@@ -12,6 +12,8 @@ use tern_api::{CoreEvent, Request};
 use super::*;
 use tern_api::fake::FakeCore;
 
+mod online;
+
 const START: Duration = Duration::from_secs(1000);
 /// The fake's film with chapters (13, ten minutes apart) and one audio track.
 const FILM: &str = "Film 2160p.mkv";
@@ -24,8 +26,9 @@ struct Rig {
     now: Duration,
     toasts: Vec<String>,
     ended: bool,
-    /// Every request the player made, oldest first.
+    /// Every request the player made, oldest first; those of the search online apart.
     asked: Vec<PlaybackRequest>,
+    online: Vec<SubtitlesRequest>,
 }
 
 impl Rig {
@@ -43,6 +46,7 @@ impl Rig {
             toasts: Vec::new(),
             ended: false,
             asked: Vec::new(),
+            online: Vec::new(),
         };
         r.send(vec![PlaybackRequest::Open { session, path }]);
         assert!(r.p.overlay_visible(r.now), "the overlay says it opens");
@@ -69,17 +73,35 @@ impl Rig {
         }
         self.ended |= out.ended;
         self.send(out.requests);
+        for q in out.subtitles {
+            self.online.push(q.clone());
+            self.core.send(Request::Subtitles(q));
+        }
+        let ready = self.core.take_ready();
+        self.deliver(ready);
     }
 
     fn deliver(&mut self, events: Vec<CoreEvent>) {
         for e in events {
-            if let CoreEvent::Playback(e) = e
-                && e.session() == self.p.session
-                && !self.ended
-            {
-                let out = self.p.on_event(e, self.now);
-                self.take(out);
+            if self.ended {
+                return;
             }
+            let out = match e {
+                CoreEvent::Playback(e) if e.session() == self.p.session => {
+                    self.p.on_event(e, self.now)
+                }
+                CoreEvent::Subtitles(e) => self.p.on_subtitles(e, self.now),
+                CoreEvent::Playback(_)
+                | CoreEvent::Input(_)
+                | CoreEvent::Tv(_)
+                | CoreEvent::Browse(_)
+                | CoreEvent::Settings(_)
+                | CoreEvent::Power(_)
+                | CoreEvent::Library(_)
+                | CoreEvent::Sources(_)
+                | CoreEvent::Setup(_) => continue,
+            };
+            self.take(out);
         }
     }
 
@@ -91,6 +113,18 @@ impl Rig {
     fn held(&mut self, k: Key) {
         let out = self.p.key(k, true, self.now);
         self.take(out);
+    }
+
+    /// A setting of the fake core's.
+    fn set(&mut self, key: &str, value: &str) {
+        self.core.send(Request::Settings(
+            tern_api::settings::SettingsRequest::Set {
+                id: tern_api::settings::SettingsId(1),
+                key: tern_api::settings::SettingKey::new(key),
+                value: tern_api::settings::Value::Text(value.into()),
+            },
+        ));
+        self.core.take_ready();
     }
 
     /// The clocks move on together; what timed out goes, the progress asked when due.
@@ -286,12 +320,9 @@ fn the_controls_are_audio_play_pause_subtitles_and_info_and_left_and_right_move_
         ]
     );
     let mut r = Rig::playing(FILM);
-    // one audio track and no subtitles: Audio shows what plays, Subtitles isn't there; no
-    // chapters button and no stop button, though the file has chapters
-    assert_eq!(
-        r.p.controls(),
-        vec![Control::Audio, Control::PlayPause, Control::Info]
-    );
+    // one audio track and no subtitles: Audio shows what plays, Subtitles gets some online;
+    // no chapters button and no stop button, though the file has chapters
+    assert_eq!(r.p.controls(), Control::ALL);
     r.key(Key::Select);
     assert_eq!(
         r.p.control,
@@ -299,6 +330,8 @@ fn the_controls_are_audio_play_pause_subtitles_and_info_and_left_and_right_move_
         "the focus starts in the middle"
     );
     let seeks = r.seeks().len();
+    r.key(Key::Right);
+    assert_eq!(r.p.control, Control::Subtitles);
     r.key(Key::Right);
     assert_eq!(r.p.control, Control::Info);
     r.held(Key::Right);
@@ -485,8 +518,9 @@ fn the_subtitles_list_has_off_first_and_each_choice_asks_the_core() {
     let items = r.p.items(ListKind::Subtitles);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels[..2], ["Off", "Forced only"]);
-    assert_eq!(items.len(), 5);
-    // the fake's default: forced only
+    assert_eq!(labels.last(), Some(&"Get more subs\u{2026}"));
+    assert_eq!(items.len(), 6);
+    // on what shows: the fake core starts a file on Forced only
     assert_eq!(r.p.popup.map(|p| p.focus), Some(1));
     r.key(Key::Up);
     r.key(Key::Select);
@@ -511,9 +545,9 @@ fn the_subtitles_list_has_off_first_and_each_choice_asks_the_core() {
     );
     // one Tern can't show: why, and nothing asked
     r.key(Key::Select);
-    for _ in 0..4 {
-        r.held(Key::Down);
-    }
+    r.held(Key::Down);
+    r.held(Key::Down);
+    assert_eq!(r.p.popup.map(|p| p.focus), Some(4));
     let asked = r.asked.len();
     r.key(Key::Select);
     assert_eq!(r.asked.len(), asked);
@@ -675,11 +709,15 @@ fn progress_is_asked_each_second_only_while_something_shows_it_playing() {
 
 #[test]
 fn every_key_is_safe_in_every_state() {
+    use tern_api::subtitles::Timing;
     let mut r = Rig::playing(TRACKS);
     for (i, a) in Key::ALL.iter().enumerate() {
         for b in Key::ALL.iter().skip(i % 7).step_by(5) {
             if r.ended {
                 r = Rig::playing(if i % 2 == 0 { FILM } else { TRACKS });
+                if i % 4 < 2 {
+                    r.set("library.opensubtitles_key", "invented-key-123");
+                }
             }
             r.key(*a);
             r.held(*b);
@@ -688,6 +726,15 @@ fn every_key_is_safe_in_every_state() {
             if let Some(p) = r.p.popup {
                 assert!(p.focus < r.p.items(p.kind).len().max(1));
             }
+            // a search asked by the keys ends one way or another
+            let events = match i % 3 {
+                0 => r
+                    .core
+                    .subtitles_found(Match::Likely, Timing::NotCompared, None),
+                1 => r.core.subtitles_mut().fail(FindError::NothingFound),
+                _ => Vec::new(),
+            };
+            r.deliver(events);
         }
     }
 }

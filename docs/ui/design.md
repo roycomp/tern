@@ -519,22 +519,53 @@ arranged them (2026-12-13):
   the progress bar: the position and the length after it ("41:12 / 2:11:07", the length
   dimmer) centred on the bar's middle, and "Ends at 22:34" ending at the bar's right end;
   then the bar; then the controls: Play/Pause in the frame's middle (icon and word), Audio
-  to its left and Subtitles to its right (as wide as each other, those the file has; the
-  others keep their places), and a small round Info (an "i") at the bar's right end. No
-  chapters button and no stop button: Up/Down still step chapters, Stop and Back still
+  to its left (when the file has any) and Subtitles to its right (always, once the file is
+  open: with none of its own the list still offers to get some; ADR-0021), as wide as each
+  other, the others keeping their places, and a small round Info (an "i") at the bar's right
+  end. No chapters button and no stop button: Up/Down still step chapters, Stop and Back still
   stop. Left/Right move along the controls; OK acts; Audio and Subtitles open a list above
   the button (Up/Down move, OK chooses, Back closes; what plays is marked with a dot, what
-  can't play is dimmed and says why). Subtitles' list starts with Off, then Forced only,
-  then each track. Choosing applies through the core and the overlay follows its answer.
+  can't play is dimmed and says why). Subtitles' list is below. Choosing applies through the
+  core and the overlay follows its answer.
   The remote's audio and subtitle keys (green, yellow) step the tracks and show the overlay
   on that button. While opening, "Opening…" stands where the position goes.
+- **The Subtitles list** (ADR-0021, 2026-12-22; `player/online.rs`): Off, Forced only, the
+  file's tracks, the files beside it, those got online, and last **Get more subs…**. **Off is
+  the default: nothing shows, forced ones neither, until the person picks some**, and nothing
+  is searched for online before a language is picked. A row's detail tells where a track is
+  from: its format, "beside the file", or "Got online" and the release it was made for. The
+  list opens on what is on, or on Get more subs… when the file has no subtitles, so there OK,
+  OK, OK gets them.
+  - **The languages** (OK on Get more subs…; the same panel, scrolled as the other lists): a
+    **Forced only** switch first, then the languages the person prefers (the settings'), then
+    the likeliest if it isn't one of them, then the rest by name. The focus is on the
+    likeliest: the one last got since Home started, else the first preferred, else the titles'
+    language, else English. A language with variants names its country ("Portuguese
+    (Brazil)"); one a subtitle was got in already says "Got one: this gets another". Back
+    returns to the list.
+  - **A search** says its step in the panel ("Searching…", "Downloading…", "Checking that it
+    fits…", under each "Back cancels") while the film plays on; no other key does anything.
+  - **Found:** a subtitle made for the file or its release, or timed to it, closes the panel
+    with a message ("Subtitles on, made for this file"). One only likely this film's is on
+    too, but the panel says so, that picking the language again gets another, and how many
+    downloads are left today, with **Keep it** (focused) and **Get another**; it closes itself
+    after 10 s.
+  - **Not found:** the reason in a few words, a line on what to do, and the rows that help
+    (Another language, Try again, Close), for each reason the core has: no key or one refused,
+    an account needed or refused (each with where to set it: Settings > Media > Library, or
+    the phone page of the Setup wizard), the day's limit and when it ends, none in the
+    language (or no forced ones), every one tried, none that fits, no network, the service
+    failing, the file unreadable.
+- **A list's panel** has a nearly opaque body (0.97; 0.86 until 2026-12-22, when the times
+  under it showed beside a short row's words), and the dot stands level with a row's name.
 - **The Info panel:** OK on Info shows (and again hides) a glass panel above the bottom one
   with the file's facts: the chapter ("Chapter 5 of 13"), then two columns (video: codec,
   size, rate, depth, HDR kind; audio: language, format, channels, passed through or decoded
   and why; subtitles | the TV's mode; the decoder; the frames shown, dropped and repeated,
   A/V). Info is lit a little while it shows. It keeps the overlay up while playing, as a
   list does; it is off each time the overlay comes up again.
-- **Back** closes a list, then the Info panel, then the overlay; with nothing up it stops the
+- **Back** cancels a subtitle search, goes from the languages to the Subtitles list, closes a
+  list, then the Info panel, then the overlay; with nothing up it stops the
   file and Home is back where it was. Stop stops at once.
 - **Messages** at the top of the frame: why a file stopped (the TV's standby, another input,
   a mode the TV no longer takes), why it couldn't play, a fallback (no sound, SDR, the TV's
@@ -718,6 +749,14 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
     or Remove; Back closes".
   - The `›` of "Settings › General" isn't among the baked glyphs: these lines say
     "Settings > General" (2026-12-18).
+- **OpenSubtitles.com's key and account** (Media, Library, after MDBList's key; ADR-0021):
+  **OpenSubtitles key**, **OpenSubtitles user name** and **OpenSubtitles password**, the last
+  two optional (more downloads a day). The key and the password show as the other keys do and
+  are typed on the keyboard masked, or on the phone page; the password's keyboard has a
+  source's layout and never shows a character, and the line under the rows points to the
+  phone for characters it lacks. The user name shows as typed, or "Not set". The line on
+  Player's Subtitles row says what Off means: "none, forced ones neither, until you pick some
+  in the player".
 - **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
   gives them, never the key. No notice or credit of TMDB's or MDBList's is shown anywhere
   in the UI (the user, 2026-12-17): the credit is kept in the source, at the top of
@@ -1133,6 +1172,9 @@ Two candidates, off in what ships (`AUDIT_CANDIDATE`), to be measured on the box
   is read as the position (not the time of day, which the clock bar has): to confirm. A
   The chapter list is gone with its
   button (Up/Down step chapters).
+- **Subtitles online** (2026-12-22): a file with more than three subtitle tracks has Get more
+  subs… below the fold (six rows show, and a list gives no hint of more): put it higher, or
+  open the list on it? A likely match closing itself after 10 s: to confirm on the TV.
 - **Settings:** whether the old settings should stay listed under Inactive. Removing a
   service's key from Home (the core takes an empty text for none; Done with nothing typed
   doesn't send it): a "Remove key" item, or not at all? Typing letters from a USB keyboard

@@ -44,8 +44,14 @@ use tern_api::playback::tracks::{
     AudioState, Playable, SubtitleMode, SubtitleSelection, SubtitleState, TrackId,
 };
 use tern_api::playback::{ChapterStep, PlaybackEvent, PlaybackRequest, SessionId};
+use tern_api::subtitles::{
+    FindError, KeyState, Language, Match, Shown, SubtitlesEvent, SubtitlesRequest,
+};
 
+pub mod online;
 pub mod words;
+
+use online::{Ended, Online, Page, Trouble};
 
 /// The overlay stays this long after the last key while the file plays.
 pub const OVERLAY_FOR: Duration = Duration::from_secs(5);
@@ -152,15 +158,6 @@ impl Control {
             Control::Info => 3,
         }
     }
-
-    /// The list it opens.
-    fn list(self) -> Option<ListKind> {
-        match self {
-            Control::Audio => Some(ListKind::Audio),
-            Control::Subtitles => Some(ListKind::Subtitles),
-            Control::PlayPause | Control::Info => None,
-        }
-    }
 }
 
 /// A list over the overlay.
@@ -168,20 +165,17 @@ impl Control {
 pub enum ListKind {
     Audio,
     Subtitles,
+    /// The languages subtitles are got online in, opened from the subtitles' last row.
+    Languages,
+    /// How getting one goes, or went, and what can be done about it.
+    Getting,
 }
 
 impl ListKind {
-    pub fn title(self) -> &'static str {
-        match self {
-            ListKind::Audio => "Audio",
-            ListKind::Subtitles => "Subtitles",
-        }
-    }
-
     pub fn control(self) -> Control {
         match self {
             ListKind::Audio => Control::Audio,
-            ListKind::Subtitles => Control::Subtitles,
+            ListKind::Subtitles | ListKind::Languages | ListKind::Getting => Control::Subtitles,
         }
     }
 }
@@ -200,6 +194,18 @@ pub enum Pick {
     SubtitlesOff,
     SubtitlesForced,
     Subtitles(TrackId),
+    /// "Get more subs…": the languages.
+    GetMore,
+    /// The languages' switch: the forced ones only, or every line.
+    ForcedSwitch,
+    /// A language (its place in the languages): one is got.
+    Language(usize),
+    /// The last search again: the next best one.
+    Again,
+    /// Back to the languages.
+    Languages,
+    /// The panel goes, what plays as it is.
+    Close,
 }
 
 /// An item of a list, as shown.
@@ -213,7 +219,24 @@ pub struct Item {
     pub enabled: bool,
     /// Why not, when it can't.
     pub why_not: Option<String>,
+    /// A switch at its right end, on or off.
+    pub switch: Option<bool>,
     pub pick: Pick,
+}
+
+impl Item {
+    /// One that can be chosen, with its name alone.
+    pub fn plain(label: &str, pick: Pick) -> Item {
+        Item {
+            label: label.to_string(),
+            detail: String::new(),
+            current: false,
+            enabled: true,
+            why_not: None,
+            switch: None,
+            pick,
+        }
+    }
 }
 
 /// A skip: a seek's distance, or a chapter step.
@@ -238,6 +261,8 @@ struct Skips {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Out {
     pub requests: Vec<PlaybackRequest>,
+    /// Asked of the search for subtitles online.
+    pub subtitles: Vec<SubtitlesRequest>,
     pub toast: Option<String>,
     /// The session is over (Home shows again).
     pub ended: bool,
@@ -247,6 +272,13 @@ impl Out {
     fn ask(r: PlaybackRequest) -> Out {
         Out {
             requests: vec![r],
+            ..Out::default()
+        }
+    }
+
+    fn ask_online(r: SubtitlesRequest) -> Out {
+        Out {
+            subtitles: vec![r],
             ..Out::default()
         }
     }
@@ -278,6 +310,8 @@ pub struct Player {
     /// The overlay's focused control.
     pub control: Control,
     pub popup: Option<Popup>,
+    /// Subtitles got online for this file.
+    pub online: Online,
     /// The file's facts show over the overlay (Info toggles them).
     pub info: bool,
     bar_from: Option<Duration>,
@@ -303,6 +337,7 @@ impl Player {
             overlay_from: now,
             control: Control::PlayPause,
             popup: None,
+            online: Online::new(session),
             info: false,
             bar_from: None,
             bar_chapter: false,
@@ -392,7 +427,8 @@ impl Player {
         }
     }
 
-    /// The overlay's controls for this file: those it has something for.
+    /// The overlay's controls for this file: Audio when it has any, Subtitles once the core
+    /// has read it (a file without any can still get one online).
     pub fn controls(&self) -> Vec<Control> {
         let m = self.facts.media.as_deref();
         Control::ALL
@@ -400,7 +436,7 @@ impl Player {
             .filter(|c| match c {
                 Control::PlayPause | Control::Info => true,
                 Control::Audio => m.is_some_and(|m| !m.audio.is_empty()),
-                Control::Subtitles => m.is_some_and(|m| !m.subtitles.is_empty()),
+                Control::Subtitles => m.is_some(),
             })
             .collect()
     }
@@ -424,6 +460,7 @@ impl Player {
                             current: playing == Some(t.id),
                             enabled: !matches!(t.playable, Playable::No { .. }),
                             why_not,
+                            switch: None,
                             pick: Pick::Audio(t.id),
                         }
                     })
@@ -433,20 +470,13 @@ impl Player {
                 let sel = self.facts.subtitles.map(|s| s.selection);
                 let mut out = vec![
                     Item {
-                        label: "Off".to_string(),
-                        detail: String::new(),
                         current: sel == Some(SubtitleSelection::Off),
-                        enabled: true,
-                        why_not: None,
-                        pick: Pick::SubtitlesOff,
+                        ..Item::plain("Off", Pick::SubtitlesOff)
                     },
                     Item {
-                        label: "Forced only".to_string(),
                         detail: "Signs and foreign parts, in the audio's language".to_string(),
                         current: matches!(sel, Some(SubtitleSelection::Forced(_))),
-                        enabled: true,
-                        why_not: None,
-                        pick: Pick::SubtitlesForced,
+                        ..Item::plain("Forced only", Pick::SubtitlesForced)
                     },
                 ];
                 out.extend(m.subtitles.iter().map(|t| {
@@ -458,11 +488,34 @@ impl Player {
                         enabled: t.playable,
                         why_not: (!t.playable)
                             .then(|| "Tern can't show this subtitle format".to_string()),
+                        switch: None,
                         pick: Pick::Subtitles(t.id),
                     }
                 }));
+                out.push(self.online.row());
                 out
             }
+            ListKind::Languages => self.online.languages_items(&m.subtitles),
+            ListKind::Getting => self.online.page_items(),
+        }
+    }
+
+    /// An open list's title.
+    pub fn list_title(&self, kind: ListKind) -> String {
+        match kind {
+            ListKind::Audio => "Audio".to_string(),
+            ListKind::Subtitles => "Subtitles".to_string(),
+            ListKind::Languages => online::words::GET_MORE_TITLE.to_string(),
+            ListKind::Getting => self.online.page_title(),
+        }
+    }
+
+    /// What a list says over its items: how getting a subtitle goes or went (a line, and
+    /// more under it); none for a plain list.
+    pub fn list_words(&self, kind: ListKind) -> Option<(String, String)> {
+        match kind {
+            ListKind::Getting => Some(self.online.page_words(self.heading.line.is_some())),
+            ListKind::Audio | ListKind::Subtitles | ListKind::Languages => None,
         }
     }
 
@@ -569,10 +622,14 @@ impl Player {
         }
     }
 
-    /// A key with a list open: Up and Down move, OK chooses, Back closes it; the transport
-    /// keys keep their meaning.
+    /// A key with a list open: Up and Down move, OK chooses, Back closes it (the languages go
+    /// back to the subtitles, how a search goes or went to the languages); the transport keys
+    /// keep their meaning.
     fn key_list(&mut self, key: Key, repeat: bool, p: Popup, now: Duration) -> Out {
         self.overlay_from = now;
+        if let Some(t) = &mut self.online.until {
+            *t = now + online::LIKELY_FOR;
+        }
         if repeat && !held_acts(key) {
             return Out::default();
         }
@@ -597,10 +654,19 @@ impl Player {
             Key::SkipBackward => self.skip(Skip::By(-SEEK_BIG_MS), repeat, now),
             Key::SkipForward => self.skip(Skip::By(SEEK_BIG_MS), repeat, now),
             Key::Select => self.choose(p),
-            Key::Back | Key::Exit | Key::Left | Key::Right => {
-                self.popup = None;
-                Out::default()
-            }
+            Key::Back | Key::Exit | Key::Left | Key::Right => match p.kind {
+                ListKind::Audio | ListKind::Subtitles => {
+                    self.popup = None;
+                    Out::default()
+                }
+                // Right leads nowhere from them
+                ListKind::Languages | ListKind::Getting if key == Key::Right => Out::default(),
+                ListKind::Languages => {
+                    self.open_tracks(true);
+                    Out::default()
+                }
+                ListKind::Getting => self.back_from_page(key),
+            },
             Key::PlayPause => self.toggle(),
             Key::Pause => Out::ask(PlaybackRequest::Pause {
                 session: self.session,
@@ -663,19 +729,209 @@ impl Player {
                 self.info = !self.info;
                 Out::default()
             }
-            Control::Audio | Control::Subtitles => {
-                let Some(kind) = c.list() else {
-                    return Out::default();
-                };
-                let items = self.items(kind);
+            Control::Audio => {
+                let items = self.items(ListKind::Audio);
                 let focus = items.iter().position(|i| i.current).unwrap_or(0);
-                self.popup = Some(Popup { kind, focus });
+                self.open_list(ListKind::Audio, focus);
+                Out::default()
+            }
+            Control::Subtitles => {
+                self.open_tracks(false);
+                Out::ask_online(self.online.ask_offer())
+            }
+        }
+    }
+
+    fn open_list(&mut self, kind: ListKind, focus: usize) {
+        self.popup = Some(Popup { kind, focus });
+    }
+
+    /// The subtitles' list, on what shows; on its last row ("Get more subs…") when the file
+    /// has none, or `on_last`.
+    fn open_tracks(&mut self, on_last: bool) {
+        let items = self.items(ListKind::Subtitles);
+        let last = items.len().saturating_sub(1);
+        let none = self
+            .facts
+            .media
+            .as_deref()
+            .is_some_and(|m| m.subtitles.is_empty());
+        let focus = if on_last || none {
+            last
+        } else {
+            items.iter().position(|i| i.current).unwrap_or(0)
+        };
+        self.open_list(ListKind::Subtitles, focus);
+    }
+
+    // --- subtitles online ---
+
+    /// "Get more subs…": the languages, on the likeliest; without a key, what is missing.
+    /// Before the core's offer came (it is asked as the list opens), they open with it.
+    fn get_more(&mut self) -> Out {
+        match self.online.key() {
+            None => {
+                self.online.waiting = true;
+                Out::ask_online(self.online.ask_offer())
+            }
+            Some(KeyState::Missing) => {
+                self.say_page(Page::Trouble(Trouble::Find(FindError::NoKey)));
+                Out::default()
+            }
+            Some(KeyState::Set | KeyState::Refused) => {
+                self.online.list_languages();
+                self.open_list(ListKind::Languages, self.online.likeliest_item());
                 Out::default()
             }
         }
     }
 
-    /// OK on a list's item: chosen through the core; the list closes, the overlay stays.
+    /// The panel says how a search went.
+    fn say_page(&mut self, page: Page) {
+        self.online.page = page;
+        self.open_list(ListKind::Getting, 0);
+    }
+
+    fn get(&mut self, language: Language) -> Out {
+        let ask = self.online.find(language);
+        self.open_list(ListKind::Getting, 0);
+        Out::ask_online(ask)
+    }
+
+    /// The languages again, on the one last searched in.
+    fn languages_again(&mut self) {
+        self.online.until = None;
+        self.online.list_languages();
+        self.open_list(ListKind::Languages, self.online.searched_item());
+    }
+
+    /// Back (or Left) where the panel says how a search goes or went: a running one is given
+    /// up (Back's only), then the languages; from a likely match the panel goes, and from a
+    /// missing key the subtitles' list shows again.
+    fn back_from_page(&mut self, key: Key) -> Out {
+        match self.online.page {
+            Page::Working(_) if key == Key::Left => Out::default(),
+            Page::Working(_) => {
+                let cancel = self.online.cancel();
+                self.languages_again();
+                Out {
+                    subtitles: cancel.into_iter().collect(),
+                    ..Out::default()
+                }
+            }
+            Page::Likely { .. } => {
+                self.close_page();
+                Out::default()
+            }
+            Page::Trouble(Trouble::Find(FindError::NoKey)) => {
+                self.open_tracks(true);
+                Out::default()
+            }
+            Page::Trouble(_) => {
+                self.languages_again();
+                Out::default()
+            }
+        }
+    }
+
+    /// The panel goes from what it said of a search.
+    fn close_page(&mut self) {
+        self.online.until = None;
+        self.popup = None;
+    }
+
+    /// Whether the panel shows how a search goes or went.
+    fn on_page(&self) -> bool {
+        self.popup.is_some_and(|p| p.kind == ListKind::Getting)
+    }
+
+    /// What the core tells of subtitles online (the caller checks that it is this file's).
+    pub fn on_subtitles(&mut self, e: SubtitlesEvent, now: Duration) -> Out {
+        match e {
+            SubtitlesEvent::Offer { id, offer } => {
+                if self.online.offered(id, offer) && std::mem::take(&mut self.online.waiting) {
+                    let on_tracks = self.popup.is_some_and(|p| p.kind == ListKind::Subtitles);
+                    if on_tracks {
+                        return self.get_more();
+                    }
+                }
+                Out::default()
+            }
+            SubtitlesEvent::Step { id, step } => {
+                self.online.step(id, step);
+                Out::default()
+            }
+            SubtitlesEvent::Found { id, result, .. } => match (self.online.ended(id), result) {
+                (Ended::Old, _) | (Ended::GivenUp, Err(_)) => Out::default(),
+                // found before the cancel came: it is on
+                (Ended::GivenUp, Ok(s)) => {
+                    self.online.got();
+                    Out::say(online::words::shown(s.matched, s.timing))
+                }
+                (Ended::Shown, Ok(s)) => self.got(s, now),
+                (Ended::Shown, Err(e)) => self.not_got(Trouble::Find(e)),
+            },
+            SubtitlesEvent::Refused { request, refusal } => match request {
+                SubtitlesRequest::Offer { id } => {
+                    if self.online.offer_refused(id) && std::mem::take(&mut self.online.waiting) {
+                        return Out::say("Tern is busy: try again in a moment");
+                    }
+                    Out::default()
+                }
+                SubtitlesRequest::Find { id, .. } => match self.online.ended(id) {
+                    Ended::Old | Ended::GivenUp => Out::default(),
+                    Ended::Shown => match online::refused(refusal) {
+                        Some(t) => self.not_got(t),
+                        None => {
+                            self.close_page();
+                            Out::default()
+                        }
+                    },
+                },
+                // the search goes on, and its end shows nothing
+                SubtitlesRequest::Cancel { .. } => Out::default(),
+            },
+        }
+    }
+
+    /// A subtitle got and on the screen: surely this file's, the panel goes and a message
+    /// says so; only likely, the panel says it, for a while.
+    fn got(&mut self, s: Shown, now: Duration) -> Out {
+        self.online.got();
+        self.overlay_from = now;
+        match s.matched {
+            Match::Likely => {
+                self.say_page(Page::Likely {
+                    timing: s.timing,
+                    left_today: s.left_today,
+                });
+                self.online.until = Some(now + online::LIKELY_FOR);
+                Out::default()
+            }
+            Match::SameRelease | Match::ThisFile => {
+                self.close_page();
+                Out::say(online::words::shown(s.matched, s.timing))
+            }
+        }
+    }
+
+    /// No subtitle: why. The offer is asked again, which then says whether it was the key or
+    /// the account.
+    fn not_got(&mut self, t: Trouble) -> Out {
+        match t {
+            Trouble::Find(FindError::Cancelled | FindError::SessionOver) => {
+                self.close_page();
+                Out::default()
+            }
+            Trouble::Find(_) | Trouble::Busy | Trouble::NoSuchLanguage => {
+                self.say_page(Page::Trouble(t));
+                Out::ask_online(self.online.ask_offer())
+            }
+        }
+    }
+
+    /// OK on a list's item: chosen through the core; the list closes, the overlay stays. A
+    /// subtitle online goes on in the same panel.
     fn choose(&mut self, p: Popup) -> Out {
         let items = self.items(p.kind);
         let Some(item) = items.get(p.focus) else {
@@ -687,6 +943,37 @@ impl Player {
                     .clone()
                     .unwrap_or_else(|| "That can't be chosen here".to_string()),
             );
+        }
+        match item.pick {
+            Pick::GetMore => return self.get_more(),
+            Pick::ForcedSwitch => {
+                self.online.toggle_forced();
+                return Out::default();
+            }
+            Pick::Language(i) => {
+                return match self.online.language(i) {
+                    Some(l) => self.get(l),
+                    None => Out::default(),
+                };
+            }
+            Pick::Again => {
+                return match self.online.again() {
+                    Some(ask) => {
+                        self.open_list(ListKind::Getting, 0);
+                        Out::ask_online(ask)
+                    }
+                    None => Out::default(),
+                };
+            }
+            Pick::Languages => {
+                self.languages_again();
+                return Out::default();
+            }
+            Pick::Close => {
+                self.close_page();
+                return Out::default();
+            }
+            Pick::Audio(_) | Pick::Subtitles(_) | Pick::SubtitlesOff | Pick::SubtitlesForced => {}
         }
         self.popup = None;
         let session = self.session;
@@ -704,6 +991,12 @@ impl Player {
                 session,
                 mode: SubtitleMode::ForcedOnly,
             }),
+            Pick::GetMore
+            | Pick::ForcedSwitch
+            | Pick::Language(_)
+            | Pick::Again
+            | Pick::Languages
+            | Pick::Close => Out::default(),
         }
     }
 
@@ -723,8 +1016,8 @@ impl Player {
             requests: vec![PlaybackRequest::Stop {
                 session: self.session,
             }],
-            toast: None,
             ended: true,
+            ..Out::default()
         }
     }
 
@@ -831,21 +1124,21 @@ impl Player {
             }
             PlaybackEvent::Ended { end, .. } => {
                 return Out {
-                    requests: Vec::new(),
                     toast: words::end_message(&self.title, end),
                     ended: true,
+                    ..Out::default()
                 };
             }
             PlaybackEvent::Refused { request, refusal } => match request {
                 PlaybackRequest::Open { .. } => {
                     return Out {
-                        requests: Vec::new(),
                         toast: Some(format!(
                             "Couldn't play {}: {}",
                             self.title,
                             words::refusal(refusal)
                         )),
                         ended: true,
+                        ..Out::default()
                     };
                 }
                 PlaybackRequest::SeekBy { millis, .. } => self.skip_refused(Some(millis), now),
@@ -910,6 +1203,15 @@ impl Player {
     /// moved the clock, and every [`SAMPLE_EVERY`] while something shows the file playing.
     pub fn tick(&mut self, now: Duration) -> (bool, Vec<PlaybackRequest>) {
         let mut changed = false;
+        if self.online.until.is_some_and(|t| now >= t) {
+            // said long enough: the panel goes, the overlay as after a key
+            if self.on_page() {
+                self.popup = None;
+                self.overlay_from = now;
+                changed = true;
+            }
+            self.online.until = None;
+        }
         if self.overlay_open && !self.overlay_visible(now) {
             self.close_overlay();
             changed = true;
@@ -956,6 +1258,9 @@ impl Player {
         let mut next: Option<Duration> = None;
         let mut consider = |t: Duration| next = Some(next.map_or(t, |n: Duration| n.min(t)));
         if let Some(t) = self.settle {
+            consider(t.max(now));
+        }
+        if let Some(t) = self.online.until {
             consider(t.max(now));
         }
         let overlay = self.overlay_visible(now);
