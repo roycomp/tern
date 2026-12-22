@@ -544,7 +544,8 @@ arranged them (2026-12-13):
     (Brazil)"); one a subtitle was got in already says "Got one: this gets another". Back
     returns to the list.
   - **A search** says its step in the panel ("Searching…", "Downloading…", "Checking that it
-    fits…", under each "Back cancels") while the film plays on; no other key does anything.
+    fits…", under each "Back cancels") while the film plays on: OK and the arrows do nothing, the play,
+    skip and Stop keys keep their meaning.
   - **Found:** a subtitle made for the file or its release, or timed to it, closes the panel
     with a message ("Subtitles on, made for this file"). One only likely this film's is on
     too, but the panel says so, that picking the language again gets another, and how many
