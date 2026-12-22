@@ -354,3 +354,10 @@ registration vs typed by the user; a listening port on the box.
 - Fonts still cover Latin, Greek, Cyrillic and Hebrew only: a subtitle in Arabic, Chinese, Japanese, Korean,
   Thai or an Indic script can be found and will not show right.
 - `cuetimes` reads Matroska only; an MP4 is checked by its length alone.
+
+## Left from the review of 73e0e1f (2026-12-22, minor)
+
+- tern-wireguard: rules that go are deleted in no set order (a few ms); when `ip` itself fails, a small public
+  LAN leaves the table until the next look (a private one is never touched).
+- private-check looks at no commit date's UTC offset: all are +0000 so far; one made in summer time or
+  elsewhere would show a time zone.

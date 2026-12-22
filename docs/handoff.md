@@ -20,23 +20,28 @@ on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is bu
 
 ## Waiting on the user
 
+- **An OpenSubtitles.com key** (`TERN_OPENSUBTITLES_KEY` in `build-options`, Settings or the phone page):
+  the first real search. What it has to settle: [considerations.md](considerations.md), "Subtitles found
+  online".
+- **An image on the new LibreELEC.** The update gate refuses it, as the kernel differs (6.18.66 to 6.18.68):
+  only the user can pass it, by `pi.sh update --force` at a terminal. Best with someone beside the box.
 - **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
-  through the tunnel, the clock, up again after a reboot.
+  through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) aren't in v0.1.
 - **Settings' page turn** `once` (off): are its pictures right, and may an audit image measure it?
 - **The wizard's TV turn:** one pane that stays, only its content changing?
-- Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out.
+- Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out; fonts for
+  Arabic, Chinese, Japanese, Korean, Thai and Indic subtitles.
 
 ## Before a push
 
 `tools/tern/private-check.py` runs before every push from this clone (`install` puts it there; a new clone
-needs it again) and stops one that holds anything private: the values of `build-options`, the terms in the
-gitignored `docs/private-terms.txt`, keys, addresses. Add a term there when something private comes up.
+needs it again; `git push --no-verify` goes past it). It stops a push that holds anything private: the values
+of `build-options`, the terms in the gitignored `docs/private-terms.txt`, keys, addresses. Add a term there
+when something private comes up.
 
 ## Reviews
 
-Last reviewed: c25aa66 (2026-12-22: 0 must, 4 should, 9 nits). Open from it, both small, in
-[considerations.md](considerations.md): the nftables table emptied in place isn't noticed; a failed `wg
-show` can keep "connected" for up to 3 minutes.
+Last reviewed: 73e0e1f (2026-12-22: 0 must, 10 should, 13 nits; all ten settled).
 
 ## How the work is done
 

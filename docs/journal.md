@@ -3561,3 +3561,16 @@ that `tern-api`'s new variants need to compile.
   lists over the video nearly opaque, fading at the edge where they go on.
 - Host tests pass; not yet tried against the live service (it needs a key) or on the Pi, the VobSub pictures
   least of all.
+
+## 2026-12-22 — The review of 73e0e1f
+
+- tern-reviewer over c25aa66..73e0e1f, 29 commits: 0 must, 10 should, 13 nits; no case found that cuts the
+  LAN or SSH, no leak, nothing private.
+- private-check.py: a term broken over two lines, a value with a comment after it, each share or host of a
+  list, any e-mail address but no-reply, example and upstream ones, files git calls binary and the remote
+  ref's name are looked at now. 12 tests; all commits checked again: the only finding is an upstream author's
+  address in a patch's context, public already.
+- e2728d3 holds the API and what the core and Home needed to compile with it, against ADR-0011's one side per
+  commit; 1846ae3 and 73e0e1f a UI test file each. Recorded as exceptions, not rewritten.
+- The update gate refuses an image whose kernel differs from the running one, so the first image on the new
+  LibreELEC is the user's to force.
