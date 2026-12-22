@@ -3576,3 +3576,6 @@ that `tern-api`'s new variants need to compile.
   LibreELEC is the user's to force.
 - 8ec5f00: the subtitle parsers' overflows and the VobSub reader's stall (S5, S6, S8, S9). A `.sub` with more
   than 8 pictures in a row missing stops until the next seek, with 64 until its track is picked again.
+- LibreELEC's new pin: LLVM 23.1.8 and `tern-shell` (at 8ec5f00, `TERN_UI` unset: Home) build on it; 2150 tests
+  pass, target-check and pkgcheck are clean, every library and symbol the program needs is there. No image
+  built; nothing of it has run on the Pi.
