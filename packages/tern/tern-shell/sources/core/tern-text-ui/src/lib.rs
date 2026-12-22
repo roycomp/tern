@@ -41,6 +41,7 @@ pub mod library;
 pub mod media;
 pub mod settings;
 pub mod snapshot;
+pub mod subtitles;
 pub mod transfer;
 pub mod view;
 

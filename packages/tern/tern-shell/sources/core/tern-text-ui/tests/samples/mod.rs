@@ -14,6 +14,8 @@ use tern_api::display::Mode;
 use tern_api::fake::{FakeCore, FakeTv, OPEN_TIME};
 use tern_api::input::{InputEvent, Key, KeyState};
 use tern_api::playback::status::Monotonic;
+use tern_api::settings::{SettingsId, SettingsRequest, Value};
+use tern_api::subtitles::{Match, Timing};
 use tern_api::{CoreEvent, Request};
 
 use tern_text_ui::app::App;
@@ -307,7 +309,47 @@ pub fn scenes() -> Vec<Scene> {
         behind: Behind::Video,
         pq: true,
     });
+    out.extend(subtitle_scenes(&mut app, &mut fakes, later));
     out
+}
+
+/// The subtitles' list over the film, one got online shown, and the languages.
+fn subtitle_scenes(app: &mut App, fakes: &mut Fakes, now: Duration) -> Vec<Scene> {
+    fakes.core.send(
+        SettingsRequest::Set {
+            id: SettingsId(9_000),
+            key: "library.opensubtitles_key".into(),
+            value: Value::Text("inventedKEY".into()),
+        }
+        .into(),
+    );
+    let set = fakes.core.take_ready();
+    fakes.tell(app, set, now);
+    press(app, fakes, Key::Blue, now);
+    press(app, fakes, Key::PageDown, now);
+    press(app, fakes, Key::Select, now);
+    let languages = Scene {
+        name: "subtitles-languages",
+        view: View::build(app, now),
+        behind: Behind::Video,
+        pq: false,
+    };
+    press(app, fakes, Key::Select, now);
+    let timing = Timing::Corrected {
+        shift_millis: 1_200,
+        rate: false,
+    };
+    let found = fakes
+        .core
+        .subtitles_found(Match::SameRelease, timing, Some(17));
+    fakes.tell(app, found, now);
+    let list = Scene {
+        name: "subtitles",
+        view: View::build(app, now),
+        behind: Behind::Video,
+        pq: false,
+    };
+    vec![languages, list]
 }
 
 /// The library, from the top list's row below the places: its menu, and Films · Resume

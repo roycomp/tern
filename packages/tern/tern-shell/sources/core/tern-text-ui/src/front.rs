@@ -230,6 +230,7 @@ fn describe(view: &View) -> String {
         View::Playback(None) => "playback, overlay hidden (UI plane off)".to_string(),
         // once as it comes up, not at each second it shows
         View::Bar(_) => "playback bar".to_string(),
+        View::Subtitles(v) => format!("\"{}\" over the video", v.title),
         View::Settings(v) => format!("settings \"{}\"", v.title),
     }
 }

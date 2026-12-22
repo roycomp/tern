@@ -176,7 +176,17 @@ impl Shadow {
 pub fn draw(view: &View, canvas: &mut Canvas<'_>) {
     let layout = Layout::new(canvas.width(), canvas.height());
     match view {
-        View::Files(files) => draw_files(files, canvas, &layout),
+        View::Files(files) => {
+            let all = Rect::new(0, 0, layout.width, layout.height);
+            canvas.fill_rect(all, Paint::grey(BG));
+            draw_files(files, canvas, &layout);
+        }
+        View::Subtitles(list) => {
+            canvas.clear();
+            let all = Rect::new(0, 0, layout.width, layout.height);
+            canvas.fill_rect(all, Paint::with_alpha(0, LIST_GLASS));
+            draw_files(list, canvas, &layout);
+        }
         View::Settings(settings) => draw_settings(settings, canvas, &layout),
         View::Playback(overlay) => {
             canvas.clear();
@@ -191,13 +201,15 @@ pub fn draw(view: &View, canvas: &mut Canvas<'_>) {
     }
 }
 
+/// How dark the video is behind a list over it: what plays can still be followed.
+const LIST_GLASS: u8 = 0xc0;
 const ROW_HEIGHT: i32 = 56;
 const LIST_TOP: i32 = 168;
 const MARGIN: i32 = 96;
 
+/// A list, over what the canvas has.
 fn draw_files(v: &FilesView, c: &mut Canvas<'_>, l: &Layout) {
-    let (w, h) = (l.width, l.height);
-    c.fill_rect(Rect::new(0, 0, w, h), Paint::grey(BG));
+    let w = l.width;
     let body = l.body();
     let heading = l.heading();
     // the title

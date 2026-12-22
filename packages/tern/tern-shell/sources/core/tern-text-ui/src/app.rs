@@ -41,7 +41,8 @@
 //!   standby) and it stays while paused; resumed (OK, Play, Play/Pause), it goes
 //!   [`OVERLAY_TIMEOUT_PLAYING`] after, skips not keeping it. Info (or Menu) shows it without
 //!   pausing, or hides it; the subtitle and audio keys (or yellow and green) step the tracks
-//!   and show it, for the row they changed. It has no focus: every control it had is a key
+//!   and show it, for the row they changed; the blue key lists the subtitles over the video
+//!   ([`crate::subtitles`]), more to be got online from its last row. It has no focus: every control it had is a key
 //!   (the buttons it had until 2026-12-13 took Left and Right from the skips). Back hides
 //!   it; with it hidden, Back stops and returns to the list, the bar showing or not. Stop
 //!   stops at once. The other keys do nothing here.
@@ -66,12 +67,14 @@ use tern_api::power::{PowerEvent, PowerRequest};
 use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
 use tern_api::setup::SetupEvent;
 use tern_api::sources::SourcesEvent;
+use tern_api::subtitles::{FindId, SubtitlesRequest};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
 
 use crate::library::{Outcome, Shelves};
 use crate::media;
 use crate::settings::{Catalogue, Nav};
+use crate::subtitles::Menu;
 
 /// The top list's row below the places.
 pub const LIBRARY_LABEL: &str = "Library";
@@ -243,6 +246,10 @@ pub struct App {
     pub(crate) facts: Facts,
     /// The last session id minted ([`SessionId`]: a new one at each open).
     last_session: u64,
+    /// The subtitles' list over the video, while it is open.
+    pub(crate) subtitles: Option<Menu>,
+    /// The last id minted for a request about subtitles online ([`FindId`]).
+    last_find: u64,
     /// The progress the overlay shows, and when it came.
     sampled: Option<(Progress, Duration)>,
     resample: bool,
@@ -284,6 +291,8 @@ impl App {
             phase: Phase::Opening,
             facts: Facts::default(),
             last_session: 0,
+            subtitles: None,
+            last_find: 0,
             sampled: None,
             resample: false,
             settle: None,
@@ -388,8 +397,13 @@ impl App {
                 | SetupEvent::WireGuard { .. }
                 | SetupEvent::Refused { .. },
             ) => Vec::new(),
-            // the search for subtitles online: asked for by no screen yet
-            CoreEvent::Subtitles(_) => Vec::new(),
+            // the subtitles' list asked for it; nobody's once that is closed
+            CoreEvent::Subtitles(e) => {
+                if let Some(menu) = &mut self.subtitles {
+                    menu.event(e);
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -605,6 +619,8 @@ impl App {
         self.overlay_open = false;
         self.bar_from = None;
         self.skips = None;
+        // a search for subtitles ends with the session: the core stops it
+        self.subtitles = None;
     }
 
     /// The session ended: back to the list at the same entry (if the playback screen still
@@ -954,6 +970,7 @@ impl App {
         self.session = Some(session);
         self.phase = Phase::Opening;
         self.facts = Facts::default();
+        self.subtitles = None;
         self.overlay_open = true;
         self.overlay_from = now;
         self.bar_from = None;
@@ -990,6 +1007,20 @@ impl App {
     /// the other keys at a press only.
     fn playback_key(&mut self, key: Key, state: KeyState, now: Duration) -> Vec<Request> {
         let pressed = state == KeyState::Pressed;
+        if let Some(menu) = &mut self.subtitles
+            && !matches!(key, Key::Play | Key::Pause | Key::PlayPause | Key::Stop)
+        {
+            let tracks = self
+                .facts
+                .media
+                .as_deref()
+                .map_or(&[][..], |m| m.subtitles.as_slice());
+            let outcome = menu.key(key, pressed, tracks, &mut self.last_find);
+            if outcome.close {
+                self.subtitles = None;
+            }
+            return outcome.requests;
+        }
         // show what the key did at once
         self.resample = true;
         let small = millis(SEEK_SMALL);
@@ -1047,6 +1078,7 @@ impl App {
                 self.show_overlay(now);
                 self.ask(|session| PlaybackRequest::CycleAudio { session })
             }
+            Key::Blue if pressed => self.open_subtitles(),
             // the rest do nothing here, nor the keys above when held: what shows stays
             Key::Select
             | Key::PlayPause
@@ -1070,6 +1102,20 @@ impl App {
             | Key::PageDown
             | Key::Power => Vec::new(),
         }
+    }
+
+    /// The subtitles' list over the video; whether more can be got online is asked with it.
+    fn open_subtitles(&mut self) -> Vec<Request> {
+        let Some(session) = self.session else {
+            return Vec::new();
+        };
+        self.overlay_open = false;
+        self.bar_from = None;
+        self.last_find += 1;
+        let id = FindId(self.last_find);
+        let shows = self.facts.subtitles.as_ref().map(|s| s.selection);
+        self.subtitles = Some(Menu::open(session, shows, id));
+        vec![SubtitlesRequest::Offer { id }.into()]
     }
 
     /// A skip: asked of the core (a held key at most every [`SEEK_REPEAT_INTERVAL`]), the
@@ -1688,6 +1734,7 @@ mod tests {
                 crate::view::View::Files(f) => f,
                 crate::view::View::Playback(_)
                 | crate::view::View::Bar(_)
+                | crate::view::View::Subtitles(_)
                 | crate::view::View::Settings(_) => panic!("not a list"),
             }
         }
@@ -2644,6 +2691,7 @@ mod tests {
             View::Settings(_) => "settings",
             View::Playback(Some(_)) => "overlay",
             View::Bar(_) => "bar",
+            View::Subtitles(_) => "subtitles' list",
             View::Playback(None) => "video only",
         }
     }
@@ -2652,7 +2700,10 @@ mod tests {
     fn bar(rig: &Rig) -> Bar {
         match View::build(&rig.app, rig.now) {
             View::Bar(b) => b,
-            other @ (View::Files(_) | View::Settings(_) | View::Playback(_)) => {
+            other @ (View::Files(_)
+            | View::Settings(_)
+            | View::Subtitles(_)
+            | View::Playback(_)) => {
                 panic!("not the bar: {other:?}")
             }
         }
@@ -2909,7 +2960,6 @@ mod tests {
         let mut rig = playing_at(Duration::from_secs(60));
         for key in [
             Key::Red,
-            Key::Blue,
             Key::number(5).expect("a digit"),
             Key::ChannelUp,
             Key::ChannelDown,
@@ -3128,10 +3178,11 @@ mod tests {
             ("Info, Menu", vec![Key::Info, Key::Menu]),
             ("Subtitle, yellow", vec![Key::Subtitle, Key::Yellow]),
             ("Audio, green", vec![Key::Audio, Key::Green]),
+            ("Blue", vec![Key::Blue]),
             (
-                "Red, blue, digits, Channel, Page, Power",
+                "Red, digits, Channel, Page, Power",
                 [
-                    vec![Key::Red, Key::Blue],
+                    vec![Key::Red],
                     digits,
                     vec![
                         Key::ChannelUp,
@@ -3173,7 +3224,9 @@ mod tests {
         };
         let action = |r: &Request| -> Option<String> {
             let Request::Playback(r) = r else {
-                return Some(format!("{r:?}"));
+                // the list asks whether more can be got: nothing a person sees
+                let offer = matches!(r, Request::Subtitles(SubtitlesRequest::Offer { .. }));
+                return (!offer).then(|| format!("{r:?}"));
             };
             Some(match r {
                 PlaybackRequest::SeekBy { millis, .. } => {

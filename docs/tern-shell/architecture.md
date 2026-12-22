@@ -1123,7 +1123,15 @@ for its 5 s.
 | Info, Menu | overlay | overlay | video only | video only | overlay |
 | Subtitle, yellow | next subtitles · overlay | next subtitles · overlay | next subtitles · overlay | next subtitles · overlay | next subtitles · overlay |
 | Audio, green | next audio · overlay | next audio · overlay | next audio · overlay | next audio · overlay | next audio · overlay |
-| Red, blue, digits, Channel, Page, Power | — | — | — | — | — |
+| Blue | subtitles' list | subtitles' list | subtitles' list | subtitles' list | subtitles' list |
+| Red, digits, Channel, Page, Power | — | — | — | — | — |
+
+Blue lists the subtitles over the darkened video (`tern_text_ui::subtitles`): off, forced
+only, each track, and last "Get more subs…", which opens the languages one can be got in
+online (the user's own first; its first row asks for the forced ones only) and then says the
+search's step, and how it ended in a line below. In the list Up and Down move, OK chooses or
+stops the search, Back stops it, else goes back; Blue and Exit close the list and stop it. The
+play keys and Stop work as without it.
 
 Up goes to the next chapter's start, Down to this one's (or the one before's, in its first
 5 s), 60 s each way in a file without chapters. Every player state

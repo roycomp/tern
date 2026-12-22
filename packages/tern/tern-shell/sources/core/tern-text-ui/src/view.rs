@@ -10,15 +10,18 @@ use std::time::Duration;
 
 use tern_api::browse::EntryKind;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
+use tern_api::playback::tracks::SubtitleSelection;
+use tern_api::subtitles::Content;
 
 use crate::app::{
     App, LIBRARY_LABEL, Loading, POWER_LABEL, POWER_ROWS, ROWS_VISIBLE, SETTINGS_LABEL, Screen,
-    UPDATE_LIBRARY_LABEL,
+    UPDATE_LIBRARY_LABEL, scroll_top,
 };
 use crate::format;
 use crate::library::{self as shelves, EXPLORE, MENU, Page};
 use crate::media;
 use crate::settings::{self, Catalogue, SETTINGS_ROWS, Style};
+use crate::subtitles::{self, Menu};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum View {
@@ -27,6 +30,8 @@ pub enum View {
     Playback(Option<Overlay>),
     /// The video and the thin bar over it: a skip's, with nothing else.
     Bar(Bar),
+    /// The video, darkened, and the subtitles' list over it.
+    Subtitles(FilesView),
     Settings(SettingsView),
 }
 
@@ -119,6 +124,9 @@ impl View {
             Screen::Settings => View::Settings(settings_view(app)),
             // a short list, drawn as the file list is
             Screen::Power => View::Files(power_view(app)),
+            Screen::Playback if let Some(menu) = &app.subtitles => {
+                View::Subtitles(subtitles_view(app, menu))
+            }
             // the overlay has the bar's facts: it goes over it
             Screen::Playback if app.overlay_visible(now) => View::Playback(Some(overlay(app))),
             Screen::Playback if app.bar_visible(now) => View::Bar(bar(app)),
@@ -561,6 +569,94 @@ fn bar(app: &App) -> Bar {
     }
 }
 
+/// The subtitles' list, or the languages one can be got in; how the last search ended as its
+/// message.
+fn subtitles_view(app: &App, menu: &Menu) -> FilesView {
+    if let (Some(at), Some(offer)) = (&menu.languages, &menu.offer) {
+        let first = Row {
+            label: "Only the forced ones".to_string(),
+            detail: match menu.content {
+                Content::Full => "No",
+                Content::ForcedOnly => "Yes: signs, foreign scenes",
+            }
+            .to_string(),
+            focused: at.focus == 0,
+        };
+        let total = 1 + offer.languages.len();
+        let languages = offer.languages.iter().enumerate().map(|(i, l)| Row {
+            label: subtitles::language_name(l),
+            detail: if i < offer.preferred {
+                "Yours".to_string()
+            } else {
+                String::new()
+            },
+            focused: at.focus == i + 1,
+        });
+        return FilesView {
+            title: format!("Subtitles › {}", subtitles::MORE),
+            rows: std::iter::once(first)
+                .chain(languages)
+                .skip(at.top)
+                .take(ROWS_VISIBLE)
+                .collect(),
+            scroll: (total > ROWS_VISIBLE).then_some((at.top, total)),
+            notice: None,
+            message: None,
+            hint: "↑↓ move · OK get it · Back return".to_string(),
+        };
+    }
+    let tracks = app
+        .facts
+        .media
+        .as_deref()
+        .map_or(&[][..], |m| m.subtitles.as_slice());
+    let rows = subtitles::rows(tracks);
+    let focus = menu.at(&rows);
+    let shows = app.facts.subtitles.as_ref().map(|s| s.selection);
+    let mark = |on: bool| if on { "Shown" } else { "" }.to_string();
+    let top = scroll_top(focus.saturating_sub(ROWS_VISIBLE / 2), focus, rows.len());
+    FilesView {
+        title: "Subtitles".to_string(),
+        rows: rows
+            .iter()
+            .enumerate()
+            .skip(top)
+            .take(ROWS_VISIBLE)
+            .map(|(i, r)| {
+                let (label, detail) = match *r {
+                    subtitles::Row::Off => (
+                        "Off".to_string(),
+                        mark(shows == Some(SubtitleSelection::Off)),
+                    ),
+                    subtitles::Row::Forced => (
+                        "Forced only".to_string(),
+                        mark(matches!(shows, Some(SubtitleSelection::Forced(_)))),
+                    ),
+                    subtitles::Row::Track(id) => {
+                        let track = tracks.iter().find(|t| t.id == id);
+                        let detail = if track.is_some_and(|t| !t.playable) {
+                            "Can't be shown".to_string()
+                        } else {
+                            mark(shows == Some(SubtitleSelection::Track(id)))
+                        };
+                        (track.map_or(String::new(), format::subtitle_track), detail)
+                    }
+                    subtitles::Row::More => (subtitles::MORE.to_string(), menu.more()),
+                };
+                Row {
+                    label,
+                    detail,
+                    focused: i == focus,
+                }
+            })
+            .collect(),
+        scroll: (rows.len() > ROWS_VISIBLE).then_some((top, rows.len())),
+        notice: None,
+        message: menu.said.clone(),
+        hint: "↑↓ move · OK choose · Back return".to_string(),
+    }
+}
+
 fn overlay(app: &App) -> Overlay {
     let f = &app.facts;
     // until the core's first answer, the file is opening: nothing counted yet
@@ -587,6 +683,7 @@ fn overlay(app: &App) -> Overlay {
         ("→", "+10 s"),
         ("↑↓", "Chapter"),
         ("OK", ok),
+        ("Blue", "Subtitles"),
         ("Back", "Hide"),
     ]
     .iter()
@@ -719,7 +816,9 @@ mod tests {
     fn files(view: View) -> FilesView {
         match view {
             View::Files(f) => f,
-            View::Playback(_) | View::Bar(_) | View::Settings(_) => panic!("not the file list"),
+            View::Playback(_) | View::Bar(_) | View::Subtitles(_) | View::Settings(_) => {
+                panic!("not the file list")
+            }
         }
     }
 
@@ -870,6 +969,7 @@ mod tests {
                 ("→", "+10 s"),
                 ("↑↓", "Chapter"),
                 ("OK", "Pause"),
+                ("Blue", "Subtitles"),
                 ("Back", "Hide")
             ]
         );
