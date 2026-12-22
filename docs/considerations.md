@@ -269,7 +269,8 @@ the box is. No ADR records that this is on by default.
 
 - Shares are offline for about 60 s after boot: the first mount precedes the link. Options:
   retry sooner just after boot, or wait for an address before the first scan.
-- The update reboot hangs in the old system's shutdown or the warm restart. To learn more:
+- Left alone unless it happens again (the user, 2026-12-22): the update reboot hung in the old
+  system's shutdown or the warm restart. To learn more then:
   a small persistent journal; research Pi 5 warm-reboot hangs.
 
 ## 2026-12-18 — Radarr/Sonarr telling Tern about imports and deletions (planned, not built)

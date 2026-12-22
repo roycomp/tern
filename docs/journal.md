@@ -3519,3 +3519,17 @@ that `tern-api`'s new variants need to compile.
 - `v0.1` made anew on the clean history.
 - Image `1339a93-home`, built from `v0.1`, installed on the box (gate 17 of 17, one reboot): `tern-shell`
   active, no failed units, internet and both shares up, WireGuard off with no config.
+
+## 2026-12-22 — WireGuard: the LAN first; `make image` builds Home
+
+- 1b3725d tern-wireguard: its nftables table altered in place is noticed and loaded again; a failed `wg show`
+  no longer reads as connected; configs up to 64 KiB, as the API takes; what counts as local is private
+  ranges and small public subnets the box is on (IPv4 /24, IPv6 /64 or longer), by routing and nftables
+  alike. Two LAN faults found and fixed: a router's routes covering the LAN sent LAN traffic into the
+  tunnel; a LAN host with a global IPv6 address was blocked when the box's own came by DHCPv6.
+  358 unit and 625 end-to-end checks pass (LAN tested with the tunnel up, dead and its table emptied).
+- 76800da `TERN_UI` unset is `home`; `TERN_UI=text make image` builds the core's text UI, its image named
+  `-text`. A value in `build-options` wins over the environment.
+- The box lost power and started again at 15:08 (clock at 1970, power-on reset, the disk's journal
+  recovered); all well after it, WireGuard off.
+- Hung update reboots: left alone unless one happens again (the user).
