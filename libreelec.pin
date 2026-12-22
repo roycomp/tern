@@ -3,4 +3,4 @@
 # Tern's directories into it and applies patches/libreelec/. To move the pin, see
 # docs/workflows/build.md ("Moving the pin").
 url=https://github.com/LibreELEC/LibreELEC.tv.git
-commit=b20f387f9f6306f3d355cafe52e83e8534be9afc
+commit=c72c6a71b43b99faa1936dd2fd455a6a8f3c4359
