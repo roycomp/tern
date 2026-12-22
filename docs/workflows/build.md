@@ -298,9 +298,9 @@ TERN_UI=text make image     # the core's text UI, no Mesa
   `OPENGLES="mesa"`, `DISPLAYSERVER="no"`, `GRAPHIC_DRIVERS="vc4"`, which give Gallium
   `v3d,vc4`, EGL (platforms `surfaceless`, `drm`), GBM and GLES 2/3.1, with no GLX, glvnd,
   LLVM, X11, Wayland or Vulkan. In the image: `/usr/lib/libEGL.so.1`, `libGLESv2.so.2`,
-  `libgbm.so.1`, `libgallium-26.3.1.so` (the drivers), `/usr/lib/gbm/dri_gbm.so`,
+  `libgbm.so.1`, `libgallium-26.3.2.so` (the drivers), `/usr/lib/gbm/dri_gbm.so`,
   `/usr/share/drirc.d/`: 16.3 MB unpacked, about 3.0 MB in the compressed system image
-  (Mesa 26.3.1). Their own libraries (libdrm, expat, zlib, zstd, libstdc++) are in every
+  (Mesa 26.3.2). Their own libraries (libdrm, expat, zlib, zstd, libstdc++) are in every
   image already. Building it took about a minute here (ccache warm).
 - **`tern-gpu-spike.service`** runs the spike once per boot (`Type=oneshot`,
   `RemainAfterExit=yes`), after udev has settled and before `tern-shell.service`, which waits
