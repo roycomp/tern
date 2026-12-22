@@ -227,11 +227,12 @@ fn each_range_s_facts() {
     assert!(info.video.is_none() && info.duration.is_none());
 }
 
-/// What the stand-in probe was asked, and how long it takes.
+/// What the stand-in probe was asked, and how long it takes: a while, or until let go.
 #[derive(Clone, Default)]
 struct Stand {
     asked: Arc<AtomicUsize>,
     slow: Arc<Mutex<Duration>>,
+    held: Arc<Mutex<Option<Receiver<()>>>>,
 }
 
 impl Stand {
@@ -241,6 +242,10 @@ impl Stand {
             s.asked.fetch_add(1, Ordering::SeqCst);
             let wait = *s.slow.lock().expect("slow");
             std::thread::sleep(wait);
+            if let Some(go) = s.held.lock().expect("held").as_ref() {
+                // let go: the test dropped its end
+                let _ = go.recv_timeout(Duration::from_secs(30));
+            }
             if path.ends_with("notes.txt") {
                 return Err(ProbeFailure::NotMedia);
             }
@@ -253,6 +258,22 @@ impl Stand {
 
     fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
+    }
+
+    /// Holds each probe until what it returns is dropped.
+    fn hold(&self) -> mpsc::Sender<()> {
+        let (go, held) = mpsc::channel();
+        *self.held.lock().expect("held") = Some(held);
+        go
+    }
+}
+
+/// Waits for `done`, however long the machine takes to get there (30 s at most).
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < end, "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -345,24 +366,24 @@ fn answers_are_cached_per_file_size_and_time() {
 /// without a second probe; its answer, once there, is kept for the next ask.
 #[test]
 fn a_slow_probe_times_out_and_its_answer_is_kept() {
+    let within = Duration::from_secs(1);
     let stand = Stand::default();
-    *stand.slow.lock().expect("slow") = Duration::from_millis(400);
-    let mut r = Rig::new(&stand, Duration::from_millis(100));
-    let (a, _) = r.info(1, PATH, 10);
+    let go = stand.hold();
+    let mut r = Rig::new(&stand, within);
+    let (a, took) = r.info(1, PATH, 10);
     assert_eq!(a, Err(LibraryError::Probe(ProbeError::TimedOut)));
+    assert!(took >= within, "{took:?}");
+    // the probe's thread has the lowest priority: it may begin only now
+    until("the probe begun", || stand.asked() == 1);
     let other = "/media/network/films/Other (2021)/Other (2021).mkv";
     let (a, took) = r.info(2, other, 10);
     assert_eq!(a, Err(LibraryError::Probe(ProbeError::TimedOut)));
-    assert!(took < Duration::from_millis(250), "at once: {took:?}");
+    assert!(took < within, "at once: {took:?}");
     assert_eq!(stand.asked(), 1, "one probe at a time");
-    std::thread::sleep(Duration::from_millis(500));
-    let (a, took) = r.info(1, PATH, 10);
-    assert!(a.is_ok(), "{a:?}");
-    assert!(
-        took < Duration::from_millis(250),
-        "the late answer, kept: {took:?}"
-    );
-    assert_eq!(stand.asked(), 1);
+    drop(go);
+    // `TimedOut` until the late answer is there, then it
+    until("the late answer", || r.info(1, PATH, 10).0.is_ok());
+    assert_eq!(stand.asked(), 1, "kept, not probed again");
     drop(r.ask);
     r.prober.stop(Duration::from_secs(2));
 }
