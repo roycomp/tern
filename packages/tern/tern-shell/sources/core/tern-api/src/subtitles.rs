@@ -186,7 +186,7 @@ pub fn languages(preferred: &[String]) -> (Vec<Language>, usize) {
 /// What a subtitle holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Content {
-    /// Every line (one for the hearing impaired only when there is no other).
+    /// Every line (one for the hearing impaired only when no other fits as well).
     #[default]
     Full,
     /// Only what shows to someone who understands the audio: signs, a foreign-language scene.
@@ -313,6 +313,10 @@ pub enum FindError {
     NoKey,
     /// The provider refused the key.
     KeyRefused,
+    /// The provider gives this key's downloads only to an account, and none is set
+    /// (`library.opensubtitles_user` and `_password`), or it was refused
+    /// ([`Offer::account`] tells which).
+    AccountNeeded,
     /// The provider can't be reached: no network, or no answer in time.
     NoNetwork,
     /// The provider has nothing for this film or episode in that language (of that content).
