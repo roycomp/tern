@@ -1,4 +1,6 @@
 # Tern: private notes about the developer's own setup, never committed (see README.md)
 private.md
+# the terms tools/tern/private-check.py looks for before a push
+private-terms.txt
 # full logs and agents' detailed findings: local only (they may hold local paths)
 logs/
