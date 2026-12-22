@@ -1127,9 +1127,9 @@ for its 5 s.
 | Red, digits, Channel, Page, Power | — | — | — | — | — |
 
 Blue lists the subtitles over the darkened video (`tern_text_ui::subtitles`): off, forced
-only, each track, and last "Get more subs…", which opens the languages one can be got in
-online (the user's own first; its first row asks for the forced ones only) and then says the
-search's step, and how it ended in a line below. In the list Up and Down move, OK chooses or
+only, "Get more subs…", then each track. "Get more subs…" opens the languages one can be got
+in online (the user's own first; its first row asks for the forced ones only) and then says
+the search's step, and how it ended in a line below. In the list Up and Down move, OK chooses or
 stops the search, Back stops it, else goes back; Blue and Exit close the list and stop it. The
 play keys and Stop work as without it.
 

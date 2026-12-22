@@ -326,7 +326,8 @@ fn subtitle_scenes(app: &mut App, fakes: &mut Fakes, now: Duration) -> Vec<Scene
     let set = fakes.core.take_ready();
     fakes.tell(app, set, now);
     press(app, fakes, Key::Blue, now);
-    press(app, fakes, Key::PageDown, now);
+    press(app, fakes, Key::Down, now);
+    press(app, fakes, Key::Down, now);
     press(app, fakes, Key::Select, now);
     let languages = Scene {
         name: "subtitles-languages",

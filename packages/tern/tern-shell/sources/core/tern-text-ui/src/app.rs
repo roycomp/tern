@@ -42,10 +42,10 @@
 //!   [`OVERLAY_TIMEOUT_PLAYING`] after, skips not keeping it. Info (or Menu) shows it without
 //!   pausing, or hides it; the subtitle and audio keys (or yellow and green) step the tracks
 //!   and show it, for the row they changed; the blue key lists the subtitles over the video
-//!   ([`crate::subtitles`]), more to be got online from its last row. It has no focus: every control it had is a key
-//!   (the buttons it had until 2026-12-13 took Left and Right from the skips). Back hides
-//!   it; with it hidden, Back stops and returns to the list, the bar showing or not. Stop
-//!   stops at once. The other keys do nothing here.
+//!   ([`crate::subtitles`]), where more can be got online. It has no focus: every control it
+//!   had is a key (the buttons it had until 2026-12-13 took Left and Right from the skips).
+//!   Back hides it; with it hidden, Back stops and returns to the list, the bar showing or
+//!   not. Stop stops at once. The other keys do nothing here.
 //! - Opening a file shows the overlay ("Opening…") for its 5 s.
 
 use std::path::{Path, PathBuf};

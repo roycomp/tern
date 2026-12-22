@@ -477,8 +477,8 @@ impl FakeSessions {
         let session = current.session;
         let name = current.name.clone();
         let media = sample_media(&name);
-        // the core's default: forced subtitles only
-        let subtitles = subtitle_state(forced(&media.subtitles), ChosenBy::Core);
+        // the core's default: none (`player.subtitles`)
+        let subtitles = subtitle_state(SubtitleSelection::Off, ChosenBy::Core);
         let file = File {
             media,
             audio: sample_audio(&name),

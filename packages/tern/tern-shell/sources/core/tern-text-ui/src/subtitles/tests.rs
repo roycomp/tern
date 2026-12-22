@@ -93,8 +93,9 @@ impl Rig {
         (row.label, row.detail)
     }
 
-    /// To the last row of the list open.
+    /// To "Get more subs…", from any row of the list open.
     fn go_to_more(&mut self) {
+        self.key(Key::PageUp);
         while self.focused().0 != MORE {
             self.key(Key::Down);
         }
@@ -111,8 +112,7 @@ fn the_list_shows_and_chooses_the_file_s_own() {
     r.key(Key::Blue);
     let list = r.list();
     let labels: Vec<&str> = list.rows.iter().map(|x| x.label.as_str()).collect();
-    assert_eq!(labels[..2], ["Off", "Forced only"]);
-    assert_eq!(labels.last(), Some(&MORE));
+    assert_eq!(labels[..3], ["Off", "Forced only", MORE]);
     assert!(labels.len() > 3, "the film has tracks: {labels:?}");
     let shown = list.rows.iter().filter(|x| x.detail == "Shown").count();
     assert_eq!(shown, 1);
@@ -124,6 +124,8 @@ fn the_list_shows_and_chooses_the_file_s_own() {
     r.key(Key::Down);
     r.key(Key::Select);
     assert_eq!(r.focused(), ("Forced only".into(), "Shown".into()));
+    r.key(Key::Down);
+    assert_eq!(r.focused().0, MORE);
     r.key(Key::Down);
     r.key(Key::Select);
     let (track, detail) = r.focused();
@@ -139,7 +141,7 @@ fn the_list_shows_and_chooses_the_file_s_own() {
     assert!(!r.open());
 }
 
-/// From the last row: a language, its search's steps, what it got, and the next best.
+/// From its row: a language, its search's steps, what it got, and the next best.
 #[test]
 fn more_is_got_in_a_language_picked() {
     let mut r = Rig::new(true);
@@ -177,7 +179,7 @@ fn more_is_got_in_a_language_picked() {
     r.tell(said);
     let list = r.list();
     assert_eq!(list.rows.len(), before + 1, "its track is listed");
-    assert_eq!(list.rows[before - 1].detail, "Shown");
+    assert_eq!(list.rows[before].detail, "Shown");
     assert_eq!(r.focused().0, MORE, "the focus stays: again for the next");
     assert_eq!(
         list.message,

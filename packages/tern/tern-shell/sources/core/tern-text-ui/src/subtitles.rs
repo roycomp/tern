@@ -2,10 +2,11 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The playing file's subtitles as a list over the video (the blue key on the playback
-//! screen): off, forced only, each track, and "Get more subs…", which looks for one online
+//! screen): off, forced only, "Get more subs…", which looks for one online
 //! (`tern_api::subtitles`) in a language picked from a second list, the user's own languages
-//! first. What a search does and how it ended shows on the last row and in a line under the
-//! list; asked again, the core gets the next best.
+//! first, then each track: a film with many leaves that row where it is (ADR-0021, point 2).
+//! What a search does and how it ended shows on its row and in a line under the list; asked
+//! again, the core gets the next best.
 //!
 //! Keys: Up and Down move (Page and Channel by a page), OK chooses, Back (or Left) stops a
 //! search that runs, else goes back a list, from the first to the video; Blue and Exit go
@@ -27,7 +28,7 @@ use tern_api::subtitles::{
 use crate::app::{ROWS_VISIBLE, scroll_top};
 use crate::settings::page;
 
-/// The list's last row.
+/// The row that gets one online.
 pub const MORE: &str = "Get more subs…";
 
 /// The names of the languages subtitles are found in and the settings don't offer
@@ -96,10 +97,9 @@ pub enum Row {
 
 /// The first list's rows for a file with these tracks.
 pub fn rows(tracks: &[SubtitleTrack]) -> Vec<Row> {
-    [Row::Off, Row::Forced]
+    [Row::Off, Row::Forced, Row::More]
         .into_iter()
         .chain(tracks.iter().map(|t| Row::Track(t.id)))
-        .chain([Row::More])
         .collect()
 }
 
@@ -360,7 +360,7 @@ impl Menu {
         }
     }
 
-    /// What the last row says at its right: the search's step, or whether one can be made.
+    /// What [`MORE`] says at its right: the search's step, or whether one can be made.
     pub fn more(&self) -> String {
         if let Some(f) = &self.finding {
             let step = match f.step {

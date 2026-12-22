@@ -11,7 +11,7 @@
 //! 1. A UI's subtitle list is the session's tracks ([`crate::playback::status::Media`], as
 //!    [`crate::playback::PlaybackEvent::SubtitleTracks`] last changed them): the file's own,
 //!    those beside it, and the ones got online before ([`crate::playback::tracks::SubtitleOrigin`]
-//!    tells which). Its last row, "get more", asks for the [`Offer`]
+//!    tells which). Its row "get more" asks for the [`Offer`]
 //!    ([`SubtitlesRequest::Offer`], answered at once, nothing sent anywhere): whether a key is
 //!    there, and the languages, the user's own first.
 //! 2. A language picked is a [`SubtitlesRequest::Find`] for the current session, every line or

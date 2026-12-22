@@ -519,7 +519,18 @@ fn the_subtitles_list_has_off_first_and_each_choice_asks_the_core() {
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels[..3], ["Off", "Forced only", "Get more subs\u{2026}"]);
     assert_eq!(items.len(), 6);
-    // on what shows: the fake core starts a file on Forced only
+    // on what shows: a file starts on Off
+    assert_eq!(r.p.popup.map(|p| p.focus), Some(0));
+    r.key(Key::Down);
+    r.key(Key::Select);
+    assert_eq!(
+        r.last(),
+        Some(&PlaybackRequest::SetSubtitles {
+            session: S1,
+            mode: SubtitleMode::ForcedOnly
+        })
+    );
+    r.key(Key::Select);
     assert_eq!(r.p.popup.map(|p| p.focus), Some(1));
     r.key(Key::Up);
     r.key(Key::Select);
