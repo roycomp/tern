@@ -158,7 +158,7 @@ fn modes_parse_and_name() {
         Some(SubtitleMode::ForcedOnly)
     );
     assert_eq!(SubtitleMode::parse("sometimes"), None);
-    assert_eq!(SubtitleMode::default(), SubtitleMode::ForcedOnly);
+    assert_eq!(SubtitleMode::default(), SubtitleMode::Off);
 }
 
 #[test]

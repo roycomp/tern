@@ -279,7 +279,7 @@ impl Default for Settings {
             audio_periods: 4,
             passthrough: vec!["ac3".into(), "eac3".into(), "truehd".into()],
             audio_languages: Vec::new(),
-            subtitle_mode: SubtitleMode::ForcedOnly,
+            subtitle_mode: SubtitleMode::Off,
             subtitle_languages: Vec::new(),
             eld_check: true,
             audio_drc: false,
@@ -911,9 +911,12 @@ mod tests {
         assert_eq!(s.subtitle_mode, SubtitleMode::On);
         assert_eq!(s.subtitle_languages, ["eng", "deu"]);
         assert!(s.describe().contains("subtitles=on sub_lang=eng,deu "));
+        assert_eq!(Settings::default().subtitle_mode, SubtitleMode::Off);
+        let (s, _) = read(&[("TERN_SUBTITLES", "forced")]);
+        assert_eq!(s.subtitle_mode, SubtitleMode::ForcedOnly);
         let (s, w) = read(&[("TERN_SUBTITLES", "maybe"), ("TERN_SUB_LANG", "klingon")]);
         assert_eq!(w.len(), 2, "{w:?}");
-        assert_eq!(s.subtitle_mode, SubtitleMode::ForcedOnly);
+        assert_eq!(s.subtitle_mode, SubtitleMode::Off);
         assert!(s.subtitle_languages.is_empty());
         let (s, _) = read(&[("TERN_SUBTITLES", "off"), ("TERN_SUB_LANG", "any")]);
         assert_eq!(s.subtitle_mode, SubtitleMode::Off);

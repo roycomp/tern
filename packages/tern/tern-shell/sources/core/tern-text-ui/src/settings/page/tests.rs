@@ -179,7 +179,7 @@ fn with_nothing_detected_the_defaults_are_todays() {
     assert_eq!(value_of(&snap, "ui.glass_frost"), "30 %");
     assert_eq!(value_of(&snap, "cec.device_type"), "Playback device");
     assert_eq!(value_of(&snap, "player.audio_language"), "Any");
-    assert_eq!(value_of(&snap, "player.subtitles"), "Forced only");
+    assert_eq!(value_of(&snap, "player.subtitles"), "Off");
     assert_eq!(
         value_of(&snap, "player.subtitle_language"),
         "None (the audio's)"

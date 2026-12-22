@@ -6,8 +6,9 @@
 //! a picture goes on the screen, and text ([`text`]).
 //!
 //! The choice ([`choose_subtitle`]), by the mode (`TERN_SUBTITLES`, the settings' "Subtitles"):
-//! - **off**: nothing;
-//! - **forced only** (the default): what is meant to show even to someone who understands the
+//! - **off** (the default, docs/decisions/0021-subtitles-found-online.md): nothing, forced
+//!   subtitles included, until the user picks something;
+//! - **forced only**: what is meant to show even to someone who understands the
 //!   audio (signs, a foreign-language scene). A stream flagged forced in the audio's language,
 //!   else a picture stream (PGS, VobSub) in that language with only its pictures marked forced;
 //!   none: nothing;
@@ -43,9 +44,10 @@ pub use text::*;
 /// What subtitles show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubtitleMode {
+    /// Nothing, forced subtitles included.
+    #[default]
     Off,
     /// Forced subtitles in the audio's language only.
-    #[default]
     ForcedOnly,
     /// A full track: the preferred subtitle language, else the audio's.
     On,

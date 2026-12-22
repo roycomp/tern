@@ -282,6 +282,8 @@ fn choices_and_numbers_step_within_their_range() {
     );
     assert_eq!(p.focused().value, "Any");
     p.go_to("Subtitles");
+    assert_eq!(p.focused().value, "Off");
+    assert!(p.press(&[Key::Right]).1);
     assert_eq!(p.focused().value, "Forced only");
     assert!(p.press(&[Key::Right]).1);
     assert_eq!(p.focused().value, "On");

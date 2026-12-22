@@ -281,7 +281,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 - Subtitles (`tern_core::subtitle`, `tern-media` `subs`, `tern-display`'s subtitle plane):
   - Streams: every subtitle stream is listed beside the audio (codec, language, title,
     default, forced, hearing-impaired) and logged. The choice (`choose_subtitle`) by the mode
-    (`TERN_SUBTITLES` / the settings' "Subtitles": `off`, `forced` (default), `on`) and the
+    (`TERN_SUBTITLES` / the settings' "Subtitles": `off` (default), `forced`, `on`) and the
     preferred subtitle languages (`TERN_SUB_LANG`, none by default): forced only takes a
     stream flagged forced in the chosen audio's language (any language when the audio has
     none), else a PGS or VobSub stream in that language with only its pictures marked forced
@@ -1488,7 +1488,7 @@ stream carries while paused or seeking, the other formats' idle fill staying
 two open under Auto as keep-alive, their rows right after it (PCM's, then TrueHD's), their line
 saying they are unused while keep-alive is Off; from the next file, not the next pause),
 Preferred audio language (`TERN_AUDIO_LANG`; one of 36 languages or Any, a list from the
-image's file shown as is), Subtitles (`player.subtitles`: Off, Forced only, On;
+image's file shown as is), Subtitles (`player.subtitles`: Off (the default, ADR-0021), Forced only, On;
 `TERN_SUBTITLES`) and Preferred subtitle language (`player.subtitle_language`, the same 36 or
 "None (the audio's)"; `TERN_SUB_LANG`), both under Player › Language where Kodi had its
 subtitle language, CEC device type (`TERN_CEC_DEVICE_TYPE`, used at the next start).
@@ -1577,7 +1577,7 @@ page.
 | `TERN_AUDIO_BUFFER_MS` / `TERN_AUDIO_PERIODS` | `160` / `4` | the PCM buffer |
 | `TERN_PASSTHROUGH` | `ac3,eac3,truehd` | codecs passed through (`dts`, `dtshd` also known); others decoded to PCM |
 | `TERN_AUDIO_LANG` | `any` | audio languages wanted, earliest first, comma-separated: ISO 639-2 (`ger` or `deu`) or 639-1 (`de`), any case; empty or `any`: no preference (the best format wins). The program assumes no language; a build presets one with the build option of the same name, as the image's default `player.audio_language` (docs/workflows/build.md, "Personal images"), which the Settings page changes; set here (a box's own `tern-shell.conf`), it fixes the setting |
-| `TERN_SUBTITLES` | `forced` | `off`; `forced`: only forced subtitles in the audio's language (a forced track, else a PGS or VobSub track's forced pictures); `on`: a full track in the earliest `TERN_SUB_LANG` language that has one, else the audio's |
+| `TERN_SUBTITLES` | `off` | `off`: nothing shows, forced subtitles included; `forced`: only forced subtitles in the audio's language (a forced track, else a PGS or VobSub track's forced pictures); `on`: a full track in the earliest `TERN_SUB_LANG` language that has one, else the audio's |
 | `TERN_SUB_LANG` | `any` | subtitle languages wanted with `on`, as `TERN_AUDIO_LANG`; empty or `any`: the audio's language |
 | `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list (decoded audio follows the ELD regardless) |
 | `TERN_AUDIO_DRC` | `0` | `1` lets decoded AC-3 and E-AC-3 compress their dynamic range (FFmpeg's default, `drc_scale` 1); `0` opens them with `drc_scale` 0, the track as mastered |

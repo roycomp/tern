@@ -361,14 +361,12 @@ fn each_kind_changes_by_ok_through_the_core() {
     assert_eq!(r.value("audio.offset_ms"), Some(Value::Number(-1000)));
     // a choice: OK opens its list on the choice held, OK there picks; Right steps nothing
     r.go("Player", &setting("player.subtitles"));
-    assert_eq!(
-        r.focused().map(|x| x.value),
-        Some("Forced only".to_string())
-    );
+    assert_eq!(r.focused().map(|x| x.value), Some("Off".to_string()));
     assert!(r.key(Nav::Right).is_none());
     assert!(r.view.popup.is_none());
     assert!(r.key(Nav::Ok).is_none());
-    assert_eq!(r.view.popup_list().map(|l| l.focus), Some(1));
+    assert_eq!(r.view.popup_list().map(|l| l.focus), Some(0));
+    r.key(Nav::Down);
     r.key(Nav::Down);
     assert!(r.key(Nav::Ok).is_some());
     assert_eq!(

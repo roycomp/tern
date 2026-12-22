@@ -163,7 +163,7 @@ const BOX: [Row; 52] = {
         (
             "player.subtitles",
             None,
-            Shape::Choice(&["off", "forced", "on"], "forced"),
+            Shape::Choice(&["off", "forced", "on"], "off"),
             NEXT,
         ),
         ("player.subtitle_language", None, Shape::Languages, NEXT),
