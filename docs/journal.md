@@ -3574,3 +3574,5 @@ that `tern-api`'s new variants need to compile.
   commit; 1846ae3 and 73e0e1f a UI test file each. Recorded as exceptions, not rewritten.
 - The update gate refuses an image whose kernel differs from the running one, so the first image on the new
   LibreELEC is the user's to force.
+- 8ec5f00: the subtitle parsers' overflows and the VobSub reader's stall (S5, S6, S8, S9). A `.sub` with more
+  than 8 pictures in a row missing stops until the next seek, with 64 until its track is picked again.
