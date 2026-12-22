@@ -238,6 +238,7 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         time_zone: Some(time_zone),
         network_wait: Some(network_wait),
         sources: Some(sources::SourcesKeeper::new(sources_cfg)),
+        online: Some(subtitles::OnlineConfig::on_the_box()),
         setup: Some(setup::SetupConfig::on_the_box()),
         ssh: Some(ssh::SshGate::new(Box::new(ssh::BoxHelper::on_the_box()))),
         wireguard: Some(wireguard::WireGuardGate::new(Box::new(

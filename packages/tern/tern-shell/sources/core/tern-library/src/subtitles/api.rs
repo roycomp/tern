@@ -19,6 +19,8 @@ use std::time::Duration;
 
 use tern_core::json::{self, Value};
 
+use crate::recognise::Recognised;
+use crate::store::meta::TitleKind;
 use crate::tmdb::http::{
     NetError, Request, Response, SUBTITLES_HOST, SUBTITLES_VIP_HOST, Service, known_url, query,
     service,
@@ -72,6 +74,50 @@ pub enum Title {
     },
     /// Nothing is known but the file itself: only its fingerprint finds anything.
     Unknown,
+}
+
+impl Title {
+    /// What a file is, as the library recognised it, and what TMDB has it as once matched (its
+    /// kind and id). An id in a name stands in for a match; an episode without its numbers, and
+    /// a file not recognised, are [`Title::Unknown`]: the file's name isn't a title to send.
+    pub fn of(what: &Recognised, matched: Option<(TitleKind, i64)>) -> Title {
+        let id = |kind: TitleKind, named: Option<u32>| {
+            matched
+                .filter(|(k, _)| *k == kind)
+                .and_then(|(_, id)| u32::try_from(id).ok())
+                .or(named)
+                .filter(|id| *id > 0)
+        };
+        match what {
+            Recognised::Film(f) => match id(TitleKind::Film, f.ids.tmdb) {
+                Some(tmdb) => Title::Film { tmdb },
+                None if f.title.trim().is_empty() => Title::Unknown,
+                None => Title::FilmNamed {
+                    title: f.title.clone(),
+                    year: f.year,
+                },
+            },
+            Recognised::Episode(e) => {
+                let (Some(season), Some(&episode)) = (e.season, e.episodes.first()) else {
+                    return Title::Unknown;
+                };
+                match id(TitleKind::Show, e.ids.tmdb) {
+                    Some(show_tmdb) => Title::Episode {
+                        show_tmdb,
+                        season,
+                        episode,
+                    },
+                    None if e.show.trim().is_empty() => Title::Unknown,
+                    None => Title::EpisodeNamed {
+                        show: e.show.clone(),
+                        season,
+                        episode,
+                    },
+                }
+            }
+            Recognised::Unknown { .. } => Title::Unknown,
+        }
+    }
 }
 
 /// One search.

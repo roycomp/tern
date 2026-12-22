@@ -523,3 +523,30 @@ fn a_round_reads_the_versions_lengths_once_no_file_plays() {
         "the round asked TMDB nothing"
     );
 }
+
+/// Subtitles are looked for online by what the library matched a file to, by its name before.
+#[test]
+fn a_film_s_title_for_a_search_of_subtitles() {
+    use tern_library::subtitles::api::Title;
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = films();
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.scanned();
+    let film = Path::new("/media/videos/Paper Boat (2009).mkv");
+    let db = scratch.db();
+    assert_eq!(
+        crate::subtitles::title_of(Some(&db), film),
+        Title::FilmNamed {
+            title: "Paper Boat".into(),
+            year: Some(2009)
+        }
+    );
+    match_all(&scratch);
+    assert_eq!(
+        crate::subtitles::title_of(Some(&db), film),
+        Title::Film { tmdb: 55 }
+    );
+}

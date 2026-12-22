@@ -1057,6 +1057,7 @@ the display (its lock is held through the player's modesets). A still list wakes
 | player threads | as below | |
 | `library-probe`, `library-ffprobe` | a file's information, for a UI or for the versions' lengths: the queue and the cache; FFmpeg's probe, one file at a time | a job, or the end (told on the same channels); while a file is probed, its answer, the request's wait or the end |
 | `library-hook` | Radarr's and Sonarr's calls, one at a time; runs only while an entry is installed or being installed | poll: the socket, its end (a wake pipe), and only with refusals counted, the minute until they are said |
+| `subtitles-online` | one search for subtitles online at a time (below, "Subtitles found online") | the next search or the end; the provider's answer, 15 s at most |
 | the rest of the library's, the saver and the helpers' | steps 1 to 3 below; the settings' file; the setup page, SSH, WireGuard, the time zone | their queues and what is due next; `setup-page` looks at its socket every 50 ms while the page is open, `ssh-helper`, `wireguard-helper` and `time-zone` at their tool every 10, 10 and 50 ms while it runs |
 
 `library-probe`, `library-hook` and the wait for a version's length don't wake with nothing
@@ -1073,7 +1074,7 @@ takes only the CPU time they leave. A thread without a line in the table stops a
 | 5 | `library` (the worker), `library-pictures`, `lister` | the screen has a gap until they answer; the `ui` draws on meanwhile |
 | 10 | `library-tmdb` (the versions' lengths asked on it too), `library-search`, `library-search-tmdb`, `library-arr`, `library-probe`, `setup-page`, `ssh-helper`, `wireguard-helper`, `time-zone` | the user asked and is told when it is done, mostly the network's or a helper's time |
 | 15 | `library-hook`, `settings-saver` | nobody waits |
-| 19 | `library-scan`, `library-told`, `library-ffprobe` | long work through many files |
+| 19 | `library-scan`, `library-told`, `library-ffprobe`, `subtitles-online` | long work through many files; a search for subtitles, always beside a film playing |
 
 A thread and a child process start at the priority of the thread that starts them:
 `library-hook` from `library-arr`, `library-search-tmdb` from `library-search`,
@@ -1794,9 +1795,11 @@ a share.
   `Transport` trait (a fake in every test; never a real request there). HTTP/1.1 written and
   read in Rust (one request per connection, no compression, the body by its length, its
   chunks or the end, 8 MiB at most, 20 s for the whole exchange, the status and
-  `Retry-After` read) over a TLS stream a `Connector` opens. Redirects only to the two hosts
-  over HTTPS (3 at most); the bearer token only to the API host. A request's text for a log
-  is `Request::redacted` (the `api_key` value left out).
+  `Retry-After` read) over a TLS stream a `Connector` opens. Later steps added MDBList's
+  host and OpenSubtitles' three; the list is `HOSTS`. Redirects only over HTTPS and within
+  one service's hosts (3 at most); a token or a key header only to the host it is for. A
+  request's text for a log is `Request::redacted` (keys, a search's text and a film's
+  fingerprint left out).
 - `ff` (the Pi's build only, `cfg(tern_hw)`) with `csrc/ffpic.c`: the `Connector` through
   FFmpeg's `tls` protocol (OpenSSL in the image): `protocol_whitelist=tls,tcp`, `tls_verify=1`,
   the host name checked, `ca_file` `/run/libreelec/cacert.pem` (a parameter), `rw_timeout`
@@ -1906,6 +1909,38 @@ the store and queues the fetch; the TMDB thread says `ExploreChanged` (or why it
 answers `ExploreDetails`; `RatingsChanged { kind }` with the kind's rows after each batch; a
 change of `explore.top_rated_by` is `ExploreChanged` for each window. The text UI's library
 menu has an "Explore" page; items' details show their ratings in words.
+
+## Subtitles found online
+
+ADR-0021; the UI's side is `tern_api::subtitles` (the table above). Nothing is asked of the
+provider (OpenSubtitles) until a UI sends a `Find`, and an `Offer` asks it nothing either. No
+crate added, no `unsafe`.
+
+- **`tern-library`'s `subtitles`** has no thread and knows no UI: `hash` (the film's
+  fingerprint: its size and its first and last 64 KiB), `api` (requests and tolerant readers),
+  `lang` (the provider's codes for our languages), `release` and `rank` (which one fits best),
+  `srt`, `check` (is it this film's, and in time), `keep` (the files on the box) and `find`,
+  one search from start to end behind two traits, the `Transport` and the `World` (steps, the
+  clock, whether it is over, the film's own cue times).
+- **What is sent:** the fingerprint, the TMDB id with season and episode (a title and year
+  only without an id), the language, forced or not. Never a file's name or path.
+- **At most two downloads a search**, the second only when the first doesn't fit or can't be
+  told to. The same language again gives the next best, never one tried before
+  (a list in the film's folder).
+- **The check** compares cue starts with the film's own full track when its index gives them
+  cheaply (`tern_core::cuetimes`), and shifts or stretches (23.976, 24, 25 fps) only on strong
+  agreement; without a track to compare with it has only the film's length, and says so
+  (`Timing::NotCompared`).
+- **Kept** in `/storage/.cache/tern-shell/subtitles/<film>/` (`tern_core::kept`: the film by its
+  size and time, as resume points are kept), 32 MiB in all, the film longest unused out first,
+  each file written whole and then named. The player lists them at the next open.
+- **`tern-host`'s `subtitles`:** the thread `subtitles-online` (nice 19, its own read-only
+  handle on the film, the newest search only) and the loop's side, which tells each `Find`'s
+  end once. A cancel, another `Find` and the session's end are told at once; the thread stops
+  at its next step. A subtitle got goes to `PlayerControl::add_subtitle`; the track's events
+  come before `Found`.
+- **The account** is logged into only before a download, its token kept in memory; refused, the
+  search goes on without it and `Offer` says so until it changes.
 
 ## Rules
 

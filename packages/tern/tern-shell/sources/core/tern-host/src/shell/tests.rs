@@ -379,6 +379,11 @@ struct Options {
     ssh: Option<Arc<crate::ssh::SshGate>>,
     /// WireGuard's helper (a fake); none by default.
     wireguard: Option<Arc<crate::wireguard::WireGuardGate>>,
+    /// The search for subtitles online (a fake provider); none by default.
+    online: Option<crate::subtitles::OnlineConfig>,
+    /// Where the player finds the subtitles got online, with a text renderer to show them; none
+    /// by default.
+    kept: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -408,6 +413,8 @@ impl Default for Options {
             setup: None,
             ssh: None,
             wireguard: None,
+            online: None,
+            kept: None,
         }
     }
 }
@@ -479,6 +486,10 @@ impl Rig {
         let mut backend = FakeBackend::new(24 * 3600 * 10, FrameRate::new(24000, 1001));
         backend.dynamic = o.dynamic;
         backend.hang = o.hang.clone();
+        if let Some(dir) = o.kept {
+            backend.kept = dir;
+            backend.text = Some(Arc::default());
+        }
         let decoders = backend.decoders.clone();
         let backend = Arc::new(backend);
         *o.backend.lock().expect("backend") = Arc::downgrade(&backend);
@@ -575,6 +586,7 @@ impl Rig {
             setup: o.setup,
             ssh: o.ssh,
             wireguard: o.wireguard,
+            online: o.online,
         };
         let ui = TestUi::default();
         let shell = match Shell::start(input, open, make, Box::new(ui.clone()), cfg) {
@@ -4323,6 +4335,7 @@ fn a_power_request_refused_is_told_and_nothing_else_asks() {
 }
 
 mod library;
+mod online;
 mod setup;
 
 /// A refused setting reaches the journal by its name and the refusal, never by the value

@@ -2,6 +2,7 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 use super::*;
+use crate::recognise::{PlaceKind, recognise};
 use crate::tmdb::http::{SUBTITLES_FILE_HOST, request_bytes};
 
 fn key() -> Key {
@@ -379,4 +380,54 @@ fn what_each_status_means() {
     ] {
         assert_eq!(Fault::from(e), want);
     }
+}
+
+/// What is sent of a file: its match's id, else an id its name holds, else its title; never a
+/// name that isn't one.
+#[test]
+fn what_a_file_is_to_the_provider() {
+    use TitleKind::{Film, Show};
+    let of = |path: &str, matched| Title::of(&recognise(path, PlaceKind::Auto), matched);
+    let film = "Paper Boat (2020)/Paper.Boat.2020.1080p.BluRay.x264-GRP.mkv";
+    assert_eq!(of(film, Some((Film, 77))), Title::Film { tmdb: 77 });
+    assert_eq!(
+        of(film, None),
+        Title::FilmNamed {
+            title: "Paper Boat".into(),
+            year: Some(2020)
+        }
+    );
+    // a match of another kind, or an id that is none
+    for bad in [(Show, 77), (Film, 0), (Film, -4), (Film, i64::MAX)] {
+        assert!(matches!(of(film, Some(bad)), Title::FilmNamed { .. }));
+    }
+    assert_eq!(
+        of("Paper Boat (2020) [tmdbid-9].mkv", None),
+        Title::Film { tmdb: 9 }
+    );
+    let episode = "A Show/Season 2/A.Show.S02E03E04.720p.mkv";
+    assert_eq!(
+        of(episode, Some((Show, 5))),
+        Title::Episode {
+            show_tmdb: 5,
+            season: 2,
+            episode: 3
+        }
+    );
+    assert_eq!(
+        of(episode, None),
+        Title::EpisodeNamed {
+            show: "A Show".into(),
+            season: 2,
+            episode: 3
+        }
+    );
+    assert_eq!(
+        of("A Show/A Show - 2021-03-14.mkv", Some((Show, 5))),
+        Title::Unknown
+    );
+    let unknown = Recognised::Unknown {
+        name: "private words".into(),
+    };
+    assert_eq!(Title::of(&unknown, None), Title::Unknown);
 }

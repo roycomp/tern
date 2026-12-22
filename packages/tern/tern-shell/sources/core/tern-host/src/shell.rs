@@ -60,7 +60,9 @@ use tern_api::setup::{
     EndReason, SetupError, SetupEvent, SetupId, SetupRequest, SshError, WireGuardError,
 };
 use tern_api::sources::{SCAN_AFTER, SourcesError, SourcesEvent, SourcesRequest};
-use tern_api::subtitles::{FindError, SubtitlesEvent, SubtitlesRequest};
+use tern_api::subtitles::{
+    FindError, Refusal as SubtitlesRefusal, SubtitlesEvent, SubtitlesRequest,
+};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
@@ -93,6 +95,7 @@ use crate::setup::{Call, Reply, Session, SetupConfig, SetupNote};
 use crate::signals::SignalFd;
 use crate::sources::SourcesKeeper;
 use crate::ssh::{SshGate, SshJob, SshWorker, Wiped};
+use crate::subtitles::{Ask, Online, OnlineConfig, OnlineNote};
 use crate::threads;
 use crate::timezone::TimeZone;
 use crate::wake::{self, WakeReader, Waker};
@@ -184,6 +187,8 @@ pub(crate) enum Note {
     Library(LibraryNote),
     /// The setup page's server, SSH's and WireGuard's answers (`setup`, `ssh`, `wireguard`).
     Setup(SetupNote),
+    /// The search for subtitles online (`subtitles`): a step, or its end.
+    Subtitles(OnlineNote),
 }
 
 /// What other threads use to give the loop news: the channel, then a wake-up.
@@ -254,6 +259,9 @@ pub(crate) struct ShellConfig {
     /// WireGuard's helper (`wireguard::BoxWireGuard` on the box); none: its requests are
     /// answered `Unavailable`.
     pub(crate) wireguard: Option<Arc<WireGuardGate>>,
+    /// The search for subtitles online (`subtitles::OnlineConfig::on_the_box`); none: a search
+    /// fails.
+    pub(crate) online: Option<OnlineConfig>,
 }
 
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
@@ -632,6 +640,10 @@ pub(crate) struct Shell<S: EventSource> {
     ssh: Option<SshWorker>,
     wireguard_gate: Option<Arc<WireGuardGate>>,
     wireguard: Option<WireGuardWorker>,
+    /// The search for subtitles online, if its thread runs.
+    online: Option<Online>,
+    /// The file the player was given last, with its open: what subtitles are looked for.
+    film: Option<(u64, PathBuf)>,
     /// For the setup page's server: the loop's news.
     notifier: Notifier,
     /// The library's items the UI was told of, with their files, so a `Play` opens at once
@@ -866,6 +878,12 @@ impl<S: EventSource> Shell<S> {
             })
             .ok()
         });
+        let online = cfg.online.and_then(|online| {
+            let tell = setup_notifier.clone();
+            Online::start(online, Arc::new(move |n| tell.send(Note::Subtitles(n))))
+                .inspect_err(|e| log!("subtitles: no thread to look for them online ({e})"))
+                .ok()
+        });
         let front = Front::start(ui, start, link, Box::new(plane), waker, cfg.front)
             .map_err(failed("the ui thread"))?;
         log!("front end: {}", front.name());
@@ -894,6 +912,8 @@ impl<S: EventSource> Shell<S> {
             ssh,
             wireguard_gate: cfg.wireguard,
             wireguard,
+            online,
+            film: None,
             notifier: setup_notifier,
             items: HashMap::new(),
             library_open: None,
@@ -1063,6 +1083,7 @@ impl<S: EventSource> Shell<S> {
             }
         }
         self.retry_pending();
+        self.subtitle_got();
         self.power_due(now);
         self.restart(now);
         self.sources_scan_due(now);
@@ -1112,7 +1133,7 @@ impl<S: EventSource> Shell<S> {
         if let Some(t) = self.lister.as_ref().and_then(|l| l.next_deadline()) {
             consider(t);
         }
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.online.as_ref().is_some_and(|o| o.to_add().is_some()) {
             consider(now + PENDING_RETRY);
         }
         if let Some(p) = self.powering.filter(|p| !p.accepted) {
@@ -1255,6 +1276,10 @@ impl<S: EventSource> Shell<S> {
             }
             Note::Library(n) => self.library_note(n),
             Note::Setup(n) => self.setup_note(n),
+            Note::Subtitles(n) => {
+                let event = self.online.as_mut().and_then(|o| o.note(n));
+                self.subtitles_events(event);
+            }
             Note::UiMode(outcome) => {
                 log!("UI mode: {outcome}");
                 let out = self.settings.ui_mode_applied(outcome);
@@ -1315,6 +1340,10 @@ impl<S: EventSource> Shell<S> {
                 if let PlayerEvent::TrackDone(done) = ev {
                     self.track_answer(done);
                 }
+                if let PlayerEvent::SubtitleAdded(done) = ev {
+                    let event = self.online.as_mut().and_then(|o| o.answered(done));
+                    self.subtitles_events(event);
+                }
                 for e in events {
                     self.tell(e);
                 }
@@ -1359,7 +1388,14 @@ impl<S: EventSource> Shell<S> {
         }
         #[cfg(test)]
         self.told.push(e.clone());
+        let ended = matches!(e, PlaybackEvent::Ended { .. });
         self.send(e.into());
+        // its search ends with it, told after it
+        if ended {
+            let open = self.sessions.current_open();
+            let event = self.online.as_mut().and_then(|o| o.session(open));
+            self.subtitles_events(event);
+        }
     }
 
     /// What the current session's file is and how it plays, told as it changes (ADR-0011's
@@ -1650,6 +1686,9 @@ impl<S: EventSource> Shell<S> {
         }
         self.pending = None;
         self.sessions.player_gone();
+        if let Some(o) = self.online.as_mut() {
+            o.player_gone();
+        }
         let gone = Failure::new(FailureKind::NoPlayer, None, "the player stopped");
         for e in self.sessions.end(End::Failed(api::failure(&gone))) {
             self.tell(e);
@@ -1939,6 +1978,10 @@ impl<S: EventSource> Shell<S> {
                         None => {
                             out.extend(self.sessions.opened(*session, true));
                             if let PlaybackRequest::Open { path, .. } = &r {
+                                self.film = self
+                                    .sessions
+                                    .current_open()
+                                    .map(|open| (open, path.clone()));
                                 // the item that plays (a show's item: its episode)
                                 let item = self
                                     .library_playing
@@ -2158,39 +2201,111 @@ impl<S: EventSource> Shell<S> {
 
     /// A UI's request about subtitles online (`tern_api::subtitles`).
     fn subtitles_request(&mut self, r: SubtitlesRequest) {
+        let prefs = self.settings.prefs().online_subtitles();
+        let refuse = |shell: &mut Self, request, refusal| {
+            log!("subtitles: a search refused: {refusal:?}");
+            shell.send(SubtitlesEvent::Refused { request, refusal }.into());
+        };
         match r {
             SubtitlesRequest::Offer { id } => {
-                let offer = crate::subtitles::offer(&self.settings.prefs().online_subtitles());
+                let offer = match &self.online {
+                    Some(o) => o.offer(&prefs),
+                    None => crate::subtitles::offer(&prefs),
+                };
                 self.send(SubtitlesEvent::Offer { id, offer }.into());
             }
-            SubtitlesRequest::Find { id, session, .. } => {
-                if self.sessions.current() != Some(session) {
-                    let refusal = tern_api::subtitles::Refusal::NotCurrent;
-                    self.send(
-                        SubtitlesEvent::Refused {
-                            request: r,
-                            refusal,
-                        }
-                        .into(),
-                    );
-                    return;
-                }
-                let error = match self.settings.prefs().online_subtitles().key {
-                    None => FindError::NoKey,
-                    // the search isn't there yet
-                    Some(_) => FindError::Service,
+            SubtitlesRequest::Find {
+                id,
+                session,
+                ref language,
+                content,
+            } => {
+                let current = self.sessions.current() == Some(session);
+                // a session is current only once the player took its file
+                let film = self
+                    .film
+                    .clone()
+                    .filter(|(open, _)| current && self.sessions.current_open() == Some(*open));
+                let Some((open, film)) = film else {
+                    return refuse(self, r, SubtitlesRefusal::NotCurrent);
                 };
-                self.send(
-                    SubtitlesEvent::Found {
+                let known = tern_api::subtitles::LANGUAGES.iter().any(|(c, region)| {
+                    *c == language.code && *region == language.region.as_deref()
+                });
+                if !known {
+                    return refuse(self, r, SubtitlesRefusal::NoSuchLanguage);
+                }
+                log!("command: subtitles online: {} {content:?}", language.tag());
+                // what the player knows of the file, once it has begun it
+                let status = if self.sessions.theirs() {
+                    self.status()
+                } else {
+                    PlayerStatus::default()
+                };
+                let ask = Ask {
+                    id,
+                    session,
+                    open,
+                    film,
+                    duration: status.duration,
+                    frame_rate: status.video.map(|v| v.frame_rate),
+                    language: language.clone(),
+                    content,
+                };
+                let events = match self.online.as_mut() {
+                    Some(o) => o.find(ask, prefs),
+                    None => vec![SubtitlesEvent::Found {
                         id,
                         session,
-                        result: Err(error),
-                    }
-                    .into(),
+                        result: Err(if prefs.key.is_none() {
+                            FindError::NoKey
+                        } else {
+                            FindError::Failed
+                        }),
+                    }],
+                };
+                self.subtitles_events(events);
+            }
+            SubtitlesRequest::Cancel { id } => {
+                let event = self.online.as_mut().and_then(|o| o.cancel(id));
+                self.subtitles_events(event);
+            }
+        }
+    }
+
+    fn subtitles_events(&mut self, events: impl IntoIterator<Item = SubtitlesEvent>) {
+        for e in events {
+            if let SubtitlesEvent::Found { result: Ok(s), .. } = &e {
+                log!(
+                    "subtitles: got online: #{}, {:?}, {:?}, {} left today",
+                    s.track.0,
+                    s.matched,
+                    s.timing,
+                    s.left_today.map_or("?".into(), |n| n.to_string())
                 );
             }
-            // nothing runs
-            SubtitlesRequest::Cancel { .. } => {}
+            self.send(e.into());
+        }
+    }
+
+    /// The subtitle a search got, given to the player; again at the next pass when its queue is
+    /// full.
+    fn subtitle_got(&mut self) {
+        let Some(path) = self.online.as_ref().and_then(Online::to_add) else {
+            return;
+        };
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        player.add_subtitle(&path);
+        match player.dropped() {
+            None => {
+                if let Some(o) = self.online.as_mut() {
+                    o.taken();
+                }
+            }
+            Some(Dropped::Busy) => {}
+            Some(Dropped::Stopped) => self.player_gone(),
         }
     }
 
@@ -2988,6 +3103,8 @@ impl<S: EventSource> Shell<S> {
         drop(self.lister.take());
         // what waits is written before the program goes
         drop(self.saver.take());
+        // a search under way is given up
+        drop(self.online.take());
         // the library's last records written, its threads stopped
         drop(self.library.take());
         // a run of tern-timezone under way stopped, its thread joined

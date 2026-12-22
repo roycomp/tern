@@ -31,7 +31,8 @@ pub(crate) const ANSWERS: libc::c_int = 5;
 pub(crate) const ASKED: libc::c_int = 10;
 /// Nobody waits for it.
 pub(crate) const UNSEEN: libc::c_int = 15;
-/// The lowest priority: long work through many files (scans, FFmpeg's probe).
+/// The lowest priority: long work through many files (scans, FFmpeg's probe), and work beside a
+/// film playing.
 pub(crate) const LOWEST: libc::c_int = 19;
 
 /// The priority of the thread `name`, as tern-host starts it; none: the program's own, left
@@ -57,6 +58,8 @@ pub(crate) fn tier(name: &str) -> Option<libc::c_int> {
         // an instance's calls; the settings' file
         "library-hook" | "settings-saver" => Some(UNSEEN),
         "library-scan" | "library-told" | "library-ffprobe" => Some(LOWEST),
+        // a search the user waits for, but always while a film plays: behind all of it
+        "subtitles-online" => Some(LOWEST),
         _ => {
             debug_assert!(false, "the thread {name} has no priority in nice::tier");
             None
@@ -109,7 +112,7 @@ mod tests {
     use crate::threads;
 
     /// Every thread's priority, as the module's comment gives it.
-    const THREADS: [(&str, libc::c_int); 20] = [
+    const THREADS: [(&str, libc::c_int); 21] = [
         ("ui", 0),
         ("screen", 0),
         ("player-events", 0),
@@ -130,6 +133,7 @@ mod tests {
         ("library-scan", 19),
         ("library-told", 19),
         ("library-ffprobe", 19),
+        ("subtitles-online", 19),
     ];
 
     /// The nice value the thread `name` runs at, started from this thread.

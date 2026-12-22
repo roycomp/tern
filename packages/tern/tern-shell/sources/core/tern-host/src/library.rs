@@ -687,7 +687,7 @@ impl Drop for LibraryHost {
 
 /// Joins the library's thread `name` if it ends within `patience`; else leaves it (a share
 /// holds it in the kernel) to end with the process.
-fn join_within(t: JoinHandle<()>, patience: Duration, name: &str) {
+pub(crate) fn join_within(t: JoinHandle<()>, patience: Duration, name: &str) {
     let end = std::time::Instant::now() + patience;
     while !t.is_finished() && std::time::Instant::now() < end {
         std::thread::sleep(Duration::from_millis(5));
@@ -700,7 +700,7 @@ fn join_within(t: JoinHandle<()>, patience: Duration, name: &str) {
 }
 
 /// Opens the store at `path`, its folder made if missing; logged either way.
-fn open(path: &Path) -> Option<tern_library::store::Library> {
+pub(crate) fn open(path: &Path) -> Option<tern_library::store::Library> {
     if let Some(dir) = path.parent()
         && let Err(e) = tern_core::store::make_dir(dir)
     {
