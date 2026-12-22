@@ -24,6 +24,7 @@ decided and what was done. Read it before starting work, and keep it current.
 | `private.md` | **Not in git** (`docs/.gitignore`): details of the user's own setup that help development, such as how to reach their Pi. Exists only on the user's machine |
 | [libreelec/overview.md](libreelec/overview.md) | How the LibreELEC build system works and where Tern ties in |
 | [workflows/build.md](workflows/build.md) | Building, flashing and updating Tern |
+| [workflows/wireguard.md](workflows/wireguard.md) | WireGuard for the whole box: giving a config, what goes through it, when it doesn't connect |
 | [tern-shell/architecture.md](tern-shell/architecture.md) | Tern's own program: crates, owners and the contracts between them |
 
 ## Repositories
@@ -89,7 +90,10 @@ about imports and deletions ([ADR-0016](decisions/0016-radarr-and-sonarr-tell-te
 setup from a phone with a first-boot wizard and SSH's choice
 ([ADR-0017](decisions/0017-phone-setup-first-boot-and-ssh.md)), both built, not yet tried on
 the Pi; a film's versions and its collection in its films' place
-([ADR-0018](decisions/0018-versions-and-collections.md)), the core's part built. Tern's repository is MIT with eight
+([ADR-0018](decisions/0018-versions-and-collections.md)), the core's part built;
+every update passes a gate before it is installed ([ADR-0019](decisions/0019-update-gate.md)); and
+WireGuard for the whole box ([ADR-0020](decisions/0020-wireguard-for-the-whole-box.md)), built and
+on the box, not yet tried there with a config. Tern's repository is MIT with eight
 files under the GPL version 2 ([README](../README.md#licence)). What has run on the Pi, what has not and what is
 next: [handoff.md](handoff.md); the history: [journal.md](journal.md) via [topics.md](topics.md).
 

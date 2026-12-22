@@ -344,3 +344,7 @@ registration vs typed by the user; a listening port on the box.
   direct. Documented; limiting "local" to private ranges would close it (ADR-0020, point 3).
 - Left from the review, minor: `take_down` doesn't retry by itself; `remove` fails when the config's path
   is a directory; an unanswered endpoint lookup holds the service's loop up to about 8 s.
+- From the review for v0.1 (2026-12-22), minor: tern-wireguard looks only for its nftables table's name, so
+  a table emptied by hand (root's own `nft`) is not put back; compare `nft list table` with what was
+  loaded. After one failed `wg show` an old handshake can read as connected for up to 185 s. The API takes
+  a config of up to 64 KiB, the helper 16 KB (it refuses it, `too-big`).

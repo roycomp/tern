@@ -3493,3 +3493,13 @@ that `tern-api`'s new variants need to compile.
   `docs/logs/2026-12-22-settings-network/`. Not on the box yet (it runs 9363d3a).
 - Loose ends: ec60d65 the agents' models and efforts, the inspector's Mesa check; f7a2fca the audit
   tools' lines out of the gate's list. Open on WireGuard: `considerations.md`.
+
+## 2026-12-22 — Review of 6fa301e..c25aa66; checkpoint v0.1
+
+- `tern-reviewer`: 0 must, 4 should, 9 nits; last reviewed c25aa66. Fixed: the end-to-end check that
+  failed now and then (the test's own fault: the router didn't know the box's hardware address), the
+  README's map and status, `handoff.md` written anew. Left, minor: `considerations.md`. The known GPU
+  model in the unpushed history (47a1fe7) waits for the user's word before a push.
+- Checked: 1983 tests pass, 10 ignored; clippy and fmt clean; helper 181, time zone 61; end to end 361 of
+  361, `public_dns` 7 of 7 runs.
+- Tagged `v0.1`, local. The box runs 3a687d7-home: the same WireGuard service, without the Network section.
