@@ -34,8 +34,10 @@ class Push(unittest.TestCase):
         self.run_git("remote", "add", "origin", os.path.join(self.top, "remote"))
         os.makedirs(os.path.join(self.repo, "tools/tern"))
         shutil.copy(TOOL, os.path.join(self.repo, "tools/tern/private-check.py"))
-        self.write("docs/private-terms.txt", "# a comment\n(?i)rosebud\n")
-        self.write("build-options", 'export TERN_KEY="s3cretvalue"\nTERN_X=ab\n')
+        self.write("docs/private-terms.txt", "# a comment\n(?i)rosebud\n(?i)xanadu hall\n")
+        self.write("build-options", 'export TERN_KEY="s3cretvalue"\nTERN_X=ab\n'
+                   "TERN_C_KEY='with # inside' # a note\nTERN_D=plainvalue # a note\n"
+                   'TERN_LIST="nfs://filer77/films smb://filer88/shows"\n')
         self.write(".gitignore", "/build-options\n/docs/private-terms.txt\n")
         self.commit("first")
         r = subprocess.run(["python3", "-I", "tools/tern/private-check.py", "install"],
@@ -92,6 +94,7 @@ class Push(unittest.TestCase):
         self.stopped("v1", says="tag:")
         self.run_git("branch", "rosebud")
         self.stopped("rosebud", says="the ref's name")
+        self.stopped("main:rosebud", says="the ref's name")
         self.write("rosebud.txt", "x\n")
         self.commit("second")
         self.stopped(says=" path")
@@ -104,11 +107,61 @@ class Push(unittest.TestCase):
         self.commit("second")
         self.stopped(says="the value of TERN_KEY")
 
+    def test_values_with_a_comment_and_of_a_list(self):
+        for text, says in (("with # inside", "TERN_C_KEY"), ("plainvalue", "TERN_D"),
+                           ("smb://filer88/shows", "TERN_LIST"), ("on filer77.", "TERN_LIST")):
+            self.write("a", text + "\n")
+            self.commit("second")
+            self.stopped(says="the value of " + says)
+            self.run_git("reset", "-q", "--hard", "HEAD~1")
+        self.write("build-options", 'TERN_KEY="left open\n')
+        self.stopped(says="can't be read")
+
+    def test_a_term_broken_over_two_lines(self):
+        for text in ("at Xanadu\nHall today\n", "# at Xanadu\n#   Hall today\n", "> Xanadu  \n> hall\n"):
+            self.write("a", text)
+            self.commit("second")
+            self.stopped(says="private-terms.txt line 3")
+            self.run_git("reset", "-q", "--hard", "HEAD~1")
+        self.commit("about it\n\nthat Xanadu\nHall")
+        self.stopped(says=" message")
+        # two files' lines are not one text
+        self.run_git("reset", "-q", "--hard", "HEAD~1")
+        self.write("a", "Xanadu\n")
+        self.write("b", "Hall\n")
+        self.commit("second")
+        self.assertEqual(self.push().returncode, 0)
+
+    def test_files_git_calls_binary(self):
+        for data, attributes in ((b"x\0y\nRosebud\n", ""), ("Rosebud\n".encode("utf-16"), ""),
+                                 (b"Rosebud\n", "a -diff\n")):
+            self.write(".gitattributes", attributes)
+            with open(os.path.join(self.repo, "a"), "wb") as f:
+                f.write(data)
+            self.commit("second")
+            self.stopped(says="private-terms.txt line 2")
+            self.run_git("reset", "-q", "--hard", "HEAD~1")
+        with open(os.path.join(self.repo, "a.png"), "wb") as f:
+            f.write(bytes(range(256)) * 40)
+        self.commit("a picture")
+        r = self.push()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("a binary file, look at it yourself: a.png", r.stderr)
+
+    def test_addresses_that_are_nobodys(self):
+        self.write("a", "a@example.org git@github.com:x/y noreply@anthropic.com getty@tty1.service\n"
+                   "1+x@users.noreply.github.com u@nas.example\n"
+                   "root@tern.local https://me@www.service.org/ dev@libreelec.tv\n")
+        self.commit("second")
+        r = self.push()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_private_paths_keys_and_addresses(self):
         for path, text, says in (
                 ("docs/logs/x.md", "x\n", "must not be in the repository"),
                 ("a", "-----BEGIN OPENSSH " + "PRIVATE KEY-----\n", "a private key"),
-                ("a", "write to some.one@" + "gmail.com\n", "an e-mail address")):
+                ("a", "write to some.one@" + "gmail.com\n", "an e-mail address"),
+                ("a", "<some.one@" + "mail.some-firm.co.uk>\n", "an e-mail address")):
             self.write(path, text)
             self.commit("second")
             self.stopped(says=says)
