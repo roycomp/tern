@@ -975,3 +975,8 @@ After trying image `bac9910-home`:
   no commits should ever contain any private info, and the repo should also not contain any private info."
 - "the default build command should use the default tern ui we have. doing `make image` should build tern with
   our ui. to build tern with just the core ui could use a build option or an envvar or something"
+
+## 2026-12-22 — The image with the subtitle key
+
+- "i added the key into `build-options`": the go-ahead for the image offered just before: built and
+  checked on this PC, not installed.

@@ -3579,3 +3579,19 @@ that `tern-api`'s new variants need to compile.
 - LibreELEC's new pin: LLVM 23.1.8 and `tern-shell` (at 8ec5f00, `TERN_UI` unset: Home) build on it; 2150 tests
   pass, target-check and pkgcheck are clean, every library and symbol the program needs is there. No image
   built; nothing of it has run on the Pi.
+
+## 2026-12-22 — The image with online subtitles and the new LibreELEC, not installed
+
+`make image` from `bdc2235` (Home, the default): `devel-20261222223221-bdc2235-home`, on this PC
+only. The offline inspection passes, no blocker: kernel 6.18.68 with its modules, WireGuard, HEVC
+decoder, sshd, the same default target and enabled units as v0.1, subtitles off by default, the
+OpenSubtitles key in `keys.conf` (0600). The gate, run against the box with `pi.sh gate` (reads
+only): 16 checks pass, the one refusal is the changed kernel, so installing needs the user's
+`--force` at a terminal, best beside the box. The image also carries newer Pi 5 bootloader firmware
+(2026-12-15). Not tried: anything on a Pi, a live subtitle search. Logs:
+`docs/logs/2026-12-22-image-subtitles{.log,-gate.log,-inspect.md}`.
+Nothing applies that firmware by itself: `tern-cec-wake` writes only into the very build that is
+running (2026-12-02 on the box). A slip while checking it: `rpi-eeprom-update`, run on the box to
+read the version, is LibreELEC's wrapper, which remounts `/flash` read-write and back on every call.
+Checked after: `/flash` read-only, KERNEL and SYSTEM as v0.1's, nothing pending. To read the
+version, use `/usr/bin/.rpi-eeprom-update.real` or the device tree's `build-timestamp`.
