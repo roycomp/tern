@@ -2,8 +2,8 @@
 name: shell-dev
 description: "tern-shell's core except playback: runtime (tern-host), input (evdev, CEC), tern-api keeper, text UI, layering test, power via logind. Not the GPU UI. Host tests only."
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: high
-model: opus
+effort: xhigh
+model: claude-opus-5-6
 color: blue
 ---
 

@@ -2,8 +2,8 @@
 name: ui-dev
 description: "Tern's GPU UI crates under sources/ui/ (EGL/GLES on V3D, GBM, shaders, layout, motion, fonts) and docs/ui/design.md. Uses tern-api only; never edits sources/core/. Tests with the fake core and screenshots."
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: high
-model: opus
+effort: xhigh
+model: claude-opus-5-6
 color: purple
 ---
 

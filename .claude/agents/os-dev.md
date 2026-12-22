@@ -2,8 +2,8 @@
 name: os-dev
 description: "The LibreELEC side without Kodi: package.mk recipes in packages/tern/, the TERN_UI option, tools/tern/libreelec.sh, units, default target, network/SSH/time services, update path, distributions/Tern/, tern-sleep. Changes LibreELEC only through patches/libreelec/."
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: high
-model: sonnet
+effort: xhigh
+model: claude-sonnet-5-6
 color: pink
 ---
 

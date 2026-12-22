@@ -3,7 +3,7 @@ name: package-builder
 description: "Builds, unpacks and cleans single packages (make package, pkgcheck), builds and tests tern-shell (test, fmt, clippy via tools/tern/cargo.sh) and diagnoses failures from the logs. Never the full image unless the user asked."
 tools: Bash, Read, Grep, Glob, Edit, Write
 effort: medium
-model: sonnet
+model: claude-sonnet-5-6
 color: yellow
 ---
 

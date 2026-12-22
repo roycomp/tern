@@ -2,8 +2,8 @@
 name: reference-reader
 description: "Read-only research into how Kodi's source, LibreELEC's patches, the kernel, FFmpeg or the web solved a problem; returns the approach with refs, never code. Use before work Kodi, the kernel or FFmpeg already solved."
 tools: Bash, Read, Grep, Glob, WebSearch, WebFetch
-effort: high
-model: sonnet
+effort: xhigh
+model: claude-sonnet-5-6
 color: cyan
 ---
 

@@ -2,8 +2,8 @@
 name: libreelec-sync
 description: "Moves the pinned LibreELEC commit (libreelec.pin), re-applies and fixes patches/libreelec/, checks Tern's options and packages still build. Only when the user asked for a sync; local commits only."
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: high
-model: opus
+effort: xhigh
+model: claude-opus-5-6
 color: purple
 ---
 

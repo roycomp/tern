@@ -2,8 +2,8 @@
 name: media-dev
 description: "Tern's playback path in Rust (tern-media, tern-display, tern-core media modules): FFmpeg demux, HEVC hardware decode, KMS video plane, HDR, mode switching, A/V sync, HDMI passthrough, and the playback parts of tern-api. Host tests only."
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: high
-model: opus
+effort: xhigh
+model: claude-opus-5-6
 color: green
 ---
 

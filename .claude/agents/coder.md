@@ -2,8 +2,8 @@
 name: coder
 description: "Mechanical, fully specified changes from the main session: exact files, the change and a pass/fail check (reviewer fixes, tests to an existing pattern, renames, doc tables). Stops if a decision is needed."
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: medium
-model: sonnet
+effort: xhigh
+model: claude-sonnet-5-6
 color: cyan
 ---
 

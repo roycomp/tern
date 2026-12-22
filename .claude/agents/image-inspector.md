@@ -3,7 +3,7 @@ name: image-inspector
 description: "Offline check of a built Tern image in target/ before flashing: checksums, layout, no Kodi, tern-shell as aarch64 with its libraries, Mesa only in a GPU-UI image, defaults, nothing personal. Use when a recipe, unit, dependency or distro option changed."
 tools: Bash, Read, Grep, Glob
 effort: medium
-model: sonnet
+model: claude-sonnet-5-6
 color: cyan
 ---
 
@@ -122,8 +122,9 @@ line it printed):
 15. **Mesa and the front end:** which front end the image was built with (`TERN_UI`, default
     `text`; the caller says, or `docs/workflows/build.md` says where it is set). For a GPU-UI
     image, Mesa's libraries are in `sys/usr/lib/` (`libEGL.so.1`, `libGLESv2.so.2`,
-    `libgbm.so.1`, `libgallium-*.so`, `gbm/dri_gbm.so`) and `tern-shell`'s `NEEDED` lists
-    `libEGL`, `libGLESv2` and `libgbm` (check 11 then resolves them). For a text-UI image none
+    `libgbm.so.1`, `libgallium-*.so`, `gbm/dri_gbm.so`) and `tern-shell` loads
+    `libEGL`, `libGLESv2` and `libgbm` at run time, so its `NEEDED` doesn't list them
+    (`docs/workflows/build.md`, "The front end"). For a text-UI image none
     of them is under `sys/` and `tern-shell`'s `NEEDED` names none. If the front end can't be
     told, report what the image holds and mark the line not checked.
 

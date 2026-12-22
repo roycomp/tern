@@ -2,8 +2,8 @@
 name: tern-reviewer
 description: "Read-only pre-commit reviewer: secrets and private details, Kodi code or concepts, Rust safety (unsafe, panics), core/UI layering, package.mk and scripts against LibreELEC standards, rules for LibreELEC files, KB rules. Only for risky changes."
 tools: Bash, Read, Grep, Glob
-effort: high
-model: fable
+effort: xhigh
+model: claude-fable-5-2
 color: orange
 ---
 

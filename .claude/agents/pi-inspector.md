@@ -3,7 +3,7 @@ name: pi-inspector
 description: "Read-only SSH inspection of the live Pi: tern-shell's journal, KMS, ALSA, CEC, decoder, services, os-release; compares with earlier readings. Never changes anything."
 tools: Bash, Read, Grep, Glob
 effort: medium
-model: sonnet
+model: claude-sonnet-5-6
 color: red
 ---
 
