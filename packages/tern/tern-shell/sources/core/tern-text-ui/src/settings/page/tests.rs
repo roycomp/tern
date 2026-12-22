@@ -716,7 +716,7 @@ fn the_last_detection_stands_in_marked_until_a_tv_comes() {
 }
 
 #[test]
-fn every_setting_has_a_place_the_catalogue_has() {
+fn every_setting_has_a_place_the_catalogue_has_or_in_network() {
     let c = Catalogue::builtin();
     let snap = connected().snapshot().pages();
     // every setting the core sends has its place and label here
@@ -724,7 +724,7 @@ fn every_setting_has_a_place_the_catalogue_has() {
     for s in &snap.settings {
         let e = find(s.key.as_str()).unwrap_or_else(|| panic!("{} has no place", s.key.as_str()));
         assert!(
-            c.categories(e.section).contains(&e.category),
+            e.section == "Network" || c.categories(e.section).contains(&e.category),
             "{} › {}",
             e.section,
             e.category

@@ -77,7 +77,8 @@ fn every_place_is_reached_and_left_by_back() {
     let mut p = Page::new();
     let snap = p.core.settings().pages();
     let sections = sections(c, &snap);
-    assert_eq!(sections.len(), 12);
+    // the catalogue's 12, and Network
+    assert_eq!(sections.len(), 13);
     for (si, s) in sections.iter().enumerate() {
         p.nav.levels[0].focus = si;
         p.press(&[Key::Select]);
@@ -435,4 +436,18 @@ fn the_glass_frost_steps_by_ten_under_interface_skin() {
     // Back leaves it as everywhere
     assert!(!p.press(&[Key::Back]).0.leave);
     assert_eq!(title(&p.nav.levels), "Settings › Interface");
+}
+
+#[test]
+fn libreelecs_sections_hold_no_active_setting() {
+    let core = FakeCore::new();
+    let snap = &core.settings().pages();
+    let all = sections(Catalogue::builtin(), snap);
+    let network = all.iter().position(|s| s == "Network");
+    let first = all.iter().position(|s| s.starts_with(LIBREELEC));
+    assert!(network.is_some() && network < first, "{all:?}");
+    assert_eq!(tern_count(snap, "Network", None), 1);
+    for section in all.iter().filter(|s| s.starts_with(LIBREELEC)) {
+        assert_eq!(tern_count(snap, section, None), 0, "{section}");
+    }
 }

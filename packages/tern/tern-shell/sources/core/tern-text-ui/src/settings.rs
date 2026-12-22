@@ -135,12 +135,22 @@ fn places(s: &Snapshot) -> Vec<(&'static str, &'static str)> {
     out
 }
 
-/// The sections: the catalogue's, in its order, and any of Tern's it lacks.
+/// The start of LibreELEC's sections' names: they hold inactive settings only (the user,
+/// 2026-12-22).
+const LIBREELEC: &str = "LibreELEC: ";
+
+/// The sections: the catalogue's, in its order, and any of Tern's it lacks, before
+/// LibreELEC's.
 fn sections(c: &Catalogue, s: &Snapshot) -> Vec<String> {
     let mut out: Vec<String> = c.sections().iter().map(|s| s.to_string()).collect();
+    let mut at = out
+        .iter()
+        .position(|x| x.starts_with(LIBREELEC))
+        .unwrap_or(out.len());
     for (section, _) in places(s) {
         if !out.iter().any(|x| x == section) {
-            out.push(section.to_string());
+            out.insert(at, section.to_string());
+            at += 1;
         }
     }
     out

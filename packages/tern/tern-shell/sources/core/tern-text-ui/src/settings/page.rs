@@ -139,11 +139,11 @@ pub const PAGE: [Entry; 49] = [
         )
     },
     entry(TIME_ZONE, "Interface", "Regional", "Time zone"),
-    // where LibreELEC's settings had it
+    // a section of Tern's own: LibreELEC's hold inactive settings only
     entry(
         "network.wait_at_boot",
-        "LibreELEC: Network",
-        "Advanced Network Settings",
+        "Network",
+        "At start",
         "Wait for the network at start",
     ),
     // the library's (TMDB), under Kodi's Media › Library
