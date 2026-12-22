@@ -985,3 +985,10 @@ After trying image `bac9910-home`:
 
 - Shown the pictures of `once` beside today's: "yes" to its look, and to timing it on the box after
   the new image is installed and works.
+
+## 2026-12-22 — Install and benchmark it yourself
+
+- "install and benchmark it yourself", then "do a new full build with the new libreelec etc, and
+  install all of it onto the pi if it wont break it all": one image of everything with the measuring
+  tool (`TERN_AUDIT=yes`), checked, installed in one go, then Settings' faster turn timed on it. The
+  gate's override for the new kernel is typed by the user (ADR-0019).
