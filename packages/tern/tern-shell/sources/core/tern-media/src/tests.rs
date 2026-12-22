@@ -2137,6 +2137,88 @@ fn an_srt_beside_the_media_is_found_read_and_seeks_exactly() {
     );
 }
 
+/// A picture of a VobSub pair: its start in seconds, its size in bytes, forced.
+type VobSubPicture = (u32, u16, bool);
+
+/// A VobSub pair: for each language its code and its pictures, as `FakeBackend::open_vobsub`
+/// shows them.
+fn vobsub_pair(languages: &[(&str, &[VobSubPicture])]) -> (String, Vec<u8>) {
+    let (mut idx, mut sub) = (String::from("size: 720x576\n"), Vec::new());
+    for (n, (code, pictures)) in languages.iter().enumerate() {
+        idx.push_str(&format!("id: {code}, index: {n}\n"));
+        for (at, size, forced) in *pictures {
+            let (m, s) = (at / 60, at % 60);
+            let place = sub.len();
+            idx.push_str(&format!(
+                "timestamp: 00:{m:02}:{s:02}:000, filepos: {place:09x}\n"
+            ));
+            let mut data = vec![0u8; usize::from(*size)];
+            data[..2].copy_from_slice(&size.to_be_bytes());
+            data[usize::from(*size) - 1] = u8::from(*forced);
+            // a pack, and in it one packet of the private stream
+            sub.extend([0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xC3, 0xF8]);
+            let len = (data.len() + 4) as u16;
+            sub.extend([0, 0, 1, 0xBD]);
+            sub.extend(len.to_be_bytes());
+            sub.extend([0x81, 0, 0, 0x20 | n as u8]);
+            sub.extend(data);
+        }
+    }
+    (idx, sub)
+}
+
+/// A VobSub pair in the subtitle folder beside the film: a track for each language, its
+/// pictures read along with the film, after a seek too, and only the forced ones when that is
+/// what is asked for.
+#[test]
+fn a_vobsub_pair_in_a_subtitle_folder_is_read_along_with_the_film() {
+    let dir = Folder::new("vobsub");
+    dir.put("film.mkv", b"");
+    let (idx, sub) = vobsub_pair(&[
+        ("en", &[(0, 200, false), (3, 300, true), (20, 400, false)]),
+        ("de", &[(0, 220, false), (2, 320, false), (21, 420, false)]),
+    ]);
+    std::fs::create_dir(dir.0.join("Subs")).expect("a folder");
+    dir.put("Subs/Film.idx", idx.as_bytes());
+    dir.put("Subs/Film.sub", &sub);
+    let mut t = Test::new(24 * 60, true, |_, _| {});
+    with_subs(&mut t, SubtitleMode::Off);
+    t.p.open(&dir.0.join("film.mkv"));
+    let ev = events_until(&t.rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(ev.contains(&PlayerEvent::Started), "{ev:?}");
+    let list = t.p.status().subtitle_list;
+    let tracks: Vec<String> = list.iter().map(|s| s.describe()).collect();
+    assert_eq!(tracks, ["#1 eng VobSub external", "#2 deu VobSub external"]);
+    assert_eq!(shown_width(&t.display), None, "off until picked");
+    t.p.select_subtitles(1);
+    assert!(wait_shown(&t.display, Some(200)));
+    assert!(wait_shown(&t.display, Some(300)));
+    // a seek past the next one's start: it shows at once, being read from there
+    t.p.seek(20.5, false);
+    assert!(wait_shown(&t.display, Some(400)));
+    t.p.select_subtitles(2);
+    assert!(wait_shown(&t.display, Some(420)));
+    // forced only, back at the start: not the first picture, the one marked forced
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    with_subs(&mut t, SubtitleMode::ForcedOnly);
+    t.p.open(&dir.0.join("film.mkv"));
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing));
+    assert_eq!(
+        t.p.status().subtitles,
+        "Forced only: #1 eng VobSub external"
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut seen = None;
+    while seen.is_none() && Instant::now() < end {
+        seen = shown_width(&t.display);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(seen, Some(300), "the first picture isn't forced");
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
 /// The folder under `dir` of the subtitles kept for `film` (`tern_core::kept`), made.
 fn kept_folder(dir: &Folder, film: &std::path::Path) -> std::path::PathBuf {
     let stat = std::fs::metadata(film).expect("the film");

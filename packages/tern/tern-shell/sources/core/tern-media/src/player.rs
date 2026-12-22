@@ -37,7 +37,7 @@ use tern_core::status::{
     OutputInfo, OutputMode, PlayerControl, PlayerEvent, PlayerState, PlayerStatus, SdrReason,
     SubtitleFailure, SubtitleInfo, TrackKind, TrackRefusal, VideoInfo,
 };
-use tern_core::subfile::{self, ExternalSub};
+use tern_core::subfile::ExternalSub;
 use tern_core::subtitle::{
     self, FontFile, Selection, SubtitleMode, SubtitleStream, SubtitleTrack, TextRenderer,
 };
@@ -48,6 +48,7 @@ use tern_core::sync::{
 use tern_display::{Display, DisplayError, OutputRequest, OutputState, VideoColour};
 
 use crate::backend::*;
+use crate::beside;
 use crate::choose;
 use crate::queue::{Pop, Queue};
 use crate::soft::{self, DecodeTimes, Governor};
@@ -2271,6 +2272,8 @@ fn display_errno(e: &DisplayError) -> Option<i32> {
 struct SubFile {
     index: usize,
     path: PathBuf,
+    /// The `.sub` of a VobSub pair (`path` is its `.idx`).
+    pictures: Option<PathBuf>,
     sub: ExternalSub,
 }
 
@@ -2330,7 +2333,7 @@ fn add_kept(info: &mut MediaInfo, files: &mut Vec<SubFile>, path: PathBuf, sub: 
         title: sub.release.clone(),
         forced: sub.kind == KeptKind::Forced,
         hearing_impaired: sub.kind == KeptKind::Sdh,
-        default: false,
+        ..ExternalSub::default()
     };
     info.subtitles.push(SubtitleStream {
         index,
@@ -2347,60 +2350,19 @@ fn add_kept(info: &mut MediaInfo, files: &mut Vec<SubFile>, path: PathBuf, sub: 
     files.push(SubFile {
         index,
         path,
+        pictures: None,
         sub: x,
     });
     index
 }
 
-/// The subtitle files beside `path` (its folder listed read-only), added to `info`'s
-/// subtitle streams after the file's own.
+/// Lists the subtitle files beside `path` ([`beside::subtitles`]) after the file's own
+/// tracks.
 fn external_subtitles(path: &Path, info: &mut MediaInfo) -> Vec<SubFile> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Vec::new();
-    };
-    let dir = if dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        dir
-    };
-    let entries = match readonly::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(e) => {
-            log!("subtitle files: can't list {}: {e}", dir.display());
-            return Vec::new();
-        }
-    };
-    let media = name.to_string_lossy();
-    let mut names = Vec::new();
-    for e in entries.flatten().take(10_000) {
-        let n = e.file_name().to_string_lossy().into_owned();
-        // only names that can belong to the file are looked at (no stat for the others)
-        if !subfile::belongs(&media, &n) {
-            continue;
-        }
-        let size = readonly::metadata(&e.path())
-            .ok()
-            .filter(|m| m.is_file())
-            .map_or(0, |m| m.len());
-        names.push((n, size));
-    }
-    let subfile::Found {
-        subs: found,
-        too_large,
-    } = subfile::find(&media, &names);
-    if !too_large.is_empty() {
-        log!(
-            "{} subtitle file(s) left out, larger than {} MB (text) or {} MB (.sup): {}{}",
-            too_large.len(),
-            subfile::MAX_TEXT_BYTES >> 20,
-            subfile::MAX_SUP_BYTES >> 20,
-            too_large[..too_large.len().min(4)].join(", "),
-            if too_large.len() > 4 { ", …" } else { "" }
-        );
-    }
     let mut out = Vec::new();
-    for (next, x) in (next_index(info)..).zip(found) {
-        let stream = SubtitleStream {
+    for (next, file) in (next_index(info)..).zip(beside::subtitles(path)) {
+        let x = &file.sub;
+        info.subtitles.push(SubtitleStream {
             index: next,
             name: x.codec.to_string(),
             decodable: true,
@@ -2411,12 +2373,12 @@ fn external_subtitles(path: &Path, info: &mut MediaInfo) -> Vec<SubFile> {
             hearing_impaired: x.hearing_impaired,
             external: true,
             online: false,
-        };
-        info.subtitles.push(stream);
+        });
         out.push(SubFile {
             index: next,
-            path: dir.join(&x.file),
-            sub: x,
+            path: file.path,
+            pictures: file.pictures,
+            sub: file.sub,
         });
     }
     out
@@ -2436,8 +2398,8 @@ struct SubCtl<B: Backend> {
     externals: Vec<SubFile>,
     /// The decoder of the stream shown (the file's, or the `.sup`'s).
     stage: Option<Stage<B::SubDecoder>>,
-    /// A `.sup` beside the media: its demuxer, its stream, a packet read ahead of the
-    /// file's, and whether it ended.
+    /// Pictures beside the media (a `.sup`, a VobSub pair): their demuxer, their stream, a
+    /// packet read ahead of the file's, and whether it ended.
     ext: Option<ExtSource<B>>,
     /// A text file beside the media shows (its events are all with the text thread).
     ext_text: bool,
@@ -2508,7 +2470,7 @@ impl<B: Backend> SubCtl<B> {
             return false;
         };
         let shown = if stream.external {
-            self.open_external(&stream, epoch, at_us)
+            self.open_external(t, &stream, epoch, at_us)
         } else {
             self.open_stream(demux, t, &stream, epoch, at_us)
         };
@@ -2601,11 +2563,23 @@ impl<B: Backend> SubCtl<B> {
         true
     }
 
-    /// A file beside the media: text read whole and handed to the text thread; a `.sup`
-    /// opened and read along with the file.
-    fn open_external(&mut self, stream: &SubtitleStream, epoch: u64, at_us: i64) -> bool {
+    /// A file beside the media: text read whole and handed to the text thread; pictures (a
+    /// `.sup`, a VobSub pair) opened and read along with the file.
+    fn open_external(
+        &mut self,
+        t: SubtitleTrack,
+        stream: &SubtitleStream,
+        epoch: u64,
+        at_us: i64,
+    ) -> bool {
         let file = self.externals.iter().find(|f| f.index == stream.index);
-        let Some(SubFile { path, sub: x, .. }) = file.cloned() else {
+        let Some(SubFile {
+            path,
+            pictures,
+            sub: x,
+            ..
+        }) = file.cloned()
+        else {
             return false;
         };
         if x.text() {
@@ -2649,7 +2623,11 @@ impl<B: Backend> SubCtl<B> {
             self.ext_text = true;
             return true;
         }
-        let opened = self.backend.open(&path).and_then(|mut d| {
+        let opened = match &pictures {
+            Some(sub) => self.backend.open_vobsub(&path, sub, x.stream),
+            None => self.backend.open(&path),
+        };
+        let opened = opened.and_then(|mut d| {
             let inner = d
                 .info()
                 .subtitles
@@ -2672,7 +2650,7 @@ impl<B: Backend> SubCtl<B> {
                 log!("subtitles: {} opened", x.file);
                 self.stage = Some(Stage::new(
                     stream.index,
-                    false,
+                    t.forced_only,
                     dec,
                     self.video,
                     self.video_size,
@@ -2720,7 +2698,7 @@ impl<B: Backend> SubCtl<B> {
         }
     }
 
-    /// The `.sup` beside the media read up to `until` (file time): its packets decoded as
+    /// The pictures beside the media read up to `until` (file time): its packets decoded as
     /// the file's own would be.
     fn read_along(&mut self, until: i64, cues: &Cues, ready: bool) {
         let display = self.display.clone();
@@ -2807,7 +2785,7 @@ fn demux_thread<B: Backend>(
                 errors = 0;
                 if let Some(p) = meta.pts_us {
                     sh.cues.read_up_to(p);
-                    // a `.sup` beside the media is read a second ahead of the file
+                    // pictures beside the media are read a second ahead of the file
                     if subs.ext.is_some() {
                         let ready = sh.output_set.load(Ordering::Acquire);
                         subs.read_along(p.saturating_add(1_000_000), &sh.cues, ready);

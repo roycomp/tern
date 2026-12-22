@@ -17,7 +17,8 @@
 //   tern-core computes (reorder and downmix to the PCM's slots), converting to S32.
 // - The log callback, which hands FFmpeg's lines to the program's rate limit.
 // - Inputs: a media file through its read-only descriptor, a subtitle file from memory; a
-//   file's attachments (fonts).
+//   file's attachments (fonts); parameters and packets for a stream Tern demuxes itself
+//   (VobSub beside the film).
 // - _Static_asserts on the ALSA values src/alsa.rs declares by hand (a stable ABI).
 
 #include <errno.h>
@@ -440,6 +441,37 @@ const uint8_t *tern_ff_packet_data(const AVPacket *p, int *size)
 {
     *size = p->data && p->size > 0 ? p->size : 0;
     return *size > 0 ? p->data : NULL;
+}
+
+// Fills an empty packet with a copy of `size` bytes, shown at `pts`. 0, or an AVERROR (the
+// packet then stays empty).
+int tern_ff_packet_fill(AVPacket *p, const uint8_t *data, int size, int64_t pts)
+{
+    int ret = size > 0 ? av_new_packet(p, size) : AVERROR(EINVAL);
+    if (ret < 0)
+        return ret;
+    memcpy(p->data, data, size);
+    p->pts = p->dts = pts;
+    p->flags |= AV_PKT_FLAG_KEY;
+    return 0;
+}
+
+// Makes fresh parameters those of a subtitle stream: its codec and a copy of its extradata,
+// with the zeroed padding FFmpeg's decoders read past. 0, or an AVERROR.
+int tern_ff_par_subtitle(AVCodecParameters *par, int codec_id, const uint8_t *extra, int size)
+{
+    if (size < 0 || size > (1 << 20) || par->extradata)
+        return AVERROR(EINVAL);
+    par->codec_type = AVMEDIA_TYPE_SUBTITLE;
+    par->codec_id = codec_id;
+    if (size == 0)
+        return 0;
+    par->extradata = av_mallocz((size_t)size + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!par->extradata)
+        return AVERROR(ENOMEM);
+    memcpy(par->extradata, extra, size);
+    par->extradata_size = size;
+    return 0;
 }
 
 // Whether a packet carries HDR10+ metadata from its container (Matroska's BlockAdditional,

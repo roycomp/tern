@@ -28,6 +28,7 @@ use tern_core::subtitle::{
     BitmapRect, ColourMap, FontFile, MAX_FONT_BYTES, MAX_FONTS, MAX_PICTURE, MAX_TEXT_EVENTS,
     PaletteSource, TextEvent, TextRenderer, compose, is_font, picture_size,
 };
+use tern_core::vobsub;
 use tern_display::formats::{self, Layout};
 use tern_display::scanout::{Allocator as _, DmaHeap, FrameMeta, Pool};
 use tern_display::{
@@ -203,13 +204,17 @@ fn hevc_hardware_format(format: i32) -> bool {
 impl Backend for HwBackend {
     type Packet = ff::Packet;
     type Params = Arc<ff::Params>;
-    type Demuxer = HwDemuxer;
+    type Demuxer = HwSource;
     type Decoder = HwDecoder;
     type Sink = HwSink;
     type SubDecoder = HwSubDecoder;
 
-    fn open(&self, path: &Path) -> Result<HwDemuxer, MediaError> {
-        HwDemuxer::open(path)
+    fn open(&self, path: &Path) -> Result<HwSource, MediaError> {
+        HwDemuxer::open(path).map(|d| HwSource::File(Box::new(d)))
+    }
+
+    fn open_vobsub(&self, idx: &Path, sub: &Path, stream: u8) -> Result<HwSource, MediaError> {
+        VobSubSource::open(idx, sub, stream).map(|d| HwSource::VobSub(Box::new(d)))
     }
 
     fn subtitle_decoder(&self, params: &Arc<ff::Params>) -> Result<HwSubDecoder, MediaError> {
@@ -500,6 +505,118 @@ impl Backend for HwBackend {
 
     fn eld(&self, settings: &Settings) -> Result<Vec<u8>, MediaError> {
         alsa::read_eld(&settings.alsa_card).map_err(merr)
+    }
+}
+
+/// Where packets come from: a file FFmpeg demuxes, or a VobSub pair Tern reads itself.
+pub enum HwSource {
+    File(Box<HwDemuxer>),
+    VobSub(Box<VobSubSource>),
+}
+
+impl Demuxer for HwSource {
+    type Packet = ff::Packet;
+    type Params = Arc<ff::Params>;
+
+    fn info(&self) -> &MediaInfo {
+        match self {
+            HwSource::File(d) => d.info(),
+            HwSource::VobSub(d) => &d.info,
+        }
+    }
+
+    fn params(&self, index: usize) -> Option<Arc<ff::Params>> {
+        match self {
+            HwSource::File(d) => d.params(index),
+            HwSource::VobSub(d) => (index == 0).then(|| d.params.clone()),
+        }
+    }
+
+    fn select(&mut self, video: Option<usize>, audio: Option<usize>) {
+        if let HwSource::File(d) = self {
+            d.select(video, audio);
+        }
+    }
+
+    fn select_subtitle(&mut self, index: Option<usize>) {
+        if let HwSource::File(d) = self {
+            d.select_subtitle(index);
+        }
+    }
+
+    fn read(&mut self) -> Result<Option<(PacketMeta, ff::Packet)>, MediaError> {
+        match self {
+            HwSource::File(d) => d.read(),
+            HwSource::VobSub(d) => d.read(),
+        }
+    }
+
+    fn seek(&mut self, ts_us: i64) -> Result<(), MediaError> {
+        match self {
+            HwSource::File(d) => d.seek(ts_us),
+            HwSource::VobSub(d) => {
+                d.pictures.seek(ts_us);
+                Ok(())
+            }
+        }
+    }
+
+    fn fonts(&mut self) -> Vec<FontFile> {
+        match self {
+            HwSource::File(d) => d.fonts(),
+            HwSource::VobSub(_) => Vec::new(),
+        }
+    }
+}
+
+/// One language of a VobSub pair beside the film (`tern_core::vobsub`): its pictures as the
+/// packets of one stream, with the `.idx`'s header as the decoder's extradata.
+pub struct VobSubSource {
+    pictures: vobsub::Pictures<MediaFile>,
+    params: Arc<ff::Params>,
+    info: MediaInfo,
+    said_missing: bool,
+}
+
+impl VobSubSource {
+    fn open(idx: &Path, sub: &Path, stream: u8) -> Result<VobSubSource, MediaError> {
+        const CODEC: &str = "dvd_subtitle";
+        let (header, pictures) = vobsub::open(idx, sub, stream).map_err(merr)?;
+        let params = ff::Params::subtitle(CODEC, header.as_bytes()).map_err(merr)?;
+        Ok(VobSubSource {
+            pictures,
+            params: Arc::new(params),
+            info: MediaInfo {
+                format: "vobsub".into(),
+                subtitles: vec![SubtitleStream {
+                    name: CODEC.into(),
+                    decodable: true,
+                    ..SubtitleStream::default()
+                }],
+                ..MediaInfo::default()
+            },
+            said_missing: false,
+        })
+    }
+
+    fn read(&mut self) -> Result<Option<(PacketMeta, ff::Packet)>, MediaError> {
+        let next = self.pictures.read().map_err(merr)?;
+        if self.pictures.missing > 0 && !self.said_missing {
+            self.said_missing = true;
+            log!("VobSub: a picture isn't where the .idx says: left out (said once)");
+        }
+        let Some((pts, data)) = next else {
+            return Ok(None);
+        };
+        let pkt = ff::Packet::with_data(&data, pts).map_err(merr)?;
+        let meta = PacketMeta {
+            stream: 0,
+            pts_us: Some(pts),
+            duration_us: 0,
+            key: true,
+            size: data.len(),
+        };
+        Ok(Some((meta, pkt)))
     }
 }
 

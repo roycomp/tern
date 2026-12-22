@@ -392,6 +392,13 @@ unsafe extern "C" {
     fn tern_ff_par_dovi_level(p: *const AVCodecParameters) -> c_int;
     fn tern_ff_packet_data(p: *const AVPacket, size: *mut c_int) -> *const u8;
     fn tern_ff_packet_hdr10plus(p: *const AVPacket) -> c_int;
+    fn tern_ff_packet_fill(p: *mut AVPacket, data: *const u8, size: c_int, pts: i64) -> c_int;
+    fn tern_ff_par_subtitle(
+        par: *mut AVCodecParameters,
+        codec_id: c_int,
+        extra: *const u8,
+        size: c_int,
+    ) -> c_int;
     fn tern_ff_frame_mastering(f: *const AVFrame, o: *mut RawMastering) -> c_int;
     fn tern_ff_frame_cll(f: *const AVFrame, cll: *mut c_uint, fall: *mut c_uint) -> c_int;
     fn tern_ff_packet_info(p: *const AVPacket, o: *mut PacketInfo);
@@ -891,6 +898,33 @@ unsafe impl Send for Params {}
 unsafe impl Sync for Params {}
 
 impl Params {
+    /// The parameters of a subtitle stream Tern demuxes itself (VobSub beside the film): its
+    /// codec by FFmpeg's name and its extradata, its times in microseconds.
+    pub fn subtitle(codec: &str, extradata: &[u8]) -> Result<Params, FfError> {
+        let id = codec_id(codec);
+        let size = c_int::try_from(extradata.len()).map_err(|_| err("extradata", -22))?;
+        // SAFETY: allocates fresh parameters (null on failure).
+        let ptr = unsafe { avcodec_parameters_alloc() };
+        if ptr.is_null() {
+            return Err(err("avcodec_parameters_alloc", -12));
+        }
+        let p = Params {
+            ptr,
+            info: StreamInfo {
+                codec_type: consts().media_subtitle,
+                codec_id: id,
+                tb_num: 1,
+                tb_den: 1_000_000,
+                ..StreamInfo::default()
+            },
+        };
+        // SAFETY: `ptr` is fresh and ours; the shim copies `size` bytes of `extradata`,
+        // which outlives the call.
+        let r = unsafe { tern_ff_par_subtitle(p.ptr, id, extradata.as_ptr(), size) };
+        check("the subtitle's parameters", r)?;
+        Ok(p)
+    }
+
     pub fn mastering(&self) -> Option<MasteringDisplay> {
         let mut m = RawMastering::default();
         // SAFETY: `ptr` is valid while self lives; the shim writes `m` only.
@@ -1217,6 +1251,17 @@ impl Packet {
         } else {
             Ok(Packet { ptr })
         }
+    }
+
+    /// A packet with a copy of `data`, at `pts`, of stream 0.
+    pub fn with_data(data: &[u8], pts: i64) -> Result<Packet, FfError> {
+        let size = c_int::try_from(data.len()).map_err(|_| err("a packet", -22))?;
+        let p = Packet::new()?;
+        // SAFETY: `ptr` is a fresh, empty packet of ours; the shim copies `size` bytes of
+        // `data`, which outlives the call, into a buffer the packet then owns.
+        let r = unsafe { tern_ff_packet_fill(p.ptr, data.as_ptr(), size, pts) };
+        check("av_new_packet", r)?;
+        Ok(p)
     }
 
     pub fn info(&self) -> PacketInfo {

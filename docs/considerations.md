@@ -90,8 +90,7 @@ test" became milestone 0.
 - **Subtitles, open after step C (2026-12-13):** libass (with FreeType, fontconfig,
   HarfBuzz, cairo and pixman) for text subtitles is Claude's choice, the user's to
   reverse for a small renderer of Tern's own; fonts cover Latin, Greek, Cyrillic and
-  Hebrew only (no Arabic, CJK, Thai, Indic); `.idx` with `.sub` beside the media and a
-  `Subs` subfolder are not read; the size and position rows are inactive; harfbuzz's
+  Hebrew only (no Arabic, CJK, Thai, Indic); the size and position rows are inactive; harfbuzz's
   unused extras (about 2 MB compressed) could be left out with a patch to LibreELEC's
   recipe; a subtitle brightness setting for HDR is a possible later row. Nothing of
   subtitles has run on the Pi yet.

@@ -1331,7 +1331,13 @@ impl Demuxer for FakeDemuxer {
         }
         // the subtitle packets from the key frame on
         if let Some((_, cues)) = self.subs.iter().find(|(i, _)| Some(*i) == self.sub_on) {
-            self.sub_next = cues.partition_point(|c| c.start_us < key_us);
+            self.sub_next = if self.frames == 0 {
+                // a file of pictures: the one that may still show
+                let after = cues.partition_point(|c| c.start_us <= key_us);
+                after.saturating_sub(1)
+            } else {
+                cues.partition_point(|c| c.start_us < key_us)
+            };
         }
         Ok(())
     }
@@ -1634,6 +1640,41 @@ impl VideoDecoder for FakeDecoder {
     }
 }
 
+impl FakeBackend {
+    /// A subtitle file of pictures beside the media: one subtitle stream, no video.
+    fn pictures(&self, format: &str, codec: &str, cues: Vec<FakeCue>) -> FakeDemuxer {
+        FakeDemuxer {
+            info: MediaInfo {
+                format: format.into(),
+                subtitles: vec![SubtitleStream {
+                    index: 0,
+                    name: codec.into(),
+                    decodable: true,
+                    ..SubtitleStream::default()
+                }],
+                ..MediaInfo::default()
+            },
+            next: 0,
+            frames: 0,
+            frame_us: self.rate.frame_us(),
+            gop: 1,
+            audio: None,
+            audio_gap: None,
+            audio_late: None,
+            late_until: None,
+            audio_next: 0,
+            audio_on: false,
+            audio_stream: 1,
+            fonts: Vec::new(),
+            subs: vec![(0, cues)],
+            sub_on: None,
+            sub_next: 0,
+            hold: None,
+            stall: None,
+        }
+    }
+}
+
 impl Backend for FakeBackend {
     type Packet = FakePacket;
     type Params = ();
@@ -1656,36 +1697,8 @@ impl Backend for FakeBackend {
         }
         let frame_us = self.rate.frame_us();
         if path.extension().is_some_and(|e| e == "sup") {
-            // a PGS file beside the media: one subtitle stream, no video
-            return Ok(FakeDemuxer {
-                info: MediaInfo {
-                    format: "sup".into(),
-                    subtitles: vec![SubtitleStream {
-                        index: 0,
-                        name: "hdmv_pgs_subtitle".into(),
-                        decodable: true,
-                        ..SubtitleStream::default()
-                    }],
-                    ..MediaInfo::default()
-                },
-                next: 0,
-                frames: 0,
-                frame_us,
-                gop: 1,
-                audio: None,
-                audio_gap: None,
-                audio_late: None,
-                late_until: None,
-                audio_next: 0,
-                audio_on: false,
-                audio_stream: 1,
-                fonts: Vec::new(),
-                subs: vec![(0, self.sup.clone())],
-                sub_on: None,
-                sub_next: 0,
-                hold: None,
-                stall: None,
-            });
+            // a PGS file beside the media
+            return Ok(self.pictures("sup", "hdmv_pgs_subtitle", self.sup.clone()));
         }
         Ok(FakeDemuxer {
             info: MediaInfo {
@@ -1952,6 +1965,23 @@ impl Backend for FakeBackend {
 
     fn kept_subtitles(&self) -> &Path {
         &self.kept
+    }
+
+    /// The pair read with the reader the Pi's backend has (`tern_core::vobsub`): each
+    /// picture a cue without an end, as wide as it has bytes, forced when its last byte is 1.
+    fn open_vobsub(&self, idx: &Path, sub: &Path, stream: u8) -> Result<FakeDemuxer, MediaError> {
+        let failed = |e: std::io::Error| MediaError::new(e.to_string());
+        let (_, mut pictures) = tern_core::vobsub::open(idx, sub, stream).map_err(failed)?;
+        let mut cues = Vec::new();
+        while let Some((start_us, bytes)) = pictures.read().map_err(failed)? {
+            cues.push(FakeCue {
+                start_us,
+                width: bytes.len() as u32,
+                forced: bytes.last() == Some(&1),
+                ..FakeCue::default()
+            });
+        }
+        Ok(self.pictures("vobsub", "dvd_subtitle", cues))
     }
 
     /// Reads the file as the Pi's backend does (read-only, the size capped, the text

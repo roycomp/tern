@@ -7,6 +7,229 @@ fn names(list: &[&str]) -> Vec<(String, u64)> {
     list.iter().map(|n| (n.to_string(), 1000)).collect()
 }
 
+/// The files of `media` among those of its own folder.
+fn find(media: &str, names: &[(String, u64)]) -> Found {
+    let folder = Folder {
+        names: names.to_vec(),
+        ..Folder::default()
+    };
+    Film::new(media, names.iter().map(|(n, _)| n.as_str())).find(&[folder])
+}
+
+/// Whether `name` is taken for a subtitle file of `media`, in its folder.
+fn belongs(media: &str, name: &str) -> bool {
+    Film::new(media, [media, name]).wants(name, false)
+}
+
+/// The files, languages and titles found for `media`, in `Subs/` beside `videos`.
+fn in_subs(media: &str, videos: &[&str], files: &[&str]) -> Vec<(String, String, String)> {
+    let film = Film::new(media, videos.iter().copied());
+    let folder = Folder {
+        path: "Subs/".into(),
+        own: film.alone(),
+        names: names(files),
+    };
+    for f in files {
+        // what is found was worth a stat
+        let one = Folder {
+            names: names(&[f]),
+            ..folder.clone()
+        };
+        assert!(film.find(&[one]).subs.is_empty() || film.wants(f, folder.own));
+    }
+    let found = film.find(&[folder]).subs.into_iter();
+    found.map(|s| (s.file, s.language, s.title)).collect()
+}
+
+fn files(found: &[(String, String, String)]) -> Vec<&str> {
+    found
+        .iter()
+        .map(|(f, _, _)| f.strip_prefix("Subs/").expect("in the folder"))
+        .collect()
+}
+
+#[test]
+fn a_subtitle_folder_is_known_by_its_name() {
+    for name in ["Subs", "subs", "SUB", "Subtitles", "subtitles"] {
+        assert!(is_subtitle_folder(name), "{name}");
+    }
+    for name in ["Subs ", "Substance", "Extras", "", "Sub/s"] {
+        assert!(!is_subtitle_folder(name), "{name}");
+    }
+}
+
+#[test]
+fn a_film_alone_takes_the_files_named_only_by_language() {
+    let got = in_subs(
+        "Film.2020.1080p-GRP.mkv",
+        &["Film.2020.1080p-GRP.mkv", "film-sample.mkv", "Film.nfo"],
+        &[
+            "10_Spanish.srt",
+            "2_English.srt",
+            "3_English.srt",
+            "English.srt",
+            "eng.forced.srt",
+            "SDH.eng.HI.srt",
+            "English-SDH.srt",
+            "English [Forced].srt",
+            "pt-BR.srt",
+            "pt_BR.srt",
+            "Latin American.spa.srt",
+            "Film.2020.1080p-GRP.srt",
+            "film.2020.1080p-grp.fr.srt",
+            // not only a language: maybe another film's
+            "Other.Film.2019.English.srt",
+            "Film.English.srt",
+            "English.commentary.srt",
+            "S01E02.English.srt",
+            "2020.English.srt",
+            "forced.srt",
+            "2.srt",
+            ".srt",
+            "English.txt",
+            "English",
+        ],
+    );
+    assert_eq!(
+        files(&got),
+        [
+            "English [Forced].srt",
+            "English-SDH.srt",
+            "English.srt",
+            "Film.2020.1080p-GRP.srt",
+            "Latin American.spa.srt",
+            "SDH.eng.HI.srt",
+            "eng.forced.srt",
+            "film.2020.1080p-grp.fr.srt",
+            "pt-BR.srt",
+            "pt_BR.srt",
+            "2_English.srt",
+            "3_English.srt",
+            "10_Spanish.srt",
+        ]
+    );
+    let of = |name: &str| {
+        let file = format!("Subs/{name}");
+        let (_, language, title) = got.iter().find(|g| g.0 == file).expect("found");
+        (language.as_str(), title.as_str())
+    };
+    assert_eq!(of("10_Spanish.srt"), ("spa", ""));
+    assert_eq!(of("Latin American.spa.srt"), ("spa", "Latin American"));
+    assert_eq!(of("pt-BR.srt"), ("por", ""));
+    assert_eq!(of("pt_BR.srt"), ("por", "BR"));
+    let flags = |name: &str| {
+        let w = Words::language_only(name).expect("a language");
+        (w.forced, w.hearing_impaired)
+    };
+    assert_eq!(flags("eng.forced"), (true, false));
+    assert_eq!(flags("English [Forced]"), (true, false));
+    assert_eq!(flags("SDH.eng.HI"), (false, true));
+    assert_eq!(flags("English-SDH"), (false, true));
+}
+
+#[test]
+fn films_that_share_a_folder_take_only_what_is_named_after_them() {
+    let videos = ["Show.S01E01.mkv", "Show.S01E02.mkv"];
+    let subs = [
+        "2_English.srt",
+        "Show.S01E01.en.srt",
+        "Show.S01E02.en.srt",
+        "Show.S01E02.srt",
+    ];
+    let got = in_subs(videos[1], &videos, &subs);
+    assert_eq!(files(&got), ["Show.S01E02.en.srt", "Show.S01E02.srt"]);
+    // the folder of an episode's own, by its whole name
+    let film = Film::new(videos[1], videos);
+    assert!(!film.alone());
+    assert!(film.is_own_folder("Show.S01E02") && film.is_own_folder("show.s01e02"));
+    for name in ["Show.S01E01", "Show.S01E02.mkv", "Show.S01E0", "Show", ""] {
+        assert!(!film.is_own_folder(name), "{name}");
+    }
+    assert!(film.wants("2_English.srt", true) && !film.wants("2_English.srt", false));
+    // a longer name of another film: its files are its own, wherever they are
+    let videos = ["Film.mkv", "Film.2.mkv"];
+    let subs = names(&[
+        "Film.mkv",
+        "Film.2.mkv",
+        "Film.en.srt",
+        "Film.2.en.srt",
+        "Film.2.srt",
+    ]);
+    let of = |media| {
+        let found = find(media, &subs).subs.into_iter();
+        found.map(|s| s.file).collect::<Vec<_>>()
+    };
+    assert_eq!(of(videos[0]), ["Film.en.srt"]);
+    assert_eq!(of(videos[1]), ["Film.2.en.srt", "Film.2.srt"]);
+}
+
+#[test]
+fn a_vobsub_pair_is_one_file_and_a_track_for_each_language() {
+    let got = find(
+        "Film.mkv",
+        &names(&[
+            "Film.idx",
+            "Film.sub",
+            "Film.forced.IDX",
+            "Film.forced.Sub",
+            // half a pair
+            "Film.en.idx",
+            "Film.de.sub",
+        ]),
+    );
+    let pairs: Vec<(&str, &str)> = got
+        .subs
+        .iter()
+        .map(|s| (s.file.as_str(), s.sub.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("Film.forced.IDX", "Film.forced.Sub"),
+            ("Film.idx", "Film.sub")
+        ]
+    );
+    assert!(!got.subs[0].text() && got.subs[0].forced);
+    let large = [
+        ("Film.idx".to_string(), 1000),
+        ("Film.sub".to_string(), vobsub::MAX_SUB_BYTES + 1),
+    ];
+    let left_out = find("Film.mkv", &large);
+    assert_eq!(
+        (left_out.subs.len(), &left_out.too_large[..]),
+        (0, &["Film.sub".to_string()][..])
+    );
+
+    let index = vobsub::parse(
+        b"id: en, index: 0\nalt: English\ntimestamp: 0:0:1:0, filepos: 0\n\
+          id: es, index: 2\nalt: Latin American\ntimestamp: 0:0:1:0, filepos: 0\n\
+          id: --, index: 5\ntimestamp: 0:0:1:0, filepos: 0\n",
+    );
+    let tracks = vobsub_tracks(&got.subs[1], &index);
+    let said: Vec<(&str, &str, u8)> = tracks
+        .iter()
+        .map(|t| (t.language.as_str(), t.title.as_str(), t.stream))
+        .collect();
+    assert_eq!(
+        said,
+        [("eng", "", 0), ("spa", "Latin American", 2), ("", "", 5)]
+    );
+    // one language the .idx doesn't name: the file's name says it
+    let index = vobsub::parse(b"id: --, index: 0\ntimestamp: 0:0:1:0, filepos: 0\n");
+    let named = ExternalSub {
+        language: "deu".into(),
+        ..got.subs[1].clone()
+    };
+    assert_eq!(vobsub_tracks(&named, &index)[0].language, "deu");
+}
+
+#[test]
+fn every_language_name_has_a_code_that_is_one() {
+    for (name, code) in NAMES {
+        assert_eq!(language::canonical(code).as_deref(), Some(*code), "{name}");
+    }
+}
+
 #[test]
 fn files_named_for_the_media_are_found_with_what_their_names_say() {
     let found = find(
@@ -90,6 +313,14 @@ fn files_named_for_the_media_are_found_with_what_their_names_say() {
                 "The Film (2020).hi.srt",
                 "subrip",
                 "hin",
+                false,
+                false,
+                false
+            ),
+            (
+                "The Film (2020).idx",
+                "dvd_subtitle",
+                "",
                 false,
                 false,
                 false

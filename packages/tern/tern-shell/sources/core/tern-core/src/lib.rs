@@ -32,3 +32,4 @@ pub mod subfile;
 pub mod subtitle;
 pub mod sync;
 pub mod tag;
+pub mod vobsub;

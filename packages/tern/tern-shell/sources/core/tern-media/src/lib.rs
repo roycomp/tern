@@ -9,6 +9,7 @@
 //! (`cfg(tern_hw)`, set by build.rs); the player runs on any machine with the `fake` backend.
 
 pub mod backend;
+mod beside;
 pub mod choose;
 // CMA's figures for the Pi's backend (`hw`), parsed apart from it to be tested on any machine
 #[cfg_attr(not(tern_hw), allow(dead_code))]

@@ -494,6 +494,9 @@ pub trait Backend: Send + Sync + 'static {
     type Sink: AudioSink<Packet = Self::Packet> + 'static;
     type SubDecoder: SubtitleDecoder<Packet = Self::Packet> + 'static;
     fn open(&self, path: &Path) -> Result<Self::Demuxer, MediaError>;
+    /// One language of a VobSub pair beside the film (its stream in the `.sub`:
+    /// `tern_core::vobsub`), as a file with one subtitle stream, stream 0.
+    fn open_vobsub(&self, idx: &Path, sub: &Path, stream: u8) -> Result<Self::Demuxer, MediaError>;
     /// A decoder for a subtitle stream.
     fn subtitle_decoder(&self, params: &Self::Params) -> Result<Self::SubDecoder, MediaError>;
     fn decoder(

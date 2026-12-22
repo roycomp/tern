@@ -36,7 +36,8 @@ checks, ELD parsing, idle fill), `noise` (decoded audio's low-level noise), `aud
 stream's choice), `pcm` (decoded audio's layout),
 `subtitle` (the subtitle choice, cues, pictures, placement, HDR colours; `subtitle::text`:
 text events, the layout, Tern's style, the blend of libass's images, the render schedule),
-`subfile` (subtitle files beside the media: names, caps, character sets), `cuetimes` (when
+`subfile` (subtitle files beside the media: names, folders, caps, character sets), `vobsub`
+(a VobSub pair's `.idx` and the pictures in its `.sub`), `cuetimes` (when
 the cues of a film's own subtitle tracks start, from the Matroska index alone: a few small
 reads and the index, 24 MB and 5 s at most, on a read-only handle of its own; what a subtitle
 got online is compared with; "not available" is a normal answer, as for a file that isn't
@@ -401,25 +402,42 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
     output once, a 256-entry table per image) into one premultiplied ARGB box (3840×2160 at
     most), put in a buffer of its own and into the cue list like a bitmap subtitle (the
     same budget; the thread waits while the list holds half of it).
-  - Files beside the media (`tern_core::subfile`): the media's folder is listed
-    (`readonly::read_dir`, `readonly::metadata` for sizes) when a file opens; names that
-    start with the media's name and a dot (any case), ending `.srt`, `.ass`, `.ssa`,
-    `.vtt` or `.sup`; the parts between give the language (a code or an English name),
+  - Files beside the media (`beside` looks them up, `tern_core::subfile` tells by their
+    names whose they are): the media's folder is listed (`readonly::read_dir`,
+    `readonly::metadata` for sizes) when a file opens; names that start with the media's
+    name and a dot (any case), ending `.srt`, `.ass`, `.ssa`, `.vtt`, `.sup` or `.idx` (with
+    its `.sub`); the parts between give the language (a code or an English name),
     `forced`/`foreign`, `sdh`/`cc`/`hi`, `default`, else a title. The name is compared with
     the media's letter by letter without case (never by byte length: `İ` and the Kelvin
-    sign change length in lower case). 32 at most; text files 4 MB, `.sup` 256 MB (larger
-    ones are logged and left out: a seek reads a `.sup` from where it was read last up to
-    the target, FFmpeg's `sup` demuxer having only a generic index, and that must stay
-    within the player's 10 s for a seek). No `Subs` folder (the recipe doesn't ask for
-    one). Not `.idx/.sub`:
-    FFmpeg's `vobsub` demuxer opens the `.sub` by path itself (`mpeg.c`), past Tern's
-    opener. Opened when chosen: a text file is read whole (`MediaFile`), its bytes decoded
+    sign change length in lower case); a file named after another video there with a longer
+    name (`Film.2.mkv` beside `Film.mkv`) is that one's.
+  - Subtitle folders: `Subs`, `Sub` or `Subtitles` (any case) beside the media, one level:
+    files named after the media as above; when it is the only video in its folder (a sample
+    aside), also those whose name says a language and no more (`2_English.srt`,
+    `eng.forced.srt`, `Latin American.spa.srt`); any other word in it, and it may be another
+    film's: left out. A folder in there with the media's own name
+    (`Subs/Show.S01E02/2_English.srt`) is all its own, whatever else is beside it. Listed
+    after the files beside the media, by the number in front, then by name.
+  - Bounds: 10 000 names a folder, 4 subtitle folders, 128 `stat`s a folder, 64 tracks; text
+    files 4 MB, `.sup` 256 MB (larger ones are logged and left out: a seek reads a `.sup`
+    from where it was read last up to the target, FFmpeg's `sup` demuxer having only a
+    generic index, and that must stay within the player's 10 s for a seek), `.idx` 4 MB,
+    `.sub` 512 MB, 4 pairs.
+  - VobSub beside the media (`tern_core::vobsub`): FFmpeg's `vobsub` demuxer opens the
+    `.sub` by a path it makes itself, through a context that passes on no `io_open`
+    (`mpeg.c`), past Tern's opener; so Tern reads the container and FFmpeg only decodes.
+    The `.idx` is read when the media opens (each language with pictures is a track); a
+    picture's packets are put together from the `.sub` (a `MediaFile`) at the place the
+    `.idx` gives, 1 MB at most, and go to the `dvd_subtitle` decoder with the `.idx`'s
+    header as extradata (`HwSource::VobSub`), so palette and forced pictures are an embedded
+    VobSub track's. A seek is a look-up in the `.idx`; a picture that isn't there is skipped.
+  - Opened when chosen: a text file is read whole (`MediaFile`), its bytes decoded
     to UTF-8 in Rust (`subfile::decode_text`: a UTF-8, UTF-16 or UTF-32 BOM, valid UTF-8,
     else the language's Windows code page, 1250 to 1257, else 1252; never fails), demuxed
     from memory by the demuxer its extension names (`ff::Input::open_memory`: no probe;
     `io_open` refused) and decoded by FFmpeg's decoder at once, 20 000 events at most,
-    sent to the text thread as one message; a `.sup` is demuxed beside the file (its own
-    `MediaFile`), read along up to a second past the video.
+    sent to the text thread as one message; a `.sup` or VobSub pair is read beside the file
+    (its own `MediaFile`), up to a second past the video.
   - Got online (ADR-0021, `tern_core::kept`): the subtitles in the film's folder on the box
     are listed when the file opens, after those beside it (`SubtitleStream::online`), read
     and shown as a text file beside the media is. No mode takes one by itself: they show
@@ -427,7 +445,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
     thread and handed to the demux thread in memory (`Shared::sub_new`), with a text thread
     started for it where the film had no text subtitles: nothing that plays waits for it.
   - Forced only with text: a whole track flagged forced (text has no per-event flag).
-  - Not yet: `.idx/.sub` beside the media; a setting for the subtitles' size, position or
+  - Not yet: a setting for the subtitles' size, position or
     character set (the settings' subtitle rows stay inactive); fonts for scripts Liberation
     Sans lacks (Arabic, CJK, Thai, Indic); a `.sup` seek in bounded steps.
 - `tern-display`: `device` (the `Device` trait, topology and frame types), `display` (the
@@ -478,7 +496,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (`mode_list`).
 - `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`,
   `SubtitleDecoder`, `Backend`), `subs` (subtitles: above), `text` (the text thread),
-  `player` (the threads below), `choose` (the HDR decision), `soft` (software video's
+  `player` (the threads below), `beside` (the subtitle files beside a film), `choose` (the HDR decision), `soft` (software video's
   logic: pixel format to plane format, the copy, colour, field rate, the catch-up governor,
   decode times), `formats` (the demuxers a file may reach, "Read-only media"), `fflog` (FFmpeg's log lines
   rate-limited: each kind, its text with the numbers masked, at most 3 times a minute, then
@@ -1643,8 +1661,8 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   media is read whole through `MediaFile` and demuxed from memory
   (`tern_ff_open_input_mem`, by a demuxer on the same list, `io_open` refused the same way). The `spdif` muxer writes to
   memory through a write callback and refuses `io_open` too.
-- Subtitle files beside the media are found by listing the media's folder
-  (`readonly::read_dir`) and opened with `MediaFile`; nothing is written or cached next to
+- Subtitle files beside the media are found by listing the media's folder and the subtitle
+  folders in it (`readonly::read_dir`) and opened with `MediaFile`; nothing is written or cached next to
   the media.
 - Network shares: `/storage/network` is a local folder holding one automount point per share
   (`/storage/network/<name>`, also with one share), each mounted read-only by itself on
