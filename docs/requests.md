@@ -957,3 +957,21 @@ After trying image `bac9910-home`:
 
 - "Check the commit history and the whole repo for any private information that is not ignored. Make sure
   no personal info ever gets pushed. Then build the image and install it."
+
+## 2026-12-22 — WireGuard's small fixes, the latest LibreELEC, subtitles, `make image` with Home
+
+- "dont worry about the reboot hangs. only revisit this if it happens again."
+- "do these small wireguard fixes. its important that tern can still access lan addresses normally."
+- "lets update to the latest libreelec. libreelec-sync presumably handles this? im guessing it will do some
+  sort of diff between the current pinned commit were using and the latest one to see the changes which have
+  been made and checks how they affect tern? figure out the best way to do this as painlessly as possible."
+- "yes we need subtitle support, but its already there at least a bit? tern should be able to list subs which
+  are built into the movie file, as well as subs which are located in the same folder as the movie file, and
+  also support third party subtitle search. what is the best free movie subtitle provider? ideally i just want
+  to pick the language, and then the rest should be automatic. ie the correct movie version is chosen so the
+  subs match, as well as support forced subs. by default tern should have subs disabled, and only search for
+  subs when a 'get more subs...' button is pressed in the player osd subtitle menu."
+- Built images stay with the user, so their paths are fine. "the repo is the important thing. it is public so
+  no commits should ever contain any private info, and the repo should also not contain any private info."
+- "the default build command should use the default tern ui we have. doing `make image` should build tern with
+  our ui. to build tern with just the core ui could use a build option or an envvar or something"
