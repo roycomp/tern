@@ -148,6 +148,33 @@ fn the_key_cycles_off_forced_each_stream_off() {
     assert_eq!(Selection::Stream(3).track(), track(3, false));
 }
 
+/// A subtitle got online before is listed and stepped to, and no mode takes it by itself.
+#[test]
+fn one_got_online_shows_only_when_picked() {
+    let online = |index, forced| SubtitleStream {
+        index,
+        name: "subrip".into(),
+        decodable: true,
+        language: "eng".into(),
+        forced,
+        external: true,
+        online: true,
+        ..SubtitleStream::default()
+    };
+    let streams = [online(5, false), online(6, true)];
+    for (mode, selection) in [
+        (SubtitleMode::Off, Selection::Off),
+        (SubtitleMode::ForcedOnly, Selection::Forced(None)),
+        (SubtitleMode::On, Selection::Off),
+    ] {
+        let c = choose_subtitle(&streams, mode, &["eng".into()], "eng", true);
+        assert_eq!(c.selection, selection, "{mode:?}: {}", c.reason);
+    }
+    let next = cycle(&streams, Selection::Forced(None), None);
+    assert_eq!(next, Selection::Stream(5));
+    assert_eq!(next.label(&streams), "#5 eng SRT online");
+}
+
 #[test]
 fn modes_parse_and_name() {
     for m in SubtitleMode::ALL {

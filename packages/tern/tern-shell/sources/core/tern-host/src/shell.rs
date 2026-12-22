@@ -390,6 +390,7 @@ impl PlayerControl for NoPlayer {
     fn select_audio(&mut self, _index: usize) {}
     fn select_subtitles(&mut self, _index: usize) {}
     fn set_subtitle_mode(&mut self, _mode: SubtitleMode) {}
+    fn add_subtitle(&mut self, _path: &Path) {}
 }
 
 /// The player the loop uses: the stand-in, then the real one. The count of opens carries on
@@ -471,6 +472,9 @@ impl PlayerControl for PlayerSlot {
     }
     fn set_subtitle_mode(&mut self, mode: SubtitleMode) {
         self.player.set_subtitle_mode(mode)
+    }
+    fn add_subtitle(&mut self, path: &Path) {
+        self.player.add_subtitle(path)
     }
     fn dropped(&mut self) -> Option<Dropped> {
         self.player.dropped()

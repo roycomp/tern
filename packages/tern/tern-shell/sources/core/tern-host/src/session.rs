@@ -316,7 +316,9 @@ impl Sessions {
             PlayerEvent::LeftBehind => Vec::new(),
             // the status changed, a track request was answered: the core tells what they
             // changed from the status (`Shell::facts`)
-            PlayerEvent::Changed | PlayerEvent::TrackDone(_) => Vec::new(),
+            PlayerEvent::Changed | PlayerEvent::TrackDone(_) | PlayerEvent::SubtitleAdded(_) => {
+                Vec::new()
+            }
         }
     }
 }

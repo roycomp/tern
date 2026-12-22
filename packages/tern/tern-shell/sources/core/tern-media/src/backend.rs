@@ -516,6 +516,11 @@ pub trait Backend: Send + Sync + 'static {
     fn text_renderer(&self) -> Option<Box<dyn TextRenderer>> {
         None
     }
+    /// Where the box keeps the subtitles got online: a folder per film in it
+    /// (`tern_core::kept`).
+    fn kept_subtitles(&self) -> &Path {
+        Path::new(tern_core::kept::DIR)
+    }
     /// A text subtitle file (`.srt`, `.ass`, `.ssa`, `.vtt`) read through
     /// `tern_core::readonly`, its text decoded (`tern_core::subfile::decode_text`, by
     /// `language`) and its events decoded.

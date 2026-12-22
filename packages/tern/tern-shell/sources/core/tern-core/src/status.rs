@@ -357,6 +357,11 @@ pub enum PlayerEvent {
     /// `select_subtitles`, `set_subtitle_mode`), in order: what it changed (the status has the
     /// new state, also when nothing changed), or why it was refused.
     TrackDone(Result<TrackKind, TrackRefusal>),
+    /// The answer to `add_subtitle`, one for each, in order: the index of its track (listed in
+    /// the status, and what shows there already), or why it isn't there:
+    /// [`TrackRefusal::NoSuchTrack`] for a file that isn't one kept for the film playing (or
+    /// none plays), [`TrackRefusal::NotPlayable`] for one that can't be read or shown.
+    SubtitleAdded(Result<usize, TrackRefusal>),
 }
 
 /// Which tracks a track command was about.
@@ -486,6 +491,11 @@ pub trait PlayerControl {
     fn select_subtitles(&mut self, index: usize);
     /// Subtitles by a mode, chosen as when the file opened, for this file.
     fn set_subtitle_mode(&mut self, mode: crate::subtitle::SubtitleMode);
+    /// Lists a subtitle got online for the file playing, by its path in the film's folder
+    /// (`crate::kept`), after the other tracks, and shows it from the picture on screen on,
+    /// playing or paused, with no seek. One listed already is read again (its times
+    /// corrected) and shown. Answered by one [`PlayerEvent::SubtitleAdded`].
+    fn add_subtitle(&mut self, path: &std::path::Path);
     /// Whether the command just given (any of the above) was dropped, not taken, and why;
     /// once (the next command's answer replaces it).
     fn dropped(&mut self) -> Option<Dropped> {

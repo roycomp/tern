@@ -2137,6 +2137,235 @@ fn an_srt_beside_the_media_is_found_read_and_seeks_exactly() {
     );
 }
 
+/// The folder under `dir` of the subtitles kept for `film` (`tern_core::kept`), made.
+fn kept_folder(dir: &Folder, film: &std::path::Path) -> std::path::PathBuf {
+    let stat = std::fs::metadata(film).expect("the film");
+    let folder = tern_core::kept::film_folder(&dir.0, &stat);
+    std::fs::create_dir_all(&folder).expect("the film's folder");
+    folder
+}
+
+/// The answer to an `add_subtitle`, and the events before it.
+fn added(t: &Test) -> (Option<Result<usize, TrackRefusal>>, Vec<PlayerEvent>) {
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut before = Vec::new();
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match t.rx.recv_timeout(left) {
+            Ok(PlayerEvent::SubtitleAdded(done)) => return (Some(done), before),
+            Ok(e) => before.push(e),
+            Err(_) => break,
+        }
+    }
+    (None, before)
+}
+
+/// One line of an SRT of `letters` letters, from `from` to `to` (seconds).
+fn srt(from: u32, to: u32, letters: usize) -> String {
+    let at = |s: u32| format!("{:02}:{:02}:{:02},000", s / 3600, s / 60 % 60, s % 60);
+    format!(
+        "1\n{} --> {}\n{}\n\n",
+        at(from),
+        at(to),
+        "x".repeat(letters)
+    )
+}
+
+/// A subtitle got online while a film without subtitles plays: it shows at once where the
+/// film is, with no seek (no decoder opened again, no frame late, the sound never short),
+/// playing and paused; a second one, and the first one written anew, likewise.
+#[test]
+fn a_subtitle_got_online_joins_the_film_without_a_seek() {
+    let (films, kept) = (Folder::new("add-film"), Folder::new("add-kept"));
+    films.put("film.mkv", b"film");
+    let film = films.0.join("film.mkv");
+    let folder = kept_folder(&kept, &film);
+    let (log, dir) = (text_log(), kept.0.clone());
+    let l = log.clone();
+    let mut t = Test::new(24 * 60, true, move |b, clock| {
+        b.audio = Some(FakeAudio::ac3(clock));
+        b.text = Some(l);
+        b.kept = dir;
+    });
+    // no film: nothing to add to
+    t.p.add_subtitle(&folder.join("1.eng.full.srt"));
+    assert_eq!(added(&t).0, Some(Err(TrackRefusal::NoSuchTrack)));
+    t.p.open(&film);
+    let ev = events_until(&t.rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(ev.contains(&PlayerEvent::Started), "{ev:?}");
+    let st = t.p.status();
+    assert!(st.subtitle_list.is_empty() && st.subtitles.is_empty());
+    std::thread::sleep(Duration::from_millis(1500));
+    let decoders = t.backend.decoders.load(Ordering::Relaxed);
+    let before = t.p.status();
+
+    // the cue began before the position: it shows from there on
+    let one = folder.join("1.por-BR.full.Some.Film.WEB-GRP.srt");
+    std::fs::write(&one, srt(0, 50, 5)).expect("written");
+    let t0 = Instant::now();
+    t.p.add_subtitle(&one);
+    let (done, others) = added(&t);
+    // the video is #0, the audio #1
+    assert_eq!(done, Some(Ok(2)));
+    assert_eq!(others, [], "no seek, nothing else");
+    let st = t.p.status();
+    let s = &st.subtitle_list[0];
+    assert_eq!((s.index, s.external, s.online), (2, true, true));
+    assert_eq!(
+        (s.language.as_str(), s.title.as_str()),
+        ("por-BR", "Some.Film.WEB-GRP")
+    );
+    assert_eq!(
+        st.subtitle.map(|s| (s.selection, s.by_request, s.failed)),
+        Some((Selection::Stream(2), true, None))
+    );
+    assert_eq!(st.subtitles, "#2 por-BR SRT online, \"Some.Film.WEB-GRP\"");
+    assert!(wait_shown(&t.display, Some(50)));
+    assert!(
+        t0.elapsed() < Duration::from_millis(1000),
+        "{:?}",
+        t0.elapsed()
+    );
+
+    // paused: the next one shows too, and the film stays where it is
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    let two = folder.join("2.eng.forced.srt");
+    std::fs::write(&two, srt(0, 50, 7)).expect("written");
+    t.p.add_subtitle(&two);
+    let (done, others) = added(&t);
+    assert_eq!(done, Some(Ok(3)));
+    assert_eq!(others, [PlayerEvent::Paused]);
+    assert!(wait_shown(&t.display, Some(70)));
+    let st = t.p.status();
+    assert!(st.subtitle_list[1].forced && !st.subtitle_list[0].forced);
+
+    // the one shown, its file written anew: read again, listed once
+    std::fs::write(&two, srt(0, 50, 9)).expect("written");
+    t.p.add_subtitle(&two);
+    assert_eq!(added(&t).0, Some(Ok(3)));
+    assert!(wait_shown(&t.display, Some(90)));
+    assert_eq!(t.p.status().subtitle_list.len(), 2);
+    // back to the first, as any track
+    t.p.select_subtitles(2);
+    assert!(wait_shown(&t.display, Some(50)));
+    t.p.play();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(shown_width(&t.display), Some(50));
+
+    let after = t.p.status();
+    assert_eq!(
+        t.backend.decoders.load(Ordering::Relaxed),
+        decoders,
+        "no seek"
+    );
+    assert_eq!(
+        after.counters.audio_underruns, before.counters.audio_underruns,
+        "the sound went on"
+    );
+    assert!(after.counters.dropped <= before.counters.dropped + 2);
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
+/// What isn't a subtitle kept for this film, or holds nothing, is refused, and nothing
+/// changes.
+#[test]
+fn a_file_not_kept_for_the_film_is_refused() {
+    let (films, kept) = (Folder::new("refuse-film"), Folder::new("refuse-kept"));
+    films.put("film.mkv", b"film");
+    films.put("1.eng.full.srt", srt(0, 50, 5).as_bytes());
+    let film = films.0.join("film.mkv");
+    let folder = kept_folder(&kept, &film);
+    let other = kept.0.join("ff-1");
+    std::fs::create_dir_all(&other).expect("another film's folder");
+    for (path, body) in [
+        (other.join("1.eng.full.srt"), srt(0, 50, 5).into_bytes()),
+        (folder.join("tried"), srt(0, 50, 5).into_bytes()),
+        (folder.join("1.eng.full.srt"), Vec::new()),
+        (folder.join("2.eng.full.srt"), vec![0xff; 4096]),
+        (
+            folder.join("3.eng.full.srt"),
+            vec![b'a'; (tern_core::subfile::MAX_TEXT_BYTES + 1) as usize],
+        ),
+    ] {
+        std::fs::write(path, body).expect("written");
+    }
+    let (log, dir) = (text_log(), kept.0.clone());
+    let mut t = Test::new(24 * 60, true, move |b, _| {
+        b.text = Some(log);
+        b.kept = dir;
+        b.subtitles = vec![pgs("eng", vec![cue(F, Some(50_000_000), 500, false)])];
+    });
+    with_subs(&mut t, SubtitleMode::On);
+    t.p.open(&film);
+    let ev = events_until(&t.rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(ev.contains(&PlayerEvent::Started), "{ev:?}");
+    assert!(wait_shown(&t.display, Some(500)));
+    let before = t.p.status();
+    for (path, refusal) in [
+        (other.join("1.eng.full.srt"), TrackRefusal::NoSuchTrack),
+        (folder.join("tried"), TrackRefusal::NoSuchTrack),
+        (films.0.join("1.eng.full.srt"), TrackRefusal::NoSuchTrack),
+        (folder.join("1.eng.full.srt"), TrackRefusal::NotPlayable),
+        (folder.join("2.eng.full.srt"), TrackRefusal::NotPlayable),
+        (folder.join("3.eng.full.srt"), TrackRefusal::NotPlayable),
+        (folder.join("9.eng.full.srt"), TrackRefusal::NotPlayable),
+    ] {
+        t.p.add_subtitle(&path);
+        assert_eq!(added(&t).0, Some(Err(refusal)), "{}", path.display());
+    }
+    let after = t.p.status();
+    assert_eq!(after.subtitle_list, before.subtitle_list);
+    assert_eq!(after.subtitle, before.subtitle);
+    assert_eq!(shown_width(&t.display), Some(500), "what showed still does");
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
+/// The subtitles kept for a film are listed when it opens, after its own, and none shows by
+/// itself.
+#[test]
+fn kept_subtitles_are_listed_at_the_open_and_not_chosen() {
+    let (films, kept) = (Folder::new("list-film"), Folder::new("list-kept"));
+    films.put("film.mkv", b"film");
+    films.put("film.de.srt", srt(0, 50, 3).as_bytes());
+    let film = films.0.join("film.mkv");
+    let folder = kept_folder(&kept, &film);
+    for (name, letters) in [("2.eng.full.srt", 5), ("10.eng.sdh.A.srt", 7), ("tried", 9)] {
+        std::fs::write(folder.join(name), srt(0, 50, letters)).expect("written");
+    }
+    let (log, dir) = (text_log(), kept.0.clone());
+    let mut t = Test::new(24 * 60, true, move |b, _| {
+        b.text = Some(log);
+        b.kept = dir;
+        b.subtitles = vec![pgs("fre", vec![cue(F, Some(50_000_000), 500, false)])];
+    });
+    t.p.configure(&Settings {
+        subtitle_mode: SubtitleMode::On,
+        subtitle_languages: vec!["eng".into()],
+        ..settings()
+    });
+    t.p.open(&film);
+    let ev = events_until(&t.rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(ev.contains(&PlayerEvent::Started), "{ev:?}");
+    let st = t.p.status();
+    let list: Vec<String> = st.subtitle_list.iter().map(|s| s.describe()).collect();
+    assert_eq!(
+        list,
+        [
+            "#2 fre PGS",
+            "#3 deu SRT external",
+            "#4 eng SRT online",
+            "#5 eng SRT SDH online, \"A\""
+        ]
+    );
+    assert_eq!(st.subtitles, "Off", "wanted in English, but not picked");
+    t.p.select_subtitles(5);
+    assert!(wait_shown(&t.display, Some(70)));
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
 #[test]
 fn a_sup_beside_the_media_is_read_along_with_it() {
     let dir = Folder::new("ext-sup");

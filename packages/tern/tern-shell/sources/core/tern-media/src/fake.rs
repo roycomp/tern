@@ -15,7 +15,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -91,6 +91,8 @@ pub struct FakeBackend {
     pub text: Option<Arc<Mutex<FakeTextLog>>>,
     /// What a text render costs (a slow renderer).
     pub text_cost: Duration,
+    /// The box's folder of subtitles got online (none there by default).
+    pub kept: PathBuf,
     /// The file's fonts (Matroska attachments).
     pub fonts: Vec<FontFile>,
     /// The cues of any `.sup` file opened.
@@ -329,6 +331,7 @@ impl FakeBackend {
             audio2: None,
             text: None,
             text_cost: Duration::ZERO,
+            kept: PathBuf::from("/nonexistent/tern-kept"),
             fonts: Vec::new(),
             sup: Vec::new(),
             frames_up: None,
@@ -1945,6 +1948,10 @@ impl Backend for FakeBackend {
         self.text.as_ref().map(|log| {
             Box::new(FakeText::new(log.clone(), self.text_cost)) as Box<dyn TextRenderer>
         })
+    }
+
+    fn kept_subtitles(&self) -> &Path {
+        &self.kept
     }
 
     /// Reads the file as the Pi's backend does (read-only, the size capped, the text

@@ -69,6 +69,11 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   of these five track commands the player takes is answered, in order, by one
   `TrackDone(Ok(TrackKind::Audio | Subtitles))` or `TrackDone(Err(NoSuchTrack | NotPlayable))`
   (no file: `NoSuchTrack`); none has a default in the trait, so a wrapper can't let one fall.
+  `add_subtitle(path)` lists a subtitle got online for the file playing (a file kept in the
+  film's folder, `tern_core::kept`) after the other tracks and shows it, playing or paused,
+  with no seek; its one answer is `SubtitleAdded(Ok(index))`, the status then listing and
+  showing it, or `SubtitleAdded(Err(..))` (`NoSuchTrack`: not one kept for this film;
+  `NotPlayable`: unreadable or empty), nothing changed.
   `Changed` says the status's typed facts changed without a command (the software decoder
   taking over, a subtitle track that couldn't be shown).
   Events come over the `mpsc` channel given at start (not a pollable fd: the normal mode
@@ -334,7 +339,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   - Showing: the presenter, before each frame's commit, looks the list up at the frame's pts
     (`Cues::for_frame`: the latest-starting cue whose span holds it) and, when the cue
     differs, hands the picture (or none) to `Display::show_subtitle`, which goes out in that
-    same commit. So subtitles follow the video clock, `TERN_AUDIO_OFFSET_MS` included. Pause
+    same commit; while a frame stays up (paused, repeated) it looks again at each refresh, so
+    a track picked then shows too. So subtitles follow the video clock, `TERN_AUDIO_OFFSET_MS` included. Pause
     keeps the picture; stop, end of file and a failure take the plane off (`restore_ui`,
     `clear_video`).
   - The plane (`tern-display`): a third plane, an overlay taking ARGB8888 LINEAR, between the
@@ -411,6 +417,12 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
     `io_open` refused) and decoded by FFmpeg's decoder at once, 20 000 events at most,
     sent to the text thread as one message; a `.sup` is demuxed beside the file (its own
     `MediaFile`), read along up to a second past the video.
+  - Got online (ADR-0021, `tern_core::kept`): the subtitles in the film's folder on the box
+    are listed when the file opens, after those beside it (`SubtitleStream::online`), read
+    and shown as a text file beside the media is. No mode takes one by itself: they show
+    when picked. One got while the film plays (`add_subtitle`) is read on the control
+    thread and handed to the demux thread in memory (`Shared::sub_new`), with a text thread
+    started for it where the film had no text subtitles: nothing that plays waits for it.
   - Forced only with text: a whole track flagged forced (text has no per-event flag).
   - Not yet: `.idx/.sub` beside the media; a setting for the subtitles' size, position or
     character set (the settings' subtitle rows stay inactive); fonts for scripts Liberation

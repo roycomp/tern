@@ -1279,6 +1279,7 @@ impl PlayerControl for Counting {
     fn select_audio(&mut self, _index: usize) {}
     fn select_subtitles(&mut self, _index: usize) {}
     fn set_subtitle_mode(&mut self, _mode: SubtitleMode) {}
+    fn add_subtitle(&mut self, _path: &Path) {}
 }
 
 // --- the TV in standby at start, then waking (the Pi's second boot) ---
@@ -2199,6 +2200,7 @@ impl PlayerControl for Dropping {
     fn select_audio(&mut self, _index: usize) {}
     fn select_subtitles(&mut self, _index: usize) {}
     fn set_subtitle_mode(&mut self, _mode: SubtitleMode) {}
+    fn add_subtitle(&mut self, _path: &Path) {}
     fn dropped(&mut self) -> Option<Dropped> {
         Some(self.0)
     }
@@ -2542,6 +2544,9 @@ impl PlayerControl for QueuePlayer {
     }
     fn set_subtitle_mode(&mut self, _mode: SubtitleMode) {
         self.send("subtitle mode")
+    }
+    fn add_subtitle(&mut self, _path: &Path) {
+        self.send("add a subtitle")
     }
     fn dropped(&mut self) -> Option<Dropped> {
         self.dropped.take()

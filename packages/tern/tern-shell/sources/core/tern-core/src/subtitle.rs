@@ -19,6 +19,9 @@
 //!   default flag, then the lowest index. With no preference and no audio language,
 //!   every stream matches.
 //!
+//! A subtitle got online ([`SubtitleStream::online`]) shows only when it is picked: neither
+//! mode takes one.
+//!
 //! Placement ([`place`]), the rule disc authoring implies: a canvas with the video's own aspect
 //! (or an SD canvas, 720×576 or 720×480, shown at the video's display aspect) is mapped onto
 //! the video's rectangle on the screen; any other canvas (a 1920×1080 PGS over a 1920×800
@@ -155,7 +158,8 @@ impl SubtitleStream {
             (self.forced, "forced"),
             (self.default, "default"),
             (self.hearing_impaired, "SDH"),
-            (self.external, "external"),
+            (self.external && !self.online, "external"),
+            (self.online, "online"),
         ] {
             if on {
                 out.push(' ');
@@ -243,7 +247,7 @@ pub fn forced_track(
     let lang = audio.clone().unwrap_or_else(|| "any language".into());
     let usable: Vec<&SubtitleStream> = streams
         .iter()
-        .filter(|s| s.decodable)
+        .filter(|s| s.decodable && !s.online)
         .filter(in_lang)
         .collect();
     let best = |v: Vec<&SubtitleStream>| {
@@ -313,7 +317,10 @@ pub fn choose_subtitle(
             }
         }
         SubtitleMode::On => {
-            let usable: Vec<&SubtitleStream> = streams.iter().filter(|s| s.decodable).collect();
+            let usable: Vec<&SubtitleStream> = streams
+                .iter()
+                .filter(|s| s.decodable && !s.online)
+                .collect();
             let matches = |lang: &str| -> Vec<&SubtitleStream> {
                 usable
                     .iter()
