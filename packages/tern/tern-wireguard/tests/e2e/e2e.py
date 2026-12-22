@@ -344,6 +344,9 @@ def netstat(name):
 def stray():
     """A UDP packet from port 53 of an address off the LAN to a port of the lookup's,
     that the box asked nothing."""
+    # the router has to know the box's hardware address first: asked for from that address,
+    # the box would not say it, and nothing would arrive to be dropped
+    reaches("10.7.0.2", ns="router", port=22)
     sh("%s addr add 198.51.100.99/32 dev lo" % IP, "router")
     sh("python3 -I -c \"import socket;s=socket.socket(2,2);s.bind(('198.51.100.99',53));"
        "[s.sendto(b'x',('10.7.0.2',p)) for p in range(61820,61836)]\"", "router")
