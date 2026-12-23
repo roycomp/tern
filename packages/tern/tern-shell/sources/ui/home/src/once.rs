@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! A pane's turn drawn from what is blurred once (the candidate `once`, `crate::candidate`),
-//! as data: Settings coming in over Home, or going.
+//! A pane's turn drawn from what is blurred once, as data: Settings coming in over Home, or
+//! going.
 //!
-//! In each frame of the turn the shipped way draws everything beneath the pane a second
-//! time, at half the frame's size, and blurs it, because the page fades and the scrim
-//! darkens beneath the pane's glass from frame to frame (a capture, `crate::levels`: 4.5 ms
-//! of the Pi 5's GPU), then draws the scrim over the whole frame and the pane's glass over
-//! three quarters of it (3.3 ms and 8.6 ms). The blur is linear, so what the pane's glass
+//! Drawn whole, as any other frame is, each frame of the turn draws everything beneath the
+//! pane a second time, at half the frame's size, and blurs it, because the page fades and
+//! the scrim darkens beneath the pane's glass from frame to frame (a capture,
+//! `crate::levels`: 4.5 ms of the Pi 5's GPU), then draws the scrim over the whole frame and
+//! the pane's glass over three quarters of it (3.3 ms and 8.6 ms): 22 ms in all, where a
+//! frame drawn as here takes under 13. The blur is linear, so what the pane's glass
 //! samples at any point of the turn is a mix of two blurred pictures that do not change
 //! while it turns, darkened as the scrim darkens: what lies beneath with the page there
 //! ([`beneath`] with the page) and with the page gone. Both are made ahead, while nothing
@@ -19,31 +20,33 @@
 //! Two things more come off the frame itself:
 //! - the scrim is drawn round the glass's flat inside only, by the plain program (black is
 //!   black through it as through the shapes'), and so is the pane's shadow (under a
-//!   scissor, so each of its pixels is the shipped one), which is as dark all over that
-//!   inside; the flat inside lets what is beneath it through darker by what the two would
-//!   have taken ([`Marks::under`]): the same picture, but for a value rounded once where
-//!   the shipped way rounds three times;
+//!   scissor, so each of its pixels is the one it has drawn whole), which is as dark all
+//!   over that inside; the flat inside lets what is beneath it through darker by what the
+//!   two would have taken ([`Marks::under`]): the same picture, but for a value rounded once
+//!   where a frame drawn whole rounds three times;
 //! - the pane's glass is drawn in parts ([`parts`]): its rim by the glass's program, its
 //!   flat inside by a small one (`shaders::glass_inside_fs`).
 //!
-//! The setup wizard's turns onto Settings' pane and off it (`once-wizard`) fade Home's bars
-//! too, at a share of their own ([`Turning::over`]): what is beneath is then one layer over
-//! another at two opacities, which is four pictures mixed bilinearly ([`Picture::share`]):
-//! the ground alone (not made where it is the generated background, black), with the bars,
-//! with the page, with both. The page's pictures are wanted while the wizard hides it, so
-//! that they are there when it is blurred ahead.
+//! The setup wizard's turns onto Settings' pane and off it are drawn whole, and this way
+//! only for the candidate `once-wizard` (`crate::candidate`): they fade Home's bars too, at a
+//! share of their own ([`Turning::over`]). What is beneath is then one layer over another at
+//! two opacities, which is four pictures mixed bilinearly ([`Picture::share`]): the ground
+//! alone (not made where it is the generated background, black), with the bars, with the
+//! page, with both. The page's pictures are wanted while the wizard hides it, so that they
+//! are there when it is blurred ahead.
 //!
 //! The pictures are made at a rest, once a move has been over for a moment (as the still
 //! part's copy), and made again at a rest where what they hold has changed, the bars
 //! included ([`Sig`]); they are let go at a rest where no turn can begin.
 //!
-//! What differs from the shipped frames, all of it inside the pane's glass: the blurred
-//! page fades as one picture (the shipped way fades each of its shapes, which shows where
-//! they overlap), the bars are blurred as they were at the rest before the turn (they move
-//! on their own as it turns), and values are rounded in another order. Everything outside
-//! the pane's glass is drawn as shipped, to the value; so are the pane's motion, its rim,
-//! tint, frost and shadow. A frame the pictures do not hold (the page changed, the frost, a
-//! backdrop cross-fading) is drawn the shipped way.
+//! What differs from the frames drawn whole, all of it inside the pane's glass: the blurred
+//! page fades as one picture (else each of its shapes fades, which shows where they
+//! overlap), the bars are blurred as they were at the rest before the turn (they move on
+//! their own as it turns), and values are rounded in another order. Everything outside the
+//! pane's glass is the same to the value; so are the pane's motion, its rim, tint, frost
+//! and shadow. A frame the pictures do not hold (the page changed, the frost, a backdrop
+//! cross-fading) is drawn whole; so is every frame with the blur off, and the one at rest
+//! after the turn.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 

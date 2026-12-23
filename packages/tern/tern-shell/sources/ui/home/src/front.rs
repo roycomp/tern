@@ -230,10 +230,10 @@ pub struct Front {
     ticked: Duration,
     /// [`REST_AFTER`]; the audit's scripts have none (their time is their record's).
     rest_after: Duration,
-    /// The candidate `once` (`crate::once`; all three stay false in what ships). Whether
-    /// the frame laid out last had Settings turning; whether the frame after the turn's
-    /// last is owed, drawn the shipped way; and whether the painter may have more of a
-    /// turn to make ready (`Painter::turn_ahead`), asked while nothing moves.
+    /// Settings' turn, drawn from what is blurred once (`crate::once`). Whether the frame
+    /// laid out last had Settings turning; whether the frame after the turn's last is owed,
+    /// drawn whole; and whether the painter may have more of a turn to make ready
+    /// (`Painter::turn_ahead`), asked while nothing moves.
     turn_moved: bool,
     turn_rest: bool,
     turn_more: bool,
@@ -1383,11 +1383,9 @@ impl Front {
         self.pictures.ahead(&[]);
     }
 
-    /// The candidate `once`: draws with it or without from here on (the audit's and the
-    /// tests').
+    /// Lays out for these candidates from here on (the audit's and the tests').
     #[cfg(test)]
     pub(crate) fn set_candidate(&mut self, c: crate::candidate::Candidate) {
-        self.view.once = c.once;
         self.view.once_wizard = c.once_wizard;
         self.dirty = true;
     }
@@ -1581,10 +1579,10 @@ impl Front {
             self.view.leave(shown);
         }
         let mut scene = self.view.blend(own);
-        // the candidate `once`: a turn is said only while Settings moves and in the frame it
-        // comes to rest in; the frame after that is drawn the shipped way, so what stays
-        // on screen is what ships. None while a screen fades under this one (its layers
-        // are among the frame's).
+        // where a turn is (`crate::once`) is said only while Settings moves and in the frame
+        // it comes to rest in; the frame after that is drawn whole, so what stays on screen
+        // is no mix of what was blurred before. None while a screen fades under this one
+        // (its layers are among the frame's).
         if self.view.turning() {
             scene.turn = None;
         }

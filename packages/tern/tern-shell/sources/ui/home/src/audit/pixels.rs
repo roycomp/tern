@@ -26,10 +26,10 @@
 //! frame that differs after the word DIFF (the variant, the scenario, the part, the frame's
 //! number, the pixels that differ, the largest difference of a channel of 255, the box round
 //! them, where the largest is, the pixels over each of [`OVER`], and `turn` where the
-//! candidate drew it as a pane's turn, `crate::once`), then the
-//! frames that differ, the largest difference and the frames drawn as a turn by variant,
-//! scenario and part. It fails on nothing: it says what a candidate changes, frame by frame, so that a
-//! new record can be shown to differ from the old one in those frames alone.
+//! candidate drew it as a pane's turn, `crate::once`, as Settings' own is either way), then
+//! the frames that differ, the largest difference and the frames drawn as a turn by variant,
+//! scenario and part. It fails on nothing: it says what a candidate changes, frame by frame,
+//! so that a new record can be shown to differ from the old one in those frames alone.
 
 use std::fmt::Write as _;
 
@@ -294,7 +294,7 @@ pub struct Kept {
     pub candidate: Vec<u8>,
 }
 
-/// Which frames of a turn [`pictures`] keeps: the nearest to each point, coming in (true)
+/// Which frames of a turn [`turn_pictures`] keeps: the nearest to each point, coming in (true)
 /// or going; and the turn's frame before this one.
 struct Keep {
     last: Option<Kept>,
@@ -306,8 +306,8 @@ thread_local! {
     static KEEP: std::cell::RefCell<Option<Keep>> = const { std::cell::RefCell::new(None) };
 }
 
-/// A compared frame of a pane's turn, `s` of the way in: kept where [`pictures`] asked for
-/// it. Nothing outside that test.
+/// A compared frame of a pane's turn, `s` of the way in: kept where [`turn_pictures`] asked
+/// for it. Nothing outside that test.
 pub fn seen(s: f32, pane: [f32; 4], turned: bool, shipped: &[u8], candidate: &[u8]) {
     KEEP.with_borrow_mut(|k| {
         let Some(k) = k.as_mut() else {
@@ -371,31 +371,18 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// The pictures of Settings' turn, today's beside the candidate `once`'s (`crate::once`):
-/// Settings coming in at a quarter, half and three quarters of its way and going at half,
-/// each frame drawn the shipped way, the candidate's, and their difference made larger by
-/// the factor in its name. Printed as PNG files in hexadecimal after the word PNG and the
-/// file's name, for the shell to keep (no file is written from here); and for each frame
-/// how the two differ, over the frame, inside the pane's glass, over the bars and beside
-/// them.
+/// The pictures of the setup wizard's turn onto Settings' pane (Continue on the TV), today's
+/// beside the candidate `once-wizard`'s (`crate::once`), at a quarter, half and three
+/// quarters of its way: each frame drawn the shipped way, the candidate's, and their
+/// difference made larger by the factor in its name. Printed as PNG files in hexadecimal
+/// after the word PNG and the file's name, for the shell to keep (no file is written from
+/// here); and for each frame how the two differ, over the frame, inside the pane's glass,
+/// over the bars and beside them.
 ///
 /// ```text
-/// tools/tern/cargo.sh test --release -q -p tern-home-ui audit::pixels::pictures -- \
+/// tools/tern/cargo.sh test --release -q -p tern-home-ui audit::pixels::wizard_pictures -- \
 ///     --ignored --nocapture --test-threads=1 > /abs/path/out.txt
 /// ```
-#[test]
-#[ignore = "the pictures of Settings' turn: run by name; it needs the machine's GL"]
-fn pictures() {
-    turn_pictures(
-        "once",
-        "Settings",
-        &[(true, 0.25), (true, 0.5), (true, 0.75), (false, 0.5)],
-        &["opening", "closing"],
-    );
-}
-
-/// The same of the setup wizard's turn onto Settings' pane (Continue on the TV), today's
-/// beside the candidate `once-wizard`'s, at a quarter, half and three quarters of its way.
 #[test]
 #[ignore = "the pictures of the wizard's turn: run by name; it needs the machine's GL"]
 fn wizard_pictures() {

@@ -2862,21 +2862,22 @@ pub fn scene_with(
     } else {
         0.0
     };
-    // for the candidate `once`: the page as it shows with the pane away, and the bars over
-    // it, where Settings may turn over them next (it is open, or the focus is on its entry
-    // in the bar; Home's own screen, no wizard)
+    // what a turn is drawn from (`crate::once`): the page as it shows with the pane away,
+    // and the bars over it, where Settings may turn over them next (it is open, or the focus
+    // is on its entry in the bar; Home's own screen, no wizard). With the blur off nothing
+    // is blurred, ahead or not: no turn is said, and each frame is drawn whole
     let may_turn = s > 0.0 || home.focus == crate::home::Focus::Bar(crate::home::Item::Settings);
-    let once = view.once && may_turn && wz <= 0.0 && scoped <= 0.0 && top.alpha > 0.99;
-    // and for the candidate `once-wizard`: the same, while the setup wizard shows (Settings'
+    let own = home.blur && may_turn && wz <= 0.0 && scoped <= 0.0 && top.alpha > 0.99;
+    // for the candidate `once-wizard`: the same, while the setup wizard shows (Settings'
     // pane comes and goes as its parts on the TV begin and end, Home's page and bars fading
     // beneath at shares of their own)
     let wizard = view.once_wizard && (home.wizard.is_some() || wz > 0.0);
-    let mut turn = (once || wizard).then(|| {
+    let mut turn = (own || wizard).then(|| {
         Box::new(crate::scene::Turn {
             page: layers.iter().filter(|l| l.alpha > 0.01).cloned().collect(),
             over: vec![top.clone()],
             area: settings_pane::area(),
-            over_fades: !once,
+            over_fades: !own,
             now: None,
         })
     });

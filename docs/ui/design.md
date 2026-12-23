@@ -1028,20 +1028,21 @@ time, so a frame that takes long never bends a curve: it only decides which flip
 
 The shapes are drawn with a program for each group of kinds (shadows, fills and progress
 bars; pictures and stand-in art; glass; ratings) and for each curve of the output (sRGB, PQ,
-HLG), the plain pictures and the text with one a curve: 18 small programs and three
-full-screen ones, where one program switched on the kind and the curve for every pixel. On
+HLG), the plain pictures, the text and the flat inside of a turning pane's glass (below)
+with one a curve: 21 small programs and three full-screen ones, where one program switched on the kind and the curve for every pixel. On
 the Pi 5 that is 6.09 ms of GPU a frame against 7.39 (2970 frames of every screen at 1080p,
 none differing by a pixel). The driver compiles a program when it is first drawn with, so
 each is drawn once, covering nothing, before a moving frame can need it: sRGB's and the
 full-screen ones before the first frame (the first frame and every capture draw with them),
 PQ's and HLG's once Home first rests after it, one each time the loop turns with nothing to
-draw (twelve turns, one straight after the other; a key pressed meanwhile waits for one
+draw (fourteen turns, one straight after the other; a key pressed meanwhile waits for one
 program). None is made while frames are drawn or while a file plays with nothing over it:
 they wait for Home's next rest, and the loop does not turn for them meanwhile. A frame that
 needs a curve's programs before that (the display in HDR from the start) makes them itself
 and says so in the journal (`home-ui: frame N made ...`). A program the driver refuses is
-said once and its curve not tried again; a frame through one curve leaves what is made of
-another. `ui/home/src/render.rs`.
+said once and its curve not tried again (but for the flat inside's, which a curve does
+without: a pane's turn is then drawn whole); a frame through one curve leaves what is made
+of another. `ui/home/src/render.rs`.
 
 ### A backdrop under itself (2026-12-20)
 
@@ -1054,50 +1055,39 @@ closes at 12.2 (12.7) for 16.5 (17.2). The numbers are the same; they are rounde
 once where they were twice, so those frames differ from before by up to 4 of 255 (86 of
 2970 frames on the box, 87 on the build machine). `ui/home/src/ground.rs` (`merged`).
 
-### Settings' turn from what is blurred once: a candidate (2026-12-20)
-
-Not what ships: a way of drawing behind the audit's switch (`AUDIT_CANDIDATE=once`), to be
-measured on the Pi and looked at by the user before it replaces the shipped way.
+### Settings' turn from what is blurred once (2026-12-23)
 
 While Settings comes in over Home, or goes, the page beneath fades and the scrim darkens from
-frame to frame, so the shipped way draws everything beneath the pane a second time in each
-frame, at half size, and blurs it for the pane's glass (4.5 ms of the Pi 5's GPU at 1080p),
-then draws the scrim over the whole frame and the glass over three quarters of it (17.5 ms):
-22 ms a frame, over the 16.7 of a flip. The candidate:
+frame to frame. Drawn whole, each frame of it draws everything beneath the pane a second time
+and blurs it for the pane's glass, then the scrim over the whole frame and the glass over
+three quarters of it. The turn is drawn from what is made ahead instead:
 
-- **Blurs once.** A blur is a weighted sum, so what the pane's glass samples at any point of
-  the turn is a mix of two blurred pictures that do not change while it turns: what lies
-  beneath with the page there, and with the page gone (the ground and the bars alone), both
-  darkened as the scrim darkens. They are made ahead, with nothing moving, when the focus
-  comes onto Settings' entry in the bar and again when Settings has come to rest (for the
-  way back), one a turn of the loop. A frame of the turn lays the one over the other at a
-  quarter of the frame's size, each at its share, and the glass samples that: a window onto
-  the one blurred picture, at its own place. Nothing beneath is drawn or blurred a second
-  time during the turn.
-- **Draws the scrim and the pane's shadow round the glass's flat inside only**, and lets
-  what is beneath that inside through darker by what the two would have taken (the glass
-  comes in at an even opacity there, so one blend does it). The scrim's strips go through
-  the plain picture's program: black is black through it as through the shapes'.
-- **Draws the glass in parts**: its rim (58 px: its corners' curve and the lens's soft zone)
-  by the glass's program as before, and its flat inside, where the lens bends nothing, by a
-  small program that samples once and applies the material.
+- **It blurs once.** What the pane's glass samples at any point of the turn is a mix of two
+  blurred pictures that do not change while it turns: what lies beneath with the page there,
+  and with the page gone, both darkened as the scrim darkens. They are made with nothing
+  moving, one a turn of the loop, when the focus comes onto Settings' entry in the bar and
+  again when Settings has come to rest (for the way back), where they changed.
+- **The scrim and the pane's shadow are drawn round the glass's flat inside only**; what is
+  beneath that inside is let through darker by what the two would have taken.
+- **The glass is drawn in parts**: its rim (58 px) by the glass's program, its flat inside,
+  where the lens bends nothing, by a small program that samples once.
 
-What stays: the motion and its length, the tint, the rims, the frost, the shadows, and every
-pixel outside the pane's glass (the page, the bars and the scrim there are drawn as shipped,
-live, so a key during the turn turns it back from where it is, and the bar's own motion
-goes on). Settings at rest and Home at rest are the shipped frames: the frame after the
-turn's last is drawn the shipped way, once. Inside the pane's glass a frame of the turn
-differs from the shipped one by 3 of 255 at most on the build machine (rounding in another
-order, and the blurred page fading as one picture where the shipped way fades each of its
-shapes); the turn's last frame differs from the frame at rest by 2 of 255.
+On the Pi 5 (1080p SDR, 5 runs, ms of GPU a frame, mean and worst; Mesa 26.3.2, kernel
+6.18.68) Settings opens at 11.9 and 20.8 where it took 22.4 and 22.7, and closes at 11.8 and
+12.4 for 22.0 and 23.1. The worst of the opening is one frame of its 22, the one drawn whole
+at rest after the turn; the other 21 are under 13.
+
+The motion, the tint, the rims, the frost, the shadows and every pixel outside the pane's
+glass are as they are drawn whole; a key during the turn turns it back from where it is.
+Settings and Home at rest are drawn whole. Inside the pane's glass a frame of the turn differs
+from the one drawn whole by 3 of 255 at most (42 of 2848 frames on the box, SDR and PQ).
 
 A turn that was not made ready (a key within a few refreshes of arriving on the entry, the
-blur off, a backdrop cross-fading beneath, the bars changed since: a minute, a bar's words)
-is drawn the shipped way, whole. The pictures are made only once a move has been over for
-the moment the rest waits for (200 ms), as the still part's copy is, and let go at a rest
-where no turn can begin (up to four quarter-size pictures, 5.6 MB). The flat inside's
-program is made only where a candidate draws with it: what ships makes the 18 it draws
-with. `ui/home/src/once.rs`, `render.rs` ("a pane's turn"), `front.rs`.
+page changed since, a backdrop cross-fading beneath) is drawn whole, and so is every frame
+with the blur off, where nothing is made ahead. The pictures are made only once a move has
+been over for the moment the rest waits for (200 ms), never while a file plays, and let go at
+a rest where no turn can begin (two quarter-size pictures, 2.8 MB). `ui/home/src/once.rs`,
+`render.rs` ("A pane's turn"), `front.rs`.
 
 ### The setup wizard's turns: candidates (2026-12-20)
 
@@ -1118,7 +1108,7 @@ on the box before round 5's audit).
 
 Two candidates, off in what ships (`AUDIT_CANDIDATE`), to be measured on the box:
 
-- **`once-wizard`**: `once` for these turns. What lies beneath Settings' pane is one layer
+- **`once-wizard`**: these turns drawn as Settings' own is (above). What lies beneath Settings' pane is one layer
   over another at two opacities (the page at its share, the bars at theirs), so its blur
   is a bilinear mix of four pictures made ahead while nothing moves: the ground alone
   (not made where it is the generated background, which is black), with the bars, with the

@@ -33,21 +33,28 @@
 //!    each level sampling its texture, a picture its own (a square picture through a small
 //!    program of its own, `shaders::PLAIN_FS`).
 //!
-//! **The programs.** The shapes have a program for each group of kinds (flat ones, pictures,
-//! glass, ratings: `shaders::Group`) and each curve of the output, the curve a constant in
-//! it; the plain pictures and the text one a curve. A draw call is drawn in runs, one for
-//! each run of one group's shapes. One program that switched on the kind and the curve for
-//! every pixel took a fifth more of the Pi 5's GPU (7.39 ms a frame against 6.09 over 2970
-//! frames, none differing; 2026-12-20). A program is compiled by the driver when it is first
-//! drawn with, a tenth of a second for a handful on the Pi, so none is first drawn with by
-//! a moving frame: sRGB's (every capture's, and an SDR frame's) and the three full-screen
-//! ones are made and drawn once with the renderer, before the first frame, fewer and
-//! smaller than the six there were; PQ's and HLG's after the first frame, one a turn of the
-//! loop while nothing moves (`Painter::warm_more`: a key pressed meanwhile waits for one
-//! program). A frame through a curve whose programs are not all there yet (the output in
-//! HDR from the start) makes them itself, and they are noted (`made_late`) and said in the
-//! journal. A program the driver refuses is said once and its curve not tried again. Each
-//! program keeps its uniforms: one that has not changed is not sent again.
+//! **A pane's turn** (Settings coming in over Home, or going: `crate::once`): what lies
+//! beneath the pane is blurred once, ahead, while nothing moves (`Painter::turn_ahead`), and
+//! each frame of the turn lays the pane's capture from that and draws the pane's glass in
+//! parts, its rim by the glass's program and its flat inside by a small one. A frame that
+//! what was made ahead does not hold is drawn as above, whole.
+//!
+//! **The programs.** The shapes have a program for each group of kinds (flat ones,
+//! pictures, glass, ratings: `shaders::Group`) and each curve of the output, the curve a
+//! constant in it; the plain pictures, the text and the flat inside of a turning pane's
+//! glass one a curve. A draw call is drawn in runs, one for each run of one group's shapes.
+//! One program that switched on the kind and the curve for every pixel took a fifth more of
+//! the Pi 5's GPU (7.39 ms a frame against 6.09 over 2970 frames, none differing;
+//! 2026-12-20). A program is compiled by the driver when it is first drawn with, a tenth of
+//! a second for a handful on the Pi, so none is first drawn with by a moving frame: sRGB's
+//! (every capture's, and an SDR frame's) and the three full-screen ones are made and drawn
+//! once with the renderer, before the first frame, fewer and smaller than the six there
+//! were; PQ's and HLG's after the first frame, one a turn of the loop while nothing moves
+//! (`Painter::warm_more`: a key pressed meanwhile waits for one program). A frame through a
+//! curve whose programs are not all there yet (the output in HDR from the start) makes them
+//! itself, and they are noted (`made_late`) and said in the journal. A program the driver
+//! refuses is said once and its curve not tried again (the flat inside's alone a curve does
+//! without). Each program keeps its uniforms: one that has not changed is not sent again.
 //!
 //! The library's pictures are textures of their own (`crate::pictures` decides which, and
 //! when: at most two uploaded a frame, the rest let go past their budget), uploaded from the
@@ -181,10 +188,10 @@ impl Prog {
     }
 }
 
-/// What the candidate `once` keeps for a pane's turn (`crate::once`).
+/// What is kept for a pane's turn (`crate::once`).
 struct Once {
     /// What lies beneath the pane, blurred as its glass samples it: the pictures of
-    /// `once::Beneath::ALL` that a turn mixes, each made when first wanted, with what it
+    /// `once::Picture::ALL` that a turn mixes, each made when first wanted, with what it
     /// holds (`once::sigs`; none: nothing yet).
     held: [Option<(Target, Option<Sig>)>; 4],
     /// A frame of the turn's own vertices: the pane's glass in parts (its rim's four
@@ -195,24 +202,25 @@ struct Once {
 
 /// The programs that draw through one curve of the output (0 sRGB, 1 PQ, 2 HLG; the curve a
 /// constant in each, `shaders::with_transfer`): the shapes' by group of kinds, the plain
-/// one and the text's; and the glass's flat inside where a candidate draws with it.
+/// one, the text's and the glass's flat inside.
 struct Curve {
     /// The shapes' program for each group, by `Group::index`.
     groups: Vec<Prog>,
     plain: Prog,
     text: Prog,
-    /// A box-like glass's flat inside (`shaders::glass_inside_fs`): drawn by it where the
-    /// glass's own program would draw the very same pixels ([`flat_inside`]). Made only
-    /// where a candidate draws with it (`Candidate::inside`); none in what ships.
+    /// A box-like glass's flat inside (`shaders::glass_inside_fs`): a pane's in its turn
+    /// (`crate::once`). None where the driver refused it: the turn's frames are then drawn
+    /// whole, and nothing else needs it.
     inside: Option<Prog>,
 }
 
 impl Curve {
-    /// Of its programs in their order ([`CURVE_PROGS`], then the flat inside's, if made).
+    /// Of its programs in their order ([`CURVE_PROGS`]; the last, the flat inside's, may be
+    /// missing).
     fn of(mut progs: Vec<Prog>) -> Option<Curve> {
         let inside = match progs.len() {
-            CURVE_PROGS => None,
-            n if n == CURVE_PROGS + 1 => progs.pop(),
+            INSIDE => None,
+            CURVE_PROGS => progs.pop(),
             _ => return None,
         };
         let text = progs.pop()?;
@@ -248,7 +256,7 @@ enum FirstDraw {
 impl FirstDraw {
     /// For program `i` of a curve.
     fn of(i: usize) -> FirstDraw {
-        if i + 1 == CURVE_PROGS {
+        if i == TEXT {
             FirstDraw::Glyph
         } else {
             FirstDraw::Shape
@@ -256,11 +264,13 @@ impl FirstDraw {
     }
 }
 
-/// The programs of a curve: its groups', then the plain one and the text's. The glass's flat
-/// inside's comes after them where a candidate draws with it ([`INSIDE`]).
-const CURVE_PROGS: usize = Group::ALL.len() + 2;
-/// The glass's flat inside's place among a curve's programs.
-const INSIDE: usize = CURVE_PROGS;
+/// The programs of a curve: its groups', then the plain one, the text's and the glass's flat
+/// inside's.
+const CURVE_PROGS: usize = Group::ALL.len() + 3;
+/// The text's place among them, and the glass's flat inside's: the last, which a curve can
+/// do without.
+const TEXT: usize = Group::ALL.len() + 1;
+const INSIDE: usize = CURVE_PROGS - 1;
 /// The curves' names, for the log.
 const CURVES: [&str; 3] = ["sRGB", "PQ", "HLG"];
 
@@ -282,7 +292,7 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
             let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_pic"])?;
             Ok((p, name))
         }
-        None if i == Group::ALL.len() + 1 => {
+        None if i == TEXT => {
             let name = format!("{curve} text").to_lowercase();
             let fs = shaders::with_transfer(shaders::TEXT_FS, transfer);
             let p = Prog::build(gl, &name, shaders::TEXT_VS, &fs, &["u_atlas"])?;
@@ -300,6 +310,14 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
         }
         None => Err(format!("no program {i} of a curve")),
     }
+}
+
+/// What there is to say where the driver refused a curve's program of the glass's flat inside.
+fn without_inside(curve: &str, why: &str) -> String {
+    format!(
+        "FAILED making {curve}'s program of the glass's flat inside: {why}; each frame of a \
+         pane's turn through {curve} is drawn whole"
+    )
 }
 
 /// The pixels of a target `fb` big (x0, y0, x1, y1, the last exclusive) where glass shape
@@ -483,7 +501,7 @@ pub struct Renderer {
     /// The ways of drawing that are not shipped (`crate::candidate`): none, outside the
     /// tests.
     candidate: Candidate,
-    /// The candidate `once`'s (`crate::once`); none until a turn is first prepared.
+    /// A pane's turn's (`crate::once`); none until a turn is first prepared.
     once: Option<Once>,
     /// The frames a turn's two blurred pictures were laid for (the tests').
     turned: u32,
@@ -596,8 +614,13 @@ impl Renderer {
         };
         let background = build("background", glass::FULL_VS, shaders::BACKGROUND_FS, &[])?;
         let mut srgb = Vec::with_capacity(CURVE_PROGS);
+        let mut inside_refused = None;
         for i in 0..CURVE_PROGS {
-            srgb.push(curve_prog(&gl, 0, i)?.0);
+            match curve_prog(&gl, 0, i) {
+                Ok((p, _)) => srgb.push(p),
+                Err(why) if i == INSIDE => inside_refused = Some(why),
+                Err(why) => return Err(why),
+            }
         }
         let srgb = Curve::of(srgb).ok_or("a curve's programs")?;
         let down = build("blur down", glass::FULL_VS, glass::DOWN_FS, &["u_src"])?;
@@ -624,6 +647,9 @@ impl Renderer {
                 "no"
             },
         )];
+        if let Some(why) = inside_refused {
+            lines.push(without_inside(CURVES[0], &why));
+        }
         // 16-bit float keeps the dark gradients from banding; 8-bit where it can't be drawn;
         // the levels of detail tried once
         gl.take_error();
@@ -860,7 +886,6 @@ impl Renderer {
             return Err(why.clone());
         }
         let i = self.making.get(t).map_or(0, Vec::len);
-        let all = self.curve_progs();
         let made =
             curve_prog(&self.gl, t, i).and_then(|made| self.prepare_first_draws().map(|()| made));
         #[cfg(test)]
@@ -869,12 +894,20 @@ impl Renderer {
         } else {
             made
         };
+        let curve = CURVES.get(t).copied().unwrap_or("?");
         let (p, name) = match made {
-            Ok(made) => made,
+            Ok((p, name)) => (Some(p), name),
+            // the one a curve can do without
+            Err(why) if i == INSIDE => {
+                self.said.push(without_inside(curve, &why));
+                (
+                    None,
+                    format!("{curve} glass inside (refused)").to_lowercase(),
+                )
+            }
             Err(why) => {
-                let curve = CURVES.get(t).copied().unwrap_or("?");
                 self.said.push(format!(
-                    "FAILED making {curve}'s program {} of {all}: {why}; nothing is drawn \
+                    "FAILED making {curve}'s program {} of {CURVE_PROGS}: {why}; nothing is drawn \
                      through {curve}",
                     i + 1
                 ));
@@ -884,24 +917,20 @@ impl Renderer {
                 return Err(why);
             }
         };
-        self.first_draw(&p, FirstDraw::of(i));
+        if let Some(p) = &p {
+            self.first_draw(p, FirstDraw::of(i));
+        }
         let Some(progs) = self.making.get_mut(t) else {
             return Err(format!("no curve {t}"));
         };
-        progs.push(p);
-        if progs.len() >= all {
+        progs.extend(p);
+        if i == INSIDE {
             let progs = std::mem::take(progs);
             if let Some(slot) = self.curves.get_mut(t) {
                 *slot = Curve::of(progs);
             }
         }
         Ok(name)
-    }
-
-    /// How many programs a curve has: [`CURVE_PROGS`], and the glass's flat inside's where
-    /// a candidate draws with it.
-    fn curve_progs(&self) -> usize {
-        CURVE_PROGS + usize::from(self.candidate.inside())
     }
 
     /// The first curve whose programs are not all there and can still be made.
@@ -1530,8 +1559,9 @@ impl Renderer {
                 }
             }
         }
-        // a run is a draw call
-        add(&self.counts.draws, segs.len().max(1) as u32);
+        // a run is a draw call (of a call drawn in part, those that were drawn)
+        let drawn = segs.iter().filter(|s| within(s).is_some()).count();
+        add(&self.counts.draws, drawn.max(1) as u32);
     }
 
     /// The glass shape whose six vertices begin at `v` in the frame's buffer, in two parts
@@ -1698,9 +1728,10 @@ impl Renderer {
         })
     }
 
-    /// At a rest: the candidates' blurred pictures that a turn from `scene` would not mix
-    /// let go, all of them where no turn can begin from it (up to four quarter-size
-    /// pictures with their levels, 5.6 MB); made again at the rest before the next turn.
+    /// At a rest: the blurred pictures that a turn from `scene` would not mix let go, all of
+    /// them where no turn can begin from it (two quarter-size pictures with their levels,
+    /// 2.8 MB; four for the candidate `once-wizard`); made again at the rest before the next
+    /// turn.
     fn let_go_of_turn(&mut self, scene: &Scene) {
         if self.once.is_none() {
             return;
@@ -1744,14 +1775,18 @@ impl Renderer {
             .collect()
     }
 
-    /// The marks of a frame of a pane's turn that the candidates `once` and `once-wizard`
-    /// draw from blurred pictures made ahead (`crate::once`); none: the frame is drawn as
-    /// it is.
-    fn turning(&self, scene: &Scene, plan: &Plan, transfer: usize) -> Option<Marks> {
-        if !self.candidate.once && !self.candidate.once_wizard {
-            return None;
-        }
+    /// The turn `scene` says that is drawn from blurred pictures made ahead (`crate::once`):
+    /// Settings' own; the setup wizard's (what is over the page fades in those) only for the
+    /// candidate `once-wizard`.
+    fn turn_of<'a>(&self, scene: &'a Scene) -> Option<&'a Turn> {
         let turn = scene.turn.as_deref()?;
+        (!turn.over_fades || self.candidate.once_wizard).then_some(turn)
+    }
+
+    /// The marks of a frame of a pane's turn that is drawn from blurred pictures made ahead
+    /// (`crate::once`); none: the frame is drawn as it is.
+    fn turning(&self, scene: &Scene, plan: &Plan, transfer: usize) -> Option<Marks> {
+        let turn = self.turn_of(scene)?;
         let now = turn.now?;
         // what the frame asks of them: all but the bars, which move as it turns (`Sig`)
         let held = self.turn_held();
@@ -1762,7 +1797,7 @@ impl Renderer {
         {
             return None;
         }
-        // the flat inside's program made with the candidate (`set_candidate`)
+        // the flat inside's program, which the driver may have refused
         self.curves.get(transfer)?.as_ref()?.inside.as_ref()?;
         self.generated.as_ref()?;
         let black = !wants.iter().any(|(p, _)| *p == Beneath::Ground);
@@ -1935,19 +1970,16 @@ impl Renderer {
         self.turned += 1;
     }
 
-    /// The candidate `once`, ahead of a pane's turn (`crate::once`), with nothing moving:
-    /// one thing made ready a call, the picture of what lies beneath the pane without the
-    /// page, then the one with it (the glass's flat inside has its program with the curve's).
-    /// `scene`: the frame that shows, its turn in it. Whether more remains.
+    /// Ahead of a pane's turn (`crate::once`), with nothing moving: one thing made ready a
+    /// call, the picture of what lies beneath the pane without the page, then the one with it
+    /// (the glass's flat inside has its program with the curve's). `scene`: the frame that
+    /// shows, its turn in it. Whether more remains.
     fn prepare_turn(&mut self, scene: &Scene) -> Result<bool, String> {
-        if !(self.candidate.once || self.candidate.once_wizard)
-            || !scene.blur
-            || scene.backdrop != Backdrop::Background
-        {
+        if !scene.blur || scene.backdrop != Backdrop::Background {
             return Ok(false);
         }
         let scene = &*self.seen(scene);
-        let Some(turn) = scene.turn.as_deref() else {
+        let Some(turn) = self.turn_of(scene) else {
             return Ok(false);
         };
         if self.last_fb.is_none() || self.half.is_none() {
@@ -2340,33 +2372,10 @@ impl Renderer {
         read.rgba(size.0, size.1)
     }
 
-    /// Draws with these candidates from here on (the audit's and the tests'): the glass's
-    /// flat inside's program made now, for each curve made, where one of them draws with it
-    /// (a curve made later makes it with its others).
+    /// Draws with these candidates from here on (the audit's and the tests').
     #[cfg(test)]
     pub(crate) fn set_candidate(&mut self, c: Candidate) {
         self.candidate = c;
-        if !c.inside() {
-            return;
-        }
-        for t in 0..self.curves.len() {
-            if !self.curves[t].as_ref().is_some_and(|c| c.inside.is_none()) {
-                continue;
-            }
-            let made = curve_prog(&self.gl, t, INSIDE)
-                .and_then(|made| self.prepare_first_draws().map(|()| made));
-            match made {
-                Ok((p, _)) => {
-                    self.first_draw(&p, FirstDraw::of(INSIDE));
-                    if let Some(c) = self.curves[t].as_mut() {
-                        c.inside = Some(p);
-                    }
-                }
-                Err(why) => self
-                    .said
-                    .push(format!("FAILED the glass's flat inside: {why}")),
-            }
-        }
     }
 
     /// How many frames were drawn from a turn's two blurred pictures (the tests').
@@ -2690,7 +2699,7 @@ impl Painter for Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::{CURVE_PROGS, Painter, Renderer, paged};
+    use super::{CURVE_PROGS, INSIDE, Painter, Renderer, paged};
     use crate::text::Fonts;
 
     /// The curves' programs apart, a refusal remembered, and what a frame made said:
@@ -2737,6 +2746,7 @@ mod tests {
             "{lines:?}"
         );
         r.refuse = None;
+        assert!(r.curves[0].as_ref().is_some_and(|c| c.inside.is_some()));
         for _ in 0..3 {
             assert!(!r.warm_more());
             let why = r.ensure_curve(1).expect_err("PQ is not tried again");
@@ -2745,6 +2755,19 @@ mod tests {
         assert_eq!(r.making[1].len(), 3, "nothing of it made again");
         assert!(r.take_lines().is_empty(), "said once");
         assert_eq!(r.made_late().len(), CURVE_PROGS);
+        // the glass's flat inside refused: said once, and the curve is there without it (one
+        // renderer to a thread)
+        drop(r);
+        let (mut r, _) = Renderer::new(&fonts).expect("a renderer");
+        r.refuse = Some((1, INSIDE));
+        for _ in 0..CURVE_PROGS {
+            assert!(r.warm_more(), "HLG's are left");
+        }
+        assert!(r.curves[1].as_ref().is_some_and(|c| c.inside.is_none()));
+        let lines = r.take_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("a pane's turn through PQ is drawn whole"));
+        r.ensure_curve(1).expect("there");
     }
 
     #[test]

@@ -15,6 +15,13 @@
 //!   opacity together: a show opens at 12.8 ms of GPU a frame (13.8 at worst) against 16.8
 //!   (18.0), and closes at 12.2 (12.7) against 16.5 (17.2); 86 of the 2970 frames differ on
 //!   V3D, by 4 of 255 at most. It is the shipped way now (`ground::merged`).
+//! - `once` (measured 2026-12-23: 5 runs, 1080p SDR, Mesa 26.3.2, kernel 6.18.68), while
+//!   Settings turns in over Home, or out, what lies beneath its pane blurred once for the
+//!   whole turn and not again in each frame: Settings opens at 11.9 ms of GPU a frame (20.8
+//!   at worst: the one frame of its 22 drawn whole, at rest after the turn; the other 21
+//!   are under 13) against 22.4 (22.7), and closes at 11.8 (12.4) against 22.0 (23.1); 42
+//!   of 2848 frames differ on V3D, in SDR and in PQ, all inside the pane, by 3 of 255 at
+//!   most. It is the shipped way now (`crate::once`).
 //! - `interior`, the glass's and the fills' pixels deep inside a box-like shape taking a
 //!   short way through the shader: the same pixels on V3D in SDR and PQ, and no gain.
 //!   Dropped.
@@ -28,30 +35,24 @@
 //!   of 1.6).
 //!
 //! What is here (2026-12-20, not measured on the box yet):
-//! - `once`: while Settings turns in over Home, or out, what lies beneath its pane is
-//!   blurred once for the whole turn and not again in each frame (`crate::render`,
-//!   "A pane's turn"): the pane's glass is a window onto that one blurred picture. The
-//!   scrim is folded into what it darkens, and the pane's glass is drawn in two parts, its
-//!   rim by the glass's program and its flat inside by a small one. The frames of the turn
-//!   differ a little from the shipped ones; the frame at rest is drawn the shipped way.
-//! - `once-wizard` (2026-12-20, round 5): the same for the setup wizard's turns onto
-//!   Settings' pane and off it (Continue on the TV, Back from its first part, on to SSH
-//!   from its last), where Home's page and its bars fade beneath the pane at shares of
-//!   their own: up to four pictures blurred ahead (with and without the page, with and
-//!   without the bars) mixed bilinearly. On the build machine 21 of 15399 frames differ,
-//!   all of the turn onto Settings' pane, inside the pane's glass, by 2 of 255 at most.
-//! - `parts` (2026-12-20, round 5): a box-like glass's flat inside drawn by the small
-//!   program in every frame, its rim by the glass's, under scissors, from the shape's own
-//!   vertices: the same arithmetic, but on the build machine 783 of 15387 frames differ by
-//!   1 of 255 (1567 pixels in all, at most 14 in a frame). What it saves on V3D is the
-//!   question: `interior` (a short way in the same program) saved 0.7 ms of 17.8.
+//! - `once-wizard` (round 5): what Settings' own turn does now (`crate::once`), for the
+//!   setup wizard's turns onto Settings' pane and off it (Continue on the TV, Back from its
+//!   first part, on to SSH from its last), where Home's page and its bars fade beneath the
+//!   pane at shares of their own: up to four pictures blurred ahead (with and without the
+//!   page, with and without the bars) mixed bilinearly. On the build machine 21 of 15399
+//!   frames differ, all of the turn onto Settings' pane, inside the pane's glass, by 2 of
+//!   255 at most.
+//! - `parts` (round 5): a box-like glass's flat inside drawn by the small program in every
+//!   frame, its rim by the glass's, under scissors, from the shape's own vertices: the same
+//!   arithmetic, but on the build machine 783 of 15387 frames differ by 1 of 255 (1567
+//!   pixels in all, at most 14 in a frame). What it saves on V3D is the question:
+//!   `interior` (a short way in the same program) saved 0.7 ms of 17.8.
 
 /// Which candidates a renderer draws with. The default, none, is the shipped way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Candidate {
-    pub once: bool,
-    /// `once` for the setup wizard's turns between its own pane and Settings' (Home's page
-    /// and bars fading beneath at shares of their own): `crate::once`.
+    /// The setup wizard's turns between its own pane and Settings' (Home's page and bars
+    /// fading beneath at shares of their own) drawn as Settings' own turn is: `crate::once`.
     pub once_wizard: bool,
     /// A box-like glass's flat inside drawn by a small program of its own in every frame
     /// (`render::flat_inside`), its rim by the glass's: the same arithmetic, but not the
@@ -59,25 +60,16 @@ pub struct Candidate {
     pub parts: bool,
 }
 
-impl Candidate {
-    /// Whether one of them draws with the glass's flat inside's program
-    /// (`shaders::glass_inside_fs`): made only then.
-    pub fn inside(self) -> bool {
-        self.once || self.once_wizard || self.parts
-    }
-}
-
 #[cfg(test)]
 impl Candidate {
     /// The candidates and what each is called in `AUDIT_CANDIDATE`.
-    pub const NAMES: [&'static str; 3] = ["once", "once-wizard", "parts"];
+    pub const NAMES: [&'static str; 2] = ["once-wizard", "parts"];
 
     /// From names joined by `+`; `shipped` or nothing: none.
     pub fn parse(names: &str) -> Result<Candidate, String> {
         let mut c = Candidate::default();
         for name in names.split('+').map(str::trim).filter(|n| !n.is_empty()) {
             match name {
-                "once" => c.once = true,
                 "once-wizard" => c.once_wizard = true,
                 "parts" => c.parts = true,
                 "shipped" => {}
@@ -94,14 +86,10 @@ impl Candidate {
 
     /// Its names joined by `+`; `shipped` for none.
     pub fn name(&self) -> String {
-        let names: Vec<&str> = [
-            (self.once, "once"),
-            (self.once_wizard, "once-wizard"),
-            (self.parts, "parts"),
-        ]
-        .into_iter()
-        .filter_map(|(on, name)| on.then_some(name))
-        .collect();
+        let names: Vec<&str> = [(self.once_wizard, "once-wizard"), (self.parts, "parts")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect();
         if names.is_empty() {
             "shipped".to_string()
         } else {
@@ -124,6 +112,9 @@ mod tests {
             assert_eq!(c.name(), n);
             assert_ne!(c, Candidate::default());
         }
+        let both = Candidate::parse("parts + once-wizard").expect("two");
+        assert_eq!(both.name(), "once-wizard+parts");
         assert!(Candidate::parse("faster").is_err());
+        assert!(Candidate::parse("once").is_err(), "it ships");
     }
 }

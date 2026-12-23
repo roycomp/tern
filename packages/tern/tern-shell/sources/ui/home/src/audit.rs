@@ -24,6 +24,7 @@
 //! changes no frame but in when a picture first appears: the lock recorded warm without it
 //! is the lock drawn warm with it.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -45,6 +46,7 @@ use crate::front::Front;
 use crate::frost::blur_plan;
 use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
+use crate::once::{self, Marks, Sig};
 use crate::paint::{FrameStats, GpuTime, Painter, Rendered};
 use crate::prepare::Prepared;
 use crate::render::Renderer;
@@ -67,6 +69,8 @@ use heap::heap;
 fn uniforms(prog: &str) -> u64 {
     match prog {
         "shape" => 444,
+        // sRGB's (PQ's 49, HLG's 51), compiled the same way on 2026-12-23
+        "inside" => 31,
         "plain" => 36,
         "text" => 36,
         "background" => 2,
@@ -135,6 +139,11 @@ struct Cost {
     rest_fill: f64,
     /// How long the real renderer's copies took, sent and waited for (ms; the timings).
     rest_ms: f64,
+    /// The pictures of what lies beneath a pane that may turn over the frame, blurred while
+    /// nothing moved, before this frame (`Painter::turn_ahead`): how many, and the screens
+    /// of fill drawn for them. No frame's work either.
+    turn_made: u32,
+    turn_fill: f64,
     shapes: u32,
     glyphs: u32,
     sheets: u32,
@@ -158,8 +167,8 @@ struct Cost {
     /// How the candidate's drawing of the frame differs from the shipped one's (the
     /// comparison only).
     diff: Option<pixels::Diff>,
-    /// Whether the candidate drew the frame as a pane's turn, from what it blurred once
-    /// (`crate::once`; the comparison only).
+    /// Whether the frame was drawn as a pane's turn, from what was blurred once
+    /// (`crate::once`): by the model's count, and in the comparison by the candidate.
     turned: bool,
 }
 
@@ -517,6 +526,8 @@ struct Model {
     level_sharp: [bool; MAX_CAPTURES],
     still: Option<Still>,
     last_running: Vec<u64>,
+    /// What each blurred picture of a pane's turn holds, by `once::Picture::index`.
+    turn: [Option<Sig>; 4],
     frame_no: u64,
     prog: &'static str,
     /// The program in use, were the shape program split by group ([`group`]).
@@ -529,6 +540,21 @@ struct Model {
 }
 
 const PLATES: usize = 6;
+
+/// The whole frame, as a shape.
+fn whole() -> Shape {
+    Shape::new(Kind::Fill, 0.0, 0.0, VIEW_W, VIEW_H, 0.0)
+}
+
+/// The ground's sheets as they lie in the frame, for [`Model::hidden`].
+fn ground_items(scene: &Scene, ground: &Ground) -> Vec<(Rect, &'static str, Option<Rect>)> {
+    let of = |sheet: &Sheet| match *sheet {
+        Sheet::Generated => view(),
+        Sheet::Picture(i) => scene.background.get(i).map_or(Rect::EMPTY, rect),
+    };
+    let sheets = ground.sheets.iter();
+    sheets.map(|(s, _)| (of(s), "plain", None)).collect()
+}
 
 impl Model {
     fn use_prog(&mut self, c: &mut Cost, prog: &'static str) {
@@ -774,18 +800,18 @@ impl Model {
         }
     }
 
+    /// `Renderer::capture_into`: the ground and the frame's first `draws` draw calls over
+    /// `region`, blurred.
+    #[allow(clippy::too_many_arguments)]
     fn capture(
         &mut self,
         c: &mut Cost,
-        k: usize,
+        draws: usize,
         plan: &Plan,
         scene: &Scene,
         ground: &Ground,
         region: &Rect,
     ) {
-        let Some(cap) = plan.captures.get(k) else {
-            return;
-        };
         let sharp = scene.frost <= SHARP_FROST;
         let scale = if !scene.blur || sharp {
             0.25
@@ -797,7 +823,7 @@ impl Model {
         c.capture_screens += part;
         c.jobs += 1;
         self.lay_sharp(c, "captures", scene, ground, region, scale, false);
-        for d in plan.draws.iter().take(cap.draws) {
+        for d in plan.draws.iter().take(draws) {
             self.draw_one(c, "captures", scene, d, region, scale, false);
         }
         if !scene.blur {
@@ -818,6 +844,169 @@ impl Model {
             _ => 3 + u32::from(b.weight >= 1.0),
         };
         c.mips += 1;
+    }
+
+    /// `scene` as it is counted, which is as it is drawn (`Renderer::seen`): a backdrop held
+    /// twice in a row laid once.
+    fn seen<'a>(&self, scene: &'a Scene) -> Cow<'a, Scene> {
+        let opaque = |t| self.pics.get(&t).is_some_and(|p| p.2);
+        match ground::merged(&scene.background, opaque) {
+            Some(b) => Cow::Owned(ground::with_background(scene, b)),
+            None => Cow::Borrowed(scene),
+        }
+    }
+
+    /// `Renderer::turning`, for Settings' own turn (the wizard's is a candidate's, and
+    /// counted as it ships).
+    fn turning(&self, scene: &Scene, plan: &Plan) -> Option<Marks> {
+        let turn = scene.turn.as_deref().filter(|t| !t.over_fades)?;
+        let now = turn.now?;
+        let sigs = once::sigs(scene, turn);
+        once::pictures(turn)
+            .iter()
+            .all(|p| self.turn[p.index()].map(|h| h.turn) == Some(sigs[p.index()].turn))
+            .then(|| once::marks(scene, plan, now))
+            .flatten()
+    }
+
+    /// `Renderer::draw_turn`, as data: the scrim and the shadows before the pane's glass
+    /// round its flat inside, the glass's rim, its inside by the small program. What it
+    /// draws, for [`Model::hidden`].
+    fn draw_turn(
+        &mut self,
+        c: &mut Cost,
+        plan: &Plan,
+        scene: &Scene,
+        m: &Marks,
+    ) -> Vec<(Rect, &'static str, Option<Rect>)> {
+        let mut items = Vec::new();
+        let of = |r: [f32; 4]| Rect::new(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+        let area = |r: &Rect| cut(*r, &view()) / SCREEN;
+        let layer = &scene.layers[plan.draws[m.glass].layer];
+        let glass = &layer.shapes[m.shape];
+        let (_, inside) = once::parts(glass, m.inset);
+        // its own vertices: the glass in five parts, the scrim in four
+        c.vbos += 1;
+        c.vertex_bytes += 9 * 6 * 17 * 4;
+        for (d, draw) in plan.draws.iter().enumerate() {
+            if d == m.scrim {
+                self.draw_with(c, "plain");
+                c.shapes += 1;
+                for r in once::round(&scene.layers[m.scrim_layer].shapes[0], inside).map(of) {
+                    c.add("frame", "plain", area(&r));
+                    items.push((r, "plain", None));
+                }
+                continue;
+            }
+            if d != m.glass {
+                self.draw_one(c, "frame", scene, draw, &view(), 1.0, true);
+                self.items(scene, draw, &mut items);
+                continue;
+            }
+            let What::Shapes { start, end } = draw.what else {
+                continue;
+            };
+            let part = |start, end| levels::Draw {
+                what: What::Shapes { start, end },
+                ..*draw
+            };
+            if start < m.shape {
+                let shadows = part(start, m.shape);
+                if m.folded {
+                    // a draw under each of four scissors
+                    for (n, r) in once::round(&whole(), inside).map(of).iter().enumerate() {
+                        self.draw_one(c, "frame", scene, &shadows, r, 1.0, n == 0);
+                    }
+                    for s in &layer.shapes[start..m.shape] {
+                        for r in once::round(s, inside).map(of) {
+                            items.push((r, "shadow", None));
+                        }
+                    }
+                } else {
+                    self.draw_one(c, "frame", scene, &shadows, &view(), 1.0, true);
+                    self.items(scene, &shadows, &mut items);
+                }
+            }
+            self.use_prog(c, "shape");
+            self.split_prog(c, "glass");
+            // the strips are the glass's own program's, the few pixels between the lens's soft
+            // zone and the flat inside too: counted as the rest of the rim
+            for r in once::round(glass, inside).map(of) {
+                c.add("frame", "glass-rim", area(&r));
+                items.push((r, "glass", None));
+            }
+            self.draw_with(c, "inside");
+            c.add("frame", "glass-flat", area(&of(inside)));
+            items.push((of(inside), "glass", self.opaque_of(layer, glass)));
+            c.shapes += 1;
+            if m.shape + 1 < end {
+                let rest = part(m.shape + 1, end);
+                self.draw_one(c, "frame", scene, &rest, &view(), 1.0, true);
+                self.items(scene, &rest, &mut items);
+            }
+        }
+        items
+    }
+
+    /// `Renderer::prepare_turn`, as data: while nothing moves, one picture a call of what
+    /// lies beneath a pane that may turn over this frame, booked to the frame that comes
+    /// next (`Cost::turn_made`). Whether more remains.
+    fn turn_ahead(&mut self, scene: &Scene) -> bool {
+        let scene = &*self.seen(scene);
+        let Some(turn) = scene.turn.as_deref().filter(|t| !t.over_fades) else {
+            return false;
+        };
+        if !scene.blur || scene.backdrop != Backdrop::Background {
+            return false;
+        }
+        let sigs = once::sigs(scene, turn);
+        let next = once::pictures(turn)
+            .iter()
+            .copied()
+            .find(|p| self.turn[p.index()] != Some(sigs[p.index()]));
+        let mut c = Cost::default();
+        if let Some(p) = next {
+            let (page, over) = p.holds();
+            let under = once::beneath(scene, turn, page, over);
+            let (plan, ground) = self.captures_at_rest(&mut c, &under);
+            let region = once::region(scene, turn);
+            self.capture(&mut c, plan.draws.len(), &plan, &under, &ground, &region);
+            self.turn[p.index()] = Some(sigs[p.index()]);
+            self.pending.turn_made += 1;
+        } else {
+            // the captures of the frame that shows, where making the pictures took their place
+            self.captures_at_rest(&mut c, scene);
+        }
+        self.pending.turn_fill += c.total();
+        next.is_some()
+    }
+
+    /// The captures of `scene` made where what they hold changed, for no frame: its plan and
+    /// its ground.
+    fn captures_at_rest(&mut self, c: &mut Cost, scene: &Scene) -> (Plan, Ground) {
+        let mut plan = levels::plan(scene);
+        plan.truncate(MAX_CAPTURES);
+        let ground = ground::ground(scene, |t| self.pics.get(&t).is_some_and(|p| p.2));
+        self.ensure_zero(c, scene, &ground);
+        let mut sigs: Vec<u64> = Vec::new();
+        for k in 0..plan.captures.len() {
+            match levels::fresh(self.levels[k], scene, &plan, k, &sigs) {
+                Fresh::Keep(sig) => sigs.push(sig),
+                Fresh::Capture(kept) => {
+                    self.capture(
+                        c,
+                        plan.captures[k].draws,
+                        &plan,
+                        scene,
+                        &ground,
+                        &kept.region,
+                    );
+                    self.levels[k] = Some(kept);
+                    sigs.push(kept.sig);
+                }
+            }
+        }
+        (plan, ground)
     }
 
     /// What of the frame pass's fill lies wholly under something opaque drawn after it: the
@@ -955,13 +1144,29 @@ impl Model {
             (true, 1) => 1,
             (true, _) => 3,
         };
+        let marks = self.turning(scene, &plan);
         for k in 0..plan.captures.len() {
+            if marks.is_some_and(|m| m.level == k + 1) {
+                // laid from the two blurred pictures (`Renderer::lay_turn`): no capture
+                c.jobs += 1;
+                for _ in 0..2 {
+                    self.draw_with(&mut c, "plain");
+                    c.add("captures", "plain", 1.0 / 16.0);
+                }
+                c.mips += 1;
+                self.levels[k] = None;
+                // no frame's signature: what samples it is made again in every frame
+                sigs.push(self.frame_no);
+                held.push(None);
+                continue;
+            }
             let region = plan.captures[k].region;
             let now = beneath(scene, &plan, k, &region, ground_sig, &sigs);
             match levels::fresh(self.levels[k], scene, &plan, k, &sigs) {
                 Fresh::Keep(sig) => sigs.push(sig),
                 Fresh::Capture(kept) => {
-                    self.capture(&mut c, k, &plan, scene, &ground, &kept.region);
+                    let draws = plan.captures[k].draws;
+                    self.capture(&mut c, draws, &plan, scene, &ground, &kept.region);
                     c.made += 1;
                     let apart = batch.iter().all(|j| {
                         let samples = plan
@@ -988,6 +1193,18 @@ impl Model {
             held.push(Some(now));
         }
         self.beneath = held;
+        if let Some(m) = marks {
+            // a frame of a pane's turn: no still part
+            self.last_running.clear();
+            c.turned = true;
+            c.still = "turn";
+            c.jobs += 1;
+            self.lay_sharp(&mut c, "frame", scene, &ground, &view(), 1.0, true);
+            let mut items = ground_items(scene, &ground);
+            items.extend(self.draw_turn(&mut c, &plan, scene, &m));
+            Model::hidden(&mut c, &items);
+            return c;
+        }
         let fb = (VIEW_W as u32, VIEW_H as u32);
         let now = still::running(scene, &plan, &sigs, fb);
         let steps = still::steps(&plan);
@@ -1026,38 +1243,42 @@ impl Model {
             items.push((view(), "plain", None));
         } else if scene.backdrop == Backdrop::Background {
             self.lay_sharp(&mut c, "frame", scene, &ground, &view(), 1.0, true);
-            for (sheet, _) in &ground.sheets {
-                let r = match *sheet {
-                    Sheet::Generated => view(),
-                    Sheet::Picture(i) => scene.background.get(i).map_or(Rect::EMPTY, rect),
-                };
-                items.push((r, "plain", None));
-            }
+            items.extend(ground_items(scene, &ground));
         }
         for (_, d) in &still::span(&plan, &steps, from, steps.len()) {
             self.draw_one(&mut c, "frame", scene, d, &view(), 1.0, true);
-            let layer = &scene.layers[d.layer];
-            match d.what {
-                What::Shapes { start, end } => {
-                    let shapes = &layer.shapes[start..end];
-                    let plain = d.tex != 0 && shapes.iter().all(|s| s.radius <= 0.0);
-                    for s in shapes {
-                        let kind = match shape_kind(s, plain).0 {
-                            "glass-rim" => "glass",
-                            k => k,
-                        };
-                        items.push((rect(s), kind, self.opaque_of(layer, s)));
-                    }
-                }
-                What::Glyphs => {
-                    for g in &layer.glyphs {
-                        items.push((Rect::new(g.x, g.y, g.w, g.h), "glyphs", None));
-                    }
-                }
-            }
+            self.items(scene, d, &mut items);
         }
         Model::hidden(&mut c, &items);
         c
+    }
+
+    /// What draw `d` of the frame draws, for [`Model::hidden`].
+    fn items(
+        &self,
+        scene: &Scene,
+        d: &levels::Draw,
+        items: &mut Vec<(Rect, &'static str, Option<Rect>)>,
+    ) {
+        let layer = &scene.layers[d.layer];
+        match d.what {
+            What::Shapes { start, end } => {
+                let shapes = &layer.shapes[start..end];
+                let plain = d.tex != 0 && shapes.iter().all(|s| s.radius <= 0.0);
+                for s in shapes {
+                    let kind = match shape_kind(s, plain).0 {
+                        "glass-rim" => "glass",
+                        k => k,
+                    };
+                    items.push((rect(s), kind, self.opaque_of(layer, s)));
+                }
+            }
+            What::Glyphs => {
+                for g in &layer.glyphs {
+                    items.push((Rect::new(g.x, g.y, g.w, g.h), "glyphs", None));
+                }
+            }
+        }
     }
 
     fn uploaded(&mut self, tex: u32, image: &Image) {
@@ -1073,8 +1294,12 @@ impl Model {
     }
 
     /// `Renderer::settle`, as data: the copy made while nothing moves, booked to the frame
-    /// that comes next (`Cost::rest_copies`), none of its fill a frame's.
+    /// that comes next (`Cost::rest_copies`), none of its fill a frame's; and a turn's
+    /// pictures let go where none can begin.
     fn settle(&mut self, scene: &Scene) {
+        if scene.turn.as_deref().is_none_or(|t| t.over_fades) {
+            self.turn = [None; 4];
+        }
         let mut plan = levels::plan(scene);
         plan.truncate(MAX_CAPTURES);
         let mut sigs: Vec<u64> = Vec::new();
@@ -1155,12 +1380,10 @@ impl Painter for Counter {
 
     fn render(&mut self, _: BufferId, scene: &mut Scene) -> Result<Rendered, String> {
         let mut log = self.0.borrow_mut();
-        // counted as it is drawn: a backdrop held twice in a row laid once
-        let held_once = ground::merged(&scene.background, |t| {
-            log.model.pics.get(&t).is_some_and(|p| p.2)
-        })
-        .map(|b| ground::with_background(scene, b));
-        let mut cost = log.model.frame(held_once.as_ref().unwrap_or(scene));
+        let mut cost = {
+            let seen = log.model.seen(scene);
+            log.model.frame(&seen)
+        };
         log.last = Some(scene.clone());
         cost.upload_ms = std::mem::take(&mut log.upload_ms);
         let size = log.size;
@@ -1274,11 +1497,11 @@ impl Painter for Counter {
 
     fn turn_ahead(&mut self, scene: &Scene) -> Result<bool, String> {
         let mut log = self.0.borrow_mut();
+        let mut more = log.model.turn_ahead(scene);
         if log.stopped.is_some() {
-            return Ok(false);
+            return Ok(more);
         }
         // waited for, as the copy made at rest is: in no frame's time
-        let mut more = false;
         if let Some(gl) = log.gl.as_mut() {
             more |= gl.turn_ahead(scene)?;
             gl.wait_for_the_turn()?;
@@ -2453,9 +2676,9 @@ fn captures_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
     let _ = writeln!(o, "\n### {name}: captures and plates made again\n");
     let _ = writeln!(
         o,
-        "| part | frames | with a capture | captures a frame | capture screens a frame | opaque regional passes a frame | with the mixed plate | plates made | why (frames) |"
+        "| part | frames | with a capture | captures a frame | capture screens a frame | opaque regional passes a frame | with the mixed plate | plates made | as a pane's turn | pictures of a turn blurred at rest before a frame (n, screens of fill) | why (frames) |"
     );
-    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|");
     for (label, f) in parts {
         if f.is_empty() {
             continue;
@@ -2478,7 +2701,7 @@ fn captures_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
             .collect();
         let _ = writeln!(
             o,
-            "| {label} | {} | {} | {:.2} | {:.3} | {:.2} | {} | {} | {} |",
+            "| {label} | {} | {} | {:.2} | {:.3} | {:.2} | {} | {} | {} | {}, {:.2} | {} |",
             f.len(),
             with,
             mean(f.iter().map(|c| f64::from(c.captures))),
@@ -2486,6 +2709,9 @@ fn captures_table(name: &str, parts: &[(String, Vec<Cost>)]) -> String {
             mean(f.iter().map(|c| f64::from(c.regional))),
             mixed,
             plates,
+            f.iter().filter(|c| c.turned).count(),
+            f.iter().map(|c| c.turn_made).sum::<u32>(),
+            f.iter().map(|c| c.turn_fill).sum::<f64>(),
             why.join("<br>"),
         );
     }
@@ -2668,6 +2894,47 @@ fn every_rows(all: &[(&'static str, Parts)]) -> Parts {
             start,
         ),
     ]
+}
+
+/// Settings' turn as the counts have it is as it is drawn: from two pictures blurred at the
+/// rest before it, a quarter less of fill than a frame drawn whole.
+#[test]
+fn the_counts_have_settings_turn_drawn_from_what_was_blurred_once() {
+    let settings = |blur: bool| {
+        let setup = Setup {
+            blur,
+            ..Setup::new(Draws::Counted, (1920, 1080))
+        };
+        run(setup, &["Settings"]).expect("the scenario").remove(0).1
+    };
+    let now = settings(true);
+    let part = |label: &str| -> &[Cost] {
+        let found = now.iter().find(|(l, _)| l == label);
+        &found.expect("the part").1
+    };
+    let opening = part("Settings opens (Select)");
+    let closing = part("Settings closes (Back)");
+    // Settings at rest, the frame after the turn's last: drawn whole
+    let whole = opening.last().map_or(0.0, Cost::total);
+    for (frames, way) in [(opening, "opens"), (closing, "closes")] {
+        let (last, turn) = frames.split_last().expect("frames");
+        assert!(turn.len() > 10, "{way}");
+        assert!(!last.turned && last.still != "turn", "{way}");
+        for c in turn {
+            assert!(c.turned && c.still == "turn", "{way}");
+            assert!(c.total() < 0.75 * whole, "{way}: {}", c.total());
+        }
+    }
+    // the two pictures made before the way in, which hold for the way back
+    let made = |f: &[Cost]| -> Vec<u32> { f.iter().map(|c| c.turn_made).collect() };
+    assert_eq!((made(opening)[0], opening[0].turn_fill > 0.0), (2, true));
+    assert_eq!(made(&opening[1..]).iter().sum::<u32>(), 0);
+    assert_eq!(made(closing).iter().sum::<u32>(), 0);
+    // with the blur off: every frame drawn whole, nothing made ahead
+    for (label, frames) in &settings(false) {
+        let any = frames.iter().any(|c| c.turned || c.turn_made > 0);
+        assert!(!any, "{label}");
+    }
 }
 
 #[test]

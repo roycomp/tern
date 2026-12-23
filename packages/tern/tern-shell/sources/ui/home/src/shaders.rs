@@ -204,8 +204,8 @@ pub fn group_fs(group: Group, transfer: i32) -> Option<String> {
     Some(with_transfer(&fs, transfer))
 }
 
-/// The flat inside of a box-like piece of glass, for the candidate `once`
-/// (`crate::candidate`): what the glass's branch of the shapes' shader comes to at least
+/// The flat inside of a box-like piece of glass, for a pane's turn (`crate::once`): what the
+/// glass's branch of the shapes' shader comes to at least
 /// [`glass_inside_inset`] pixels in from every side, where the bevel's slope, the bend, the
 /// softness and what the rim gathers are all 0 and the outline covers fully. One sample of
 /// what is beneath, a touch magnified, and the material; no outline, no lens. A small

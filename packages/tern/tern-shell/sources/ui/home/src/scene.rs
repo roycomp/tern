@@ -258,15 +258,15 @@ pub struct Scene {
     /// Whether the glass blurs what is beneath it (`ui.glass_blur`, `crate::frost::BLUR_KEY`):
     /// off, it samples the sharp scene and no blur is made at all.
     pub blur: bool,
-    /// A pane's turn over this frame's page, for the renderer's candidate `once`
-    /// (`crate::candidate`): none in what ships.
+    /// A pane's turn over this frame's page, where one may come or is on its way: what the
+    /// renderer blurs once for all of it (`crate::once`).
     pub turn: Option<Box<Turn>>,
 }
 
 /// A pane coming in over a page that fades out beneath it, or going (Settings over Home):
-/// what the candidate `once` needs to know of the frame to blur what lies beneath the pane
-/// once for the whole turn, and not again in each of its frames. The frame itself is whole
-/// without it.
+/// what the renderer needs to know of the frame to blur what lies beneath the pane once for
+/// the whole turn, and not again in each of its frames (`crate::once`). The frame itself is
+/// whole without it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn {
     /// The page's layers as they show with the pane away, each at its own opacity.

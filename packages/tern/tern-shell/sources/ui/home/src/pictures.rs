@@ -677,9 +677,8 @@ impl Pictures {
     pub fn resolve(&mut self, scene: &mut Scene) {
         self.frame += 1;
         let mut wanted = Vec::new();
-        // a pane's turn's page and what is over it, as the candidates `once` and
-        // `once-wizard` blur them ahead (`crate::once`): wanted though they don't show yet
-        // (none in what ships)
+        // a pane's turn's page and what is over it, as they are blurred ahead
+        // (`crate::once`): wanted though they don't show yet, or no longer do
         let turn = scene
             .turn
             .iter()

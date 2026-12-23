@@ -41,17 +41,27 @@ fn on_the_entry() -> Home {
     h
 }
 
-/// The frame of `h` with everything at rest but Settings `s` of its way in; `once`: the
-/// candidate's switch.
-fn frame(h: &Home, f: &Fonts, s: Option<f32>, once: bool) -> Scene {
+/// The frame of `h` with everything at rest but Settings `s` of its way in.
+fn frame(h: &Home, f: &Fonts, s: Option<f32>) -> Scene {
     let mut v = View::new(h);
     v.sync(h, NOW);
     v.settle();
-    v.once = once;
     if let Some(s) = s {
         v.settings.value = s;
     }
     crate::layout::scene(h, &v, f, NOW, Transfer::Sdr)
+}
+
+/// The same frame as it is drawn whole: as it is laid out with the blur off, where no turn
+/// is said, and blurred all the same.
+fn whole(h: &mut Home, f: &Fonts, s: Option<f32>) -> Scene {
+    h.blur = false;
+    let mut scene = frame(h, f, s);
+    h.blur = true;
+    assert_eq!(scene.turn, None, "the blur off: no turn");
+    assert!(!scene.blur);
+    scene.blur = true;
+    scene
 }
 
 #[test]
@@ -128,12 +138,11 @@ fn a_shadow_is_even_only_well_inside_its_body() {
 }
 
 #[test]
-fn the_layout_says_the_turn_only_for_the_candidate_and_where_settings_may_turn() {
+fn the_layout_says_the_turn_only_where_settings_may_turn_and_the_blur_is_on() {
     let f = Fonts::load().expect("the baked fonts");
-    let h = on_the_entry();
-    assert_eq!(frame(&h, &f, None, false).turn, None, "what ships: nothing");
+    let mut h = on_the_entry();
     // on the entry, at rest: the page and the bars, no turn yet
-    let rest = frame(&h, &f, None, true);
+    let rest = frame(&h, &f, None);
     let turn = rest.turn.as_deref().expect("a turn may begin here");
     assert_eq!(turn.now, None);
     let shown: Vec<Layer> = turn.page.iter().chain(&turn.over).cloned().collect();
@@ -144,27 +153,27 @@ fn the_layout_says_the_turn_only_for_the_candidate_and_where_settings_may_turn()
     assert_eq!(beneath(&rest, turn, true, true).layers, rest.layers);
     assert_eq!(beneath(&rest, turn, false, true).layers, turn.over);
     assert_eq!(beneath(&rest, turn, true, true).turn, None);
-    // the frame is the shipped one but for what it says of the turn
+    // the frame is the one drawn whole but for what it says of the turn
     let mut plain = rest.clone();
     plain.turn = None;
-    assert_eq!(plain, frame(&h, &f, None, false));
+    assert_eq!(plain, whole(&mut h, &f, None));
     // elsewhere in the bar: no turn can begin
     let mut other = on_the_entry();
     other.key(Key::Left, false, NOW);
-    assert_eq!(frame(&other, &f, None, true).turn, None);
+    assert_eq!(frame(&other, &f, None).turn, None);
 }
 
 #[test]
 fn a_frame_of_the_turn_is_marked_and_the_two_pictures_hold_from_rest_to_rest() {
     let f = Fonts::load().expect("the baked fonts");
     let before = on_the_entry();
-    let rest = frame(&before, &f, None, true);
+    let rest = frame(&before, &f, None);
     let held = sigs(&rest, rest.turn.as_deref().expect("a turn"));
     let mut h = on_the_entry();
     h.key(Key::Select, false, NOW);
     assert_eq!(h.overlay, Some(crate::home::Overlay::Settings));
     for s in [0.08, 0.5, 0.947, 1.0] {
-        let scene = frame(&h, &f, Some(s), true);
+        let scene = frame(&h, &f, Some(s));
         let turn = scene.turn.as_deref().expect("a turn");
         let now = turn.now.expect("it turns");
         assert_eq!(now.s, s);
@@ -196,10 +205,10 @@ fn a_frame_of_the_turn_is_marked_and_the_two_pictures_hold_from_rest_to_rest() {
         let shadow = &pane.shapes[0];
         let left = (1.0 - s) * (1.0 - 0.45 * s) * (1.0 - shadow.color[3] * shadow.opacity * s);
         assert!((m.under - left).abs() < 1e-6, "{} at {s}", m.under);
-        // the frame is the shipped one but for what it says of the turn
+        // the frame is the one drawn whole but for what it says of the turn
         let mut plain = scene.clone();
         plain.turn = None;
-        assert_eq!(plain, frame(&h, &f, Some(s), false));
+        assert_eq!(plain, whole(&mut h, &f, Some(s)));
     }
     // four pictures, each its own; one without the bars asks the same of a turn and a rest
     for (i, a) in held.iter().enumerate() {
@@ -250,7 +259,7 @@ fn a_frame_that_is_no_turn_s_has_no_marks() {
     let f = Fonts::load().expect("the baked fonts");
     let mut h = on_the_entry();
     h.key(Key::Select, false, NOW);
-    let scene = frame(&h, &f, Some(0.5), true);
+    let scene = frame(&h, &f, Some(0.5));
     let now = scene.turn.as_deref().and_then(|t| t.now).expect("it turns");
     let marked = |s: &Scene| marks(s, &levels::plan(s), now);
     assert!(marked(&scene).is_some());

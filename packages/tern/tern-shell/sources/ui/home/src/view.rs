@@ -684,11 +684,8 @@ pub struct View {
     pub content: Spring,
     pub menu: Spring,
     pub settings: Spring,
-    /// The candidate `once` (`crate::candidate`): the layout says where Settings turns
-    /// (`scene::Turn`). Off in what ships.
-    pub once: bool,
-    /// The candidate `once-wizard`: the layout says where Settings' pane turns under the
-    /// setup wizard (`scene::Turn`). Off in what ships.
+    /// The candidate `once-wizard` (`crate::candidate`): the layout says where Settings'
+    /// pane turns under the setup wizard too (`scene::Turn`). Off in what ships.
     pub once_wizard: bool,
     pub toast: Spring,
     /// The arrival notice shown (1) or not (0), and its words, kept while it fades out.
@@ -827,7 +824,6 @@ impl View {
             content: Spring::new(1.0, speed::FADE),
             menu: Spring::new(0.0, speed::FADE),
             settings: Spring::new(0.0, speed::FADE),
-            once: false,
             once_wizard: false,
             toast: Spring::new(0.0, speed::FADE),
             notice: Spring::new(0.0, speed::FADE),

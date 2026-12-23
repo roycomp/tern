@@ -2554,10 +2554,6 @@ fn to_the_entry(r: &mut Rig) {
 #[test]
 fn a_turn_is_made_ready_only_once_the_move_has_been_over_for_a_moment() {
     let mut r = Rig::new();
-    r.front.set_candidate(crate::candidate::Candidate {
-        once: true,
-        ..Default::default()
-    });
     r.stock();
     r.rest();
     r.log.borrow_mut().ahead_parts = 3;
@@ -2596,11 +2592,12 @@ fn a_turn_is_made_ready_only_once_the_move_has_been_over_for_a_moment() {
     assert_eq!(r.log.borrow().aheads, vec![(r.frames(), true); 3]);
 }
 
-/// The frame without what it says of a turn and without its pictures' texture names (the
-/// order they went up in, which is not the same once turns of the loop go to a turn made
-/// ready).
+/// The frame without what it says of a turn or whether its glass is blurred, and without its
+/// pictures' texture names (the order they went up in, which is not the same once turns of
+/// the loop go to a turn made ready).
 fn unnamed(mut scene: Scene) -> Scene {
     scene.turn = None;
+    scene.blur = true;
     let shapes = scene
         .background
         .iter_mut()
@@ -2613,9 +2610,21 @@ fn unnamed(mut scene: Scene) -> Scene {
     scene
 }
 
+/// A rig with the glass's blur off: every frame of it is drawn whole.
+fn blur_off() -> Rig {
+    let mut settings = FakeCore::new().settings();
+    for s in &mut settings.settings {
+        if s.key.as_str() == crate::frost::BLUR_KEY {
+            s.value = Value::Switch(false);
+        }
+    }
+    Rig::with(settings)
+}
+
 #[test]
-fn what_ships_says_no_turn_and_asks_the_painter_for_none() {
-    let mut r = Rig::new();
+fn with_the_blur_off_no_turn_is_said_and_the_painter_is_asked_for_none() {
+    let mut r = blur_off();
+    r.log.borrow_mut().ahead_parts = 3;
     r.stock();
     r.rest();
     to_the_entry(&mut r);
@@ -2629,27 +2638,24 @@ fn what_ships_says_no_turn_and_asks_the_painter_for_none() {
 }
 
 #[test]
-fn the_candidate_once_prepares_at_rest_marks_the_turn_s_frames_and_rests_on_the_shipped_frame() {
-    // the shipped way first: how many frames Settings takes to come in and to go
-    let mut shipped = Rig::new();
-    shipped.stock();
-    shipped.rest();
-    to_the_entry(&mut shipped);
-    let before = shipped.frames();
-    shipped.key(Key::Select);
-    shipped.rest();
-    let opening = shipped.frames() - before;
-    let open = shipped.log.borrow().scene.clone().expect("a frame");
-    shipped.key(Key::Back);
-    shipped.rest();
-    let closing = shipped.frames() - before - opening;
-    let closed = shipped.log.borrow().scene.clone().expect("a frame");
+fn settings_turn_is_prepared_at_rest_its_frames_are_marked_and_it_rests_on_a_frame_drawn_whole() {
+    // with the blur off first, where no turn is said: how many frames Settings takes to come
+    // in and to go
+    let mut whole = blur_off();
+    whole.stock();
+    whole.rest();
+    to_the_entry(&mut whole);
+    let before = whole.frames();
+    whole.key(Key::Select);
+    whole.rest();
+    let opening = whole.frames() - before;
+    let open = whole.log.borrow().scene.clone().expect("a frame");
+    whole.key(Key::Back);
+    whole.rest();
+    let closing = whole.frames() - before - opening;
+    let closed = whole.log.borrow().scene.clone().expect("a frame");
 
     let mut r = Rig::new();
-    r.front.set_candidate(crate::candidate::Candidate {
-        once: true,
-        ..Default::default()
-    });
     r.stock();
     r.rest();
     assert!(r.log.borrow().aheads.is_empty(), "no turn can begin here");
@@ -2670,7 +2676,7 @@ fn the_candidate_once_prepares_at_rest_marks_the_turn_s_frames_and_rests_on_the_
         assert_eq!(log.rests.last(), Some(&(before, true)));
     }
     // coming in: every frame of the motion says how far it is, the last at 1; then one
-    // frame more, the shipped one, which stays
+    // frame more, drawn whole, which stays
     r.key(Key::Select);
     r.rest();
     {
@@ -2690,7 +2696,7 @@ fn the_candidate_once_prepares_at_rest_marks_the_turn_s_frames_and_rests_on_the_
         assert_eq!(
             unnamed(rest),
             unnamed(open),
-            "Settings at rest: the shipped frame"
+            "Settings at rest: the frame drawn whole"
         );
         // made ready again for the way back, on that frame
         assert_eq!(log.aheads.last(), Some(&(log.frames.len(), true)));
@@ -2714,13 +2720,13 @@ fn the_candidate_once_prepares_at_rest_marks_the_turn_s_frames_and_rests_on_the_
     assert_eq!(
         unnamed(rest),
         unnamed(closed),
-        "Home at rest: the shipped frame"
+        "Home at rest: the frame drawn whole"
     );
 }
 
 #[test]
-fn the_candidate_once_wizard_marks_the_wizard_s_turn_onto_settings_and_rests_on_the_shipped_frame()
-{
+fn the_candidate_once_wizard_marks_the_wizard_s_turn_onto_settings_and_rests_on_a_frame_drawn_whole()
+ {
     // to the choice of ways, the focus on Continue on the TV; then onto Settings' pane
     let to_the_choice = |r: &mut Rig| {
         r.rest();
@@ -2763,7 +2769,7 @@ fn the_candidate_once_wizard_marks_the_wizard_s_turn_onto_settings_and_rests_on_
     assert!(far.len() > 10, "{turns:?}");
     assert!(far.windows(2).all(|w| w[0] < w[1]), "{far:?}");
     assert_eq!(far.last(), Some(&1.0));
-    // drawn the shipped way, whatever the renderer holds
+    // drawn whole, whatever the renderer holds
     let after = &turns[far.len()..];
     assert!(!after.is_empty(), "the frame after the turn's last");
     assert!(after.iter().all(|t| *t == Some(None)), "{turns:?}");
@@ -2778,12 +2784,51 @@ fn the_candidate_once_wizard_marks_the_wizard_s_turn_onto_settings_and_rests_on_
 }
 
 #[test]
+fn nothing_of_a_turn_is_made_ready_while_a_file_plays() {
+    let mut r = Rig::new();
+    // more than there will ever be time for: always one more thing to make ready
+    r.log.borrow_mut().ahead_parts = usize::MAX;
+    r.stock();
+    r.rest();
+    to_the_entry(&mut r);
+    assert!(!r.log.borrow().aheads.is_empty(), "on the entry");
+    // back along the bar to the films, down to their hero, and its film played
+    use crate::home::{Focus, HeroButton, Tab};
+    for _ in 0..6 {
+        if r.front.home.tab == Tab::Movies {
+            break;
+        }
+        r.key(Key::Left);
+    }
+    r.key(Key::Down);
+    r.rest();
+    assert_eq!(r.front.home.focus, Focus::Hero(HeroButton::Play));
+    r.key(Key::Select);
+    r.turn();
+    let e = r.core.started();
+    r.events(e);
+    assert!(r.front.home.playing.is_some());
+    let made = r.log.borrow().aheads.len();
+    // the overlay over the video, moving and at rest; then nothing over it
+    for _ in 0..60 {
+        r.frame();
+    }
+    r.display
+        .advance(crate::player::OVERLAY_FOR + Duration::from_secs(1));
+    for _ in 0..40 {
+        r.frame();
+    }
+    assert!(r.front.hidden(), "nothing over the video");
+    r.key(Key::Select);
+    r.rest();
+    assert!(!r.front.hidden(), "the overlay again");
+    assert_eq!(r.log.borrow().aheads.len(), made);
+    assert!(r.log.borrow().turns.last().is_some_and(Option::is_none));
+}
+
+#[test]
 fn a_key_during_the_turn_turns_it_back_from_where_it_is() {
     let mut r = Rig::new();
-    r.front.set_candidate(crate::candidate::Candidate {
-        once: true,
-        ..Default::default()
-    });
     r.stock();
     r.rest();
     to_the_entry(&mut r);

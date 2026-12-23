@@ -104,8 +104,8 @@ pub trait Painter {
     }
 
     /// With nothing to draw, `scene` being the frame that shows and a pane may turn over it
-    /// (`scene::Turn`): one more thing made ready for that turn (the candidate `once`,
-    /// `crate::once`). True while more remains. Nothing in what ships.
+    /// (`scene::Turn`): one more thing made ready for that turn (`crate::once`). True while
+    /// more remains.
     fn turn_ahead(&mut self, scene: &Scene) -> Result<bool, String> {
         let _ = scene;
         Ok(false)
