@@ -23,12 +23,10 @@ on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is bu
 - **An OpenSubtitles.com key** (`TERN_OPENSUBTITLES_KEY` in `build-options`, Settings or the phone page):
   the first real search. What it has to settle: [considerations.md](considerations.md), "Subtitles found
   online".
-- **The new LibreELEC runs on the box** (`5d890da-home-audit`, 2026-12-23), healthy over SSH. Not seen:
-  anything on the TV (4K playback, sound, subtitles). A normal image follows the measuring one.
+- **To see on the TV:** the box runs the new LibreELEC and Settings' faster turn (`0322039-home`, 2026-12-23),
+  healthy over SSH. Not seen on it: any picture, 4K playback, sound, the subtitle menu, Settings' turn.
 - **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
   through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) are on the box.
-- **Settings' page turn** `once` (off): measured on the box (2026-12-23), 12 ms a frame instead of 22; one
-  frame of the opening, drawn at rest after the turn, takes 20.8 against the 13 agreed. Switch it on?
 - **The wizard's TV turn:** one pane that stays, only its content changing?
 - Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out; fonts for
   Arabic, Chinese, Japanese, Korean, Thai and Indic subtitles.

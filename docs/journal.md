@@ -3627,3 +3627,14 @@ The user, asked with the rule and the risk spelled out, waived the typed phrase 
   3 of 255 at most. 28 C at most. PQ and 2160p were not timed.
 - Mesa 26.3.2 against the earlier one: Settings' turns as in round 3 (22.35 and 21.95 ms).
 - Log: `docs/logs/2026-12-23-pi-ui-once{.txt,-summary.txt}`.
+
+## 2026-12-23 — Settings' faster turn ships, a normal image on the box
+
+- 2e8c7b9 (`ui-dev`): `once` is how Settings turns over Home, by the user's yes although one frame, at
+  rest after the opening, is over 13 ms. 2152 tests pass; pixel lock 9 differs from 8 in the 369 frames
+  the listing named and no other, and has 9 more (that frame at rest).
+- `devel-20261223004153-0322039-home`: against the image before, only the measuring tool and the
+  `tern-ui` marker differ in the list of files. The gate refused the tool's removal; asked, the user
+  agreed to its line in `update-gate.allow`, and all 17 checks passed (no override). The line is out again.
+- Installed, one reboot: no failed unit, no restart of `tern-shell`, internet, both shares read-only, clock
+  right, 10 programs made at start. The TV was off: nothing seen on it.
