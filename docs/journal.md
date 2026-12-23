@@ -3610,3 +3610,20 @@ as the inspected `bdc2235` image and the same files but for `/usr/bin/tern-home-
 installed; the override is a phrase they type (ADR-0019), not faked through a script. Then Settings'
 `once` is timed with the ignored `.work/box-ab/once.sh`. A normal image follows, with `once` on if it
 passes. Gate log: `docs/logs/2026-12-22-image-all-audit-gate.log`.
+The user, asked with the rule and the risk spelled out, waived the typed phrase for this one install
+(2026-12-22): Claude enters it through a pseudo-terminal. The rule of ADR-0019 stands for the next.
+
+## 2026-12-23 — The new LibreELEC on the box, Settings' `once` measured there
+
+- `5d890da-home-audit` installed (one reboot, up in under a minute after it): kernel 6.18.68, Mesa
+  26.3.2, no failed unit, not throttled, HEVC decoder registered, internet, both shares mounted
+  read-only and scanned, clock right, no bootloader write, WireGuard off (no config). The TV was off:
+  no picture, playback or sound seen on the new version.
+- `once`, 5 runs each way at 1080p SDR, GPU ms mean / worst: opening 22.4 / 22.7 -> 11.9 / 20.8, closing
+  22.0 / 23.1 -> 11.8 / 12.4. Closing passes 13 ms. Opening: 21 frames pass and one of 22, the same in
+  every run, takes 20.8: the whole frame drawn at rest once the turn is over (the design's own
+  checklist sets it apart). Not switched on: the limit agreed was every frame; the user decides.
+- `compare` on V3D: 42 of 2848 frames differ, SDR and PQ, all in Settings' turns, inside the pane, by
+  3 of 255 at most. 28 C at most. PQ and 2160p were not timed.
+- Mesa 26.3.2 against the earlier one: Settings' turns as in round 3 (22.35 and 21.95 ms).
+- Log: `docs/logs/2026-12-23-pi-ui-once{.txt,-summary.txt}`.

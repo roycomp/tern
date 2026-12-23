@@ -23,13 +23,12 @@ on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is bu
 - **An OpenSubtitles.com key** (`TERN_OPENSUBTITLES_KEY` in `build-options`, Settings or the phone page):
   the first real search. What it has to settle: [considerations.md](considerations.md), "Subtitles found
   online".
-- **An image on the new LibreELEC.** The update gate refuses it, as the kernel differs (6.18.66 to 6.18.68):
-  only the user can pass it, by `pi.sh update --force` at a terminal. Best with someone beside the box.
+- **The new LibreELEC runs on the box** (`5d890da-home-audit`, 2026-12-23), healthy over SSH. Not seen:
+  anything on the TV (4K playback, sound, subtitles). A normal image follows the measuring one.
 - **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
-  through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) aren't in v0.1.
-- **Settings' page turn** `once` (off): the user approved its pictures and measuring it (2026-12-22),
-  once the image of `bdc2235` is installed and works: then an audit image, one reboot; switch it on
-  if every frame, both ways, takes 13 ms or less.
+  through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) are on the box.
+- **Settings' page turn** `once` (off): measured on the box (2026-12-23), 12 ms a frame instead of 22; one
+  frame of the opening, drawn at rest after the turn, takes 20.8 against the 13 agreed. Switch it on?
 - **The wizard's TV turn:** one pane that stays, only its content changing?
 - Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out; fonts for
   Arabic, Chinese, Japanese, Korean, Thai and Indic subtitles.
