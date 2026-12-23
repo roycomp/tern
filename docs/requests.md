@@ -992,3 +992,8 @@ After trying image `bac9910-home`:
   install all of it onto the pi if it wont break it all": one image of everything with the measuring
   tool (`TERN_AUDIT=yes`), checked, installed in one go, then Settings' faster turn timed on it. The
   gate's override for the new kernel is typed by the user (ADR-0019).
+
+## 2026-12-23 — Settings' faster turn switched on, a normal image
+
+- "Yes" to: switch `once` on though one frame at rest is over 13 ms, build a normal image, install it
+  with one reboot.
