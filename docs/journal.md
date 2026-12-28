@@ -3699,3 +3699,10 @@ Image `devel-20261228210625-e4d7ddd-home` built and checked on the PC: the gate 
 box (the same kernel, no override), the patched FFmpeg is in it. Not installed: the user says when.
 Installed on the user's word the same evening (one reboot, gate 17 of 17); the check after it:
 `docs/logs/2026-12-28-after-install.txt`. The user's test next: Up and Down held in a 4K film, then the memory read.
+
+## 2026-12-28 — A read-only check that wasn't quite
+
+Reading the box's log I piped into its `paste`, which is LibreELEC's upload script (paste.libreelec.tv), and redirected
+into its `/tmp`. Nothing was sent (no `curl` in the image, and no lines to send); the empty `/tmp/.none` goes at the next
+restart. From now on the box only prints, and the text work is done on the PC. The decoder's memory: 512512 of 524288 kB
+free, but nothing has been played since the image's restart, so the fix is not shown yet.

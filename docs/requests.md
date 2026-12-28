@@ -1030,3 +1030,13 @@ After trying image `bac9910-home`:
 ## 2026-12-28 — Install the image
 
 - "install it": the image e4d7ddd-home on the box, one reboot.
+
+## 2026-12-28 — Bubbles that grow, transitions and Explore's hero
+
+- "when a button bubble is highlighte[d] like the play or details bubbles it should be about 10% bigger than it is":
+  read as 10% bigger than at rest (it grew by 5%).
+- A collection opened from the Recently added row: a fade to the new screen, not a slide.
+- Explore: a title opened there fades; make it the same animation as in the Movies view (the slide down).
+- Explore's hero shows only Play and Details for the highlighted title, while the next screen has the right request
+  details and "not in library" tags: show all of those in the hero.
+- "fix all this, build it and update the pi": an image and one install are approved.
