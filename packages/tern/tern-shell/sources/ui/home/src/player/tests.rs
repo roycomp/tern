@@ -241,7 +241,7 @@ fn left_and_right_skip_ten_seconds_with_only_the_thin_bar_and_keep_skipping() {
 }
 
 #[test]
-fn up_and_down_step_chapters_or_a_minute_without_them() {
+fn up_and_down_step_chapters_or_as_far_as_set_without_them() {
     let mut r = Rig::playing(FILM);
     r.wait(Duration::from_secs(70));
     r.key(Key::Up);
@@ -276,7 +276,30 @@ fn up_and_down_step_chapters_or_a_minute_without_them() {
     let from = r.position().expect("a position");
     r.key(Key::Up);
     assert!(matches!(r.last(), Some(PlaybackRequest::Chapter { .. })));
-    assert_eq!(r.position(), Some(from + Duration::from_secs(60)));
+    assert_eq!(r.position(), Some(from + Duration::from_secs(300)));
+    // the fake agrees once it has landed
+    r.wait(SETTLE + Duration::from_millis(10));
+    let there = r.core.progress().map(|p| p.position).expect("playing");
+    assert!(there.abs_diff(from + Duration::from_secs(300)) < Duration::from_secs(1));
+    // as far as the file's opening found it set, within the file
+    let m = r.p.facts.media.as_deref_mut().expect("the file read");
+    m.step_without_chapters = Duration::from_secs(120);
+    let from = r.position().expect("a position");
+    r.key(Key::Down);
+    assert_eq!(r.position(), Some(from - Duration::from_secs(120)));
+    r.key(Key::Down);
+    r.key(Key::Down);
+    r.key(Key::Down);
+    assert_eq!(r.position(), Some(Duration::ZERO));
+    let m = r.p.facts.media.as_deref_mut().expect("the file read");
+    m.duration = Some(Duration::from_secs(90));
+    r.key(Key::Up);
+    assert_eq!(r.position(), Some(Duration::from_secs(90)));
+    // before the core has read the file: five minutes
+    r.p.facts.media = None;
+    let from = r.position().expect("a position");
+    r.key(Key::Up);
+    assert_eq!(r.position(), Some(from + Duration::from_secs(300)));
 }
 
 #[test]

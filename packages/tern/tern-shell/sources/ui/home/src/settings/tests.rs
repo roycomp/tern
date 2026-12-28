@@ -322,6 +322,46 @@ fn every_row_is_reached_and_back_goes_up_then_out() {
 }
 
 #[test]
+fn the_skip_without_chapters_is_picked_in_minutes_among_player_s_active_rows() {
+    let mut r = Rig::new();
+    let key = "player.skip_without_chapters";
+    r.go("Player", &setting(key));
+    let row = r.focused().expect("its row");
+    assert_eq!(
+        (row.label.as_str(), row.value.as_str()),
+        ("Skip without chapters", "5 minutes")
+    );
+    assert_eq!(
+        row.note,
+        "Applies from the next video; how far Up and Down skip in a video without chapters"
+    );
+    assert_eq!(words::place(key), ("Player", "Videos"));
+    let rows = r.view.rows(LIVE);
+    let inactive = rows.iter().position(|x| x.label == "Inactive");
+    assert!(inactive.is_some_and(|i| r.view.row < i), "among the active");
+    assert!(r.key(Nav::Ok).is_none());
+    let list = r.view.popup_list().expect("the list open");
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "1 minute",
+            "2 minutes",
+            "5 minutes",
+            "10 minutes",
+            "15 minutes",
+            "30 minutes"
+        ]
+    );
+    assert_eq!(list.focus, 2, "on the one held");
+    r.key(Nav::Up);
+    r.key(Nav::Up);
+    assert!(r.key(Nav::Ok).is_some());
+    assert_eq!(r.value(key), Some(Value::Choice("1".into())));
+    assert_eq!(r.focused().map(|x| x.value), Some("1 minute".to_string()));
+}
+
+#[test]
 fn each_kind_changes_by_ok_through_the_core() {
     let mut r = Rig::new();
     let e = r.core.connect(tv());

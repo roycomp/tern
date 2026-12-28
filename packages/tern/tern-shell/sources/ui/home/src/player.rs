@@ -8,7 +8,8 @@
 //!
 //! - **Skips**, whatever shows but a list: Left and Right 10 s back and on while nothing or
 //!   only the thin bar shows, Up the next chapter and Down this one's start (or the one
-//!   before, in its first 5 s), 60 s each way in a file without chapters (the core's rule);
+//!   before, in its first 5 s), in a file without chapters as far each way as the setting
+//!   "Skip without chapters" says (the core's rule: [`Media::step_without_chapters`]);
 //!   fast forward and rewind 10 s, skip forward and back 60 s, at every press and held (a held
 //!   key at most every [`SEEK_REPEAT`]). A skip brings up only the thin bar, never the
 //!   overlay, for [`BAR_FOR`] after the last; the position it shows is where the skips go, at
@@ -72,10 +73,11 @@ pub const SETTLE: Duration = POSITION_GRAIN.saturating_add(Duration::from_millis
 pub const SKIP_TRUST: Duration = Duration::from_secs(12);
 /// The core's chapter rule (shown only; the core carries it out): a step back within this
 /// much of a chapter's start goes to the one before; a position this much short of a
-/// chapter's start counts as in it; a step in a file with fewer than two chapters.
+/// chapter's start counts as in it; a step in a file with fewer than two chapters, until the
+/// core has read it and says how far.
 const CHAPTER_RESTART: Duration = Duration::from_secs(5);
 const CHAPTER_SLACK: Duration = Duration::from_millis(500);
-const NO_CHAPTERS_STEP_MS: i64 = 60_000;
+const STEP_BEFORE_MEDIA: Duration = Duration::from_secs(5 * 60);
 
 /// What the session's events said of the file, each the last told.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -394,11 +396,19 @@ impl Player {
         self.facts.media.as_deref().and_then(|m| m.duration)
     }
 
-    fn chapters(&self) -> &[Chapter] {
+    pub fn chapters(&self) -> &[Chapter] {
         self.facts
             .media
             .as_deref()
             .map_or(&[], |m| m.chapters.as_slice())
+    }
+
+    /// How far a chapter step goes in this file, should it have fewer than two chapters.
+    fn step_without_chapters(&self) -> Duration {
+        self.facts
+            .media
+            .as_deref()
+            .map_or(STEP_BEFORE_MEDIA, |m| m.step_without_chapters)
     }
 
     /// The last progress the core gave.
@@ -1049,7 +1059,10 @@ impl Player {
         let end = self.duration();
         let target = match skip {
             Skip::By(m) => moved_by(from, m, end),
-            Skip::Chapter(step) => chapter_target(self.chapters(), from, step, end),
+            Skip::Chapter(step) => {
+                let without = self.step_without_chapters();
+                chapter_target(self.chapters(), without, from, step, end)
+            }
         };
         let s = self.skips.get_or_insert(Skips {
             target,
@@ -1313,7 +1326,12 @@ fn held_acts(key: Key) -> bool {
 /// `from` moved by `millis` (back when negative), within the file.
 fn moved_by(from: Duration, millis: i64, end: Option<Duration>) -> Duration {
     let by = Duration::from_millis(millis.unsigned_abs());
-    let to = if millis < 0 {
+    moved(from, by, millis < 0, end)
+}
+
+/// `from` moved `by` this much, on or `back`, within the file.
+fn moved(from: Duration, by: Duration, back: bool, end: Option<Duration>) -> Duration {
+    let to = if back {
         from.saturating_sub(by)
     } else {
         from.saturating_add(by)
@@ -1333,18 +1351,16 @@ fn chapter_index(chapters: &[Chapter], at: Duration) -> Option<usize> {
 
 /// Where a chapter step from `at` goes, by the core's rule (shown only): the next chapter's
 /// start; this one's, or the one before's in this one's first 5 s; the file's start before the
-/// first; nowhere from the last; 60 s each way with fewer than two chapters.
+/// first; nowhere from the last; `without` each way with fewer than two chapters.
 fn chapter_target(
     chapters: &[Chapter],
+    without: Duration,
     at: Duration,
     step: ChapterStep,
     end: Option<Duration>,
 ) -> Duration {
     if chapters.len() < 2 {
-        return match step {
-            ChapterStep::Next => moved_by(at, NO_CHAPTERS_STEP_MS, end),
-            ChapterStep::Previous => moved_by(at, -NO_CHAPTERS_STEP_MS, end),
-        };
+        return moved(at, without, step == ChapterStep::Previous, end);
     }
     let start = |i: usize| chapters.get(i).map(|c| c.start);
     let to = match (step, chapter_index(chapters, at)) {

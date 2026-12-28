@@ -57,7 +57,7 @@ pub const NETWORK: &str = "Network";
 #[cfg(test)]
 pub const LIBREELEC: &str = "LibreELEC: ";
 
-const PLACES: [Place; 52] = [
+const PLACES: [Place; 53] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -118,6 +118,12 @@ const PLACES: [Place; 52] = [
         "Player",
         "Language",
         "Subtitle language",
+    ),
+    at(
+        SKIP_WITHOUT_CHAPTERS,
+        "Player",
+        "Videos",
+        "Skip without chapters",
     ),
     // the look of the front ends that draw glass, where the old look and feel was
     Place {
@@ -284,6 +290,8 @@ const RESOLUTION: &str = "video.resolution";
 const REFRESH: &str = "video.refresh_rate";
 const SUBTITLES: &str = "player.subtitles";
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
+/// Up and Down in a video without chapters, in minutes.
+const SKIP_WITHOUT_CHAPTERS: &str = "player.skip_without_chapters";
 /// OpenSubtitles.com's key and the optional account ("Get more subs…" in the player).
 const SUBS_KEY: &str = "library.opensubtitles_key";
 const SUBS_USER: &str = "library.opensubtitles_user";
@@ -417,8 +425,10 @@ pub fn option(key: &str, option: &str) -> String {
         ("cec.device_type", "recording") => "Recording device",
         (KEEP_ALIVE, "off") => "Off",
         (KEEP_ALIVE, "always") => "Always",
-        (KEEP_ALIVE, "1") => "1 minute",
-        (KEEP_ALIVE, o) if o.parse::<u32>().is_ok() => return format!("{o} minutes"),
+        (KEEP_ALIVE | SKIP_WITHOUT_CHAPTERS, "1") => "1 minute",
+        (KEEP_ALIVE | SKIP_WITHOUT_CHAPTERS, o) if o.parse::<u32>().is_ok() => {
+            return format!("{o} minutes");
+        }
         (IDLE_PCM, "noise") => "Low-volume noise",
         (IDLE_PCM | IDLE_TRUEHD, "zeros") => "Silence",
         (IDLE_TRUEHD, "mat") => "Empty TrueHD frames",
@@ -598,6 +608,9 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         }
         SUBTITLES => {
             format!("{when}; Off: none, forced ones neither, until you pick some in the player")
+        }
+        SKIP_WITHOUT_CHAPTERS => {
+            format!("{when}; how far Up and Down skip in a video without chapters")
         }
         SUBS_KEY => "For Get more subs\u{2026} in the player. A free key from your profile on \
                      opensubtitles.com; easier from your phone: System > Setup wizard"

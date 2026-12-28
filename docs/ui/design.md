@@ -553,11 +553,13 @@ arranged them (2026-12-13):
 - **OK** (or Play/Pause) while playing pauses at once and brings up the overlay; it stays
   while paused. Info shows or hides it without pausing; it goes 5 s after the last key while
   playing (never while a list or the Info panel is open).
-- **Left/Right** with nothing up skip 10 s back and on, **Up/Down** step chapters (or 60 s in
-  a file without chapters), fast forward and rewind 10 s, skip keys 60 s: each brings up only
-  the thin bar (a glass capsule with a white fill, the times over it, the chapter after a
-  chapter step) for 3 s, never the overlay, so presses keep skipping; the bar shows where the
-  skips go at once.
+- **Left/Right** with nothing up skip 10 s back and on, **Up/Down** step to the next
+  chapter and back (the user, 2026-12-28), in a file with fewer than two chapters as far as
+  the setting **Skip without chapters** says (5 minutes at first; the core tells it with the
+  file, `Media::step_without_chapters`), fast forward and rewind 10 s, skip keys 60 s: each
+  brings up only the thin bar (a glass capsule with a white fill, the times over it, the
+  chapter after a chapter step) for 3 s, never the overlay, so presses keep skipping; the bar
+  shows where the skips go at once.
 - **Fades only over video** (the user, 2026-12-18: "motion looks bad at 24hz, fading is
   better"): during playback the display often runs at 23.976 or 24 Hz, where anything that
   slides judders. So everything drawn over the video (the title and its logo, the bottom
@@ -587,8 +589,9 @@ arranged them (2026-12-13):
   to its left (when the file has any) and Subtitles to its right (always, once the file is
   open: with none of its own the list still offers to get some; ADR-0021), as wide as each
   other, the others keeping their places, and a small round Info (an "i") at the bar's right
-  end. No chapters button and no stop button: Up/Down still step chapters, Stop and Back still
-  stop. Left/Right move along the controls; OK acts; Audio and Subtitles open a list above
+  end. No chapters button and no stop button: Up/Down still step chapters,
+  Stop and Back still stop. Left/Right move along the controls; OK acts;
+  Audio and Subtitles open a list above
   the button (Up/Down move, OK chooses, Back closes, and Left; Right too, or it goes onto the
   scroll bar of a list of more than six, "Scroll bars"; what plays is marked with a dot, what
   can't play is dimmed and says why). Subtitles' list is below. Choosing applies through the
@@ -685,6 +688,9 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   return to the regions on the one left, and Back there closes the list. Both steps scroll
   (eight items show); the zone held and its region carry the dot, and the list opens on
   them. OK on a zone or on Automatic sets it; a refusal goes back and says why.
+- **Skip without chapters** (Player, Videos; the user, 2026-12-28): 1, 2, 5, 10, 15 or 30
+  minutes from a list, 5 at first; its line says that it applies from the next video and is how
+  far Up and Down skip in a video without chapters.
 - **Network** (2026-12-22, the user: what works doesn't live in a section named after
   LibreELEC; just before Interface, after the old Services): what Tern has for the network,
   by category: **WireGuard**, **SSH** (both below), **At start**
