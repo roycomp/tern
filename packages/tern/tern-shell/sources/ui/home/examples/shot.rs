@@ -16,7 +16,8 @@
 //!      settings-old-<network|services>|
 //!      wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|
 //!      phone-refused|phone-closed>|
-//!      slide-<movies|tile|search|explore|title|show>-<open|close>-<percent>|
+//!      slide-<movies|tile|recent|search|explore|title|show|poster|collection>-<open|close>-<percent>|
+//!      hero-<movies|request|popular|popular-own|top|top-own|downloading|more|seasons>|
 //!      versions-<hero|detail>-<percent>|collection-card|collection-view|collection-view-<n>|
 //!      collection-info|
 //!      subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|
@@ -50,7 +51,7 @@ use tern_api::playback::tracks::{ChosenBy, SubtitleSelection, SubtitleState};
 use tern_api::playback::{PlaybackEvent, SessionId};
 use tern_api::settings::fake::FakeTv;
 use tern_api::settings::{Kind, Snapshot};
-use tern_home_ui::shot::{Shot, png};
+use tern_home_ui::shot::{Shot, TALL_LOGO, png};
 
 /// The fake core's settings with a made-up TV connected.
 fn settings() -> Snapshot {
@@ -176,6 +177,9 @@ fn playback() -> Vec<PlaybackEvent> {
 /// given light discs and a band, so what lies under the glass has edges to bend, a poster or
 /// a still a disc and the band (a logo as it is).
 fn picture(id: PictureId, max_w: u16, max_h: u16) -> Option<Image> {
+    if id == TALL_LOGO {
+        return Some(tall_logo());
+    }
     let core = FakeCore::new();
     let img = core.library().picture(id, max_w, max_h).ok()?;
     let (w, h) = (img.width as usize, img.height as usize);
@@ -227,6 +231,32 @@ fn picture(id: PictureId, max_w: u16, max_h: u16) -> Option<Image> {
     })
 }
 
+/// A made-up logo as high as a logo's box lets one be: three upright bars with a round head
+/// each, light, over a foot, on nothing.
+fn tall_logo() -> Image {
+    let (w, h) = (640usize, 320usize);
+    let mut px = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32, y as f32);
+            let foot = fy >= 280.0;
+            let bar = [70.0, 320.0, 570.0].iter().any(|c: &f32| {
+                let dx = (fx - c).abs();
+                dx.hypot((fy - 66.0).min(0.0)) <= 66.0 && fy <= 250.0
+            });
+            if foot || bar {
+                let i = (y * w + x) * 4;
+                px[i..i + 4].copy_from_slice(&[240, 232, 214, 255]);
+            }
+        }
+    }
+    Image {
+        width: 640,
+        height: 320,
+        rgba: std::sync::Arc::new(px),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let name = args.first().map_or("row", String::as_str);
@@ -242,6 +272,7 @@ fn main() -> ExitCode {
              settings-network-<end|none>|settings-old-<network|services>|\
              wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|\
              phone-refused|phone-closed>|\
+             hero-<movies|request|popular|popular-own|top|top-own|downloading|more|seasons>|\
              versions-hero-<pct>|versions-detail-<pct>|collection-card|collection-view|\
              collection-view-<n>|collection-info|\
              subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|\

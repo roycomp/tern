@@ -2087,7 +2087,14 @@ fn details(r: &mut Rig) {
         .iter()
         .enumerate()
         .find(|(_, row)| row.which == tern_api::library::Row::RecentlyAdded)
-        .map(|(n, row)| (n, row.lead + 1));
+        .and_then(|(n, row)| {
+            // a collection's view cross-fades, as `collections` counts
+            let film = |i: &tern_api::library::Item| {
+                i.details.as_ref().is_none_or(|d| d.collection.is_none())
+            };
+            let col = row.items.iter().skip(row.lead).position(film)?;
+            Some((n, row.lead + col))
+        });
     if let Some((row, col)) = at {
         r.front.home.focus = crate::home::Focus::Row { row, col };
     }
@@ -2248,6 +2255,17 @@ fn explore(r: &mut Rig) {
         r.rest();
     });
     r.press("Explore: the title closed (Back)", Key::Back);
+    // the same from Popular, where the page stands at its top, as Movies' does
+    r.go(&[Key::Up, Key::Up]);
+    r.wait(500);
+    r.rest();
+    r.part("Explore: a title opened from Popular (Select)", |r| {
+        r.key(Key::Select);
+        r.rest();
+        r.wait(400);
+        r.rest();
+    });
+    r.press("Explore: that title closed (Back)", Key::Back);
 }
 
 fn all(r: &mut Rig) {

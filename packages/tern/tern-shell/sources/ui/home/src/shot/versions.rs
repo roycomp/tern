@@ -274,6 +274,21 @@ fn place(home: &Home, id: lib::ItemId) -> Option<Focus> {
         })
 }
 
+/// The focus on the collection's card on Recently added, the hero settled on it.
+pub(super) fn on_collection_card(home: &mut Home, now: Duration) {
+    rows(home);
+    if let Some(f) = place(home, LOFT) {
+        home.focus = f;
+    }
+    home.tick(now);
+    home.tick(now + Duration::from_secs(1));
+}
+
+/// The collection as the core answers it once its view asks.
+pub(super) fn collection_told(home: &mut Home, now: Duration) {
+    home.item_answered(&collection(true), now);
+}
+
 /// The collection's view open, its films told.
 fn open_collection(home: &mut Home, now: Duration) {
     if let Some(f) = place(home, LOFT) {

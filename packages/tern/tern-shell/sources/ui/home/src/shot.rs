@@ -36,6 +36,8 @@ use crate::scene::{Backdrop, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
 
+pub use hero::TALL_LOGO;
+
 /// Made-up titles for the stand-in rows.
 const TITLES: [&str; 18] = [
     "The Glass Harbour",
@@ -253,6 +255,8 @@ pub enum Shot {
     Bars(bars::BarsShot),
     /// The chapters' marks on the seek bars, and Settings on the skip without any.
     Chapters(chapters::ChaptersShot),
+    /// Explore's hero, over the scene that has its half.
+    Hero(hero::HeroShot),
 }
 
 /// Where `Shot::ArtRow` has the focus.
@@ -344,6 +348,11 @@ pub enum SlideShot {
     ExploreTitle,
     /// Explore's TV hero on a show the library has: its seasons and episodes.
     Show,
+    /// An Explore poster not in the library: its hero brought down as Up does, the rows
+    /// going down out of the frame (OK), and back (Back).
+    Poster,
+    /// A collection's card on Recently added: the cross-fade into its view, and back.
+    Collection,
 }
 
 impl SlideShot {
@@ -356,6 +365,8 @@ impl SlideShot {
             "explore" => SlideShot::ExploreHero,
             "title" => SlideShot::ExploreTitle,
             "show" => SlideShot::Show,
+            "poster" => SlideShot::Poster,
+            "collection" => SlideShot::Collection,
             _ => return None,
         })
     }
@@ -374,6 +385,9 @@ impl Shot {
         }
         if let Some(v) = chapters::ChaptersShot::parse(s) {
             return Some(Shot::Chapters(v));
+        }
+        if let Some(v) = hero::HeroShot::parse(s) {
+            return Some(Shot::Hero(v));
         }
         // slide-<place>-<open|close>-<percent>
         if let Some(rest) = s.strip_prefix("slide-") {
@@ -1412,6 +1426,7 @@ fn play(
         | Shot::Subtitles(_)
         | Shot::Bars(_)
         | Shot::Chapters(_)
+        | Shot::Hero(_)
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -1741,6 +1756,8 @@ pub fn png(
         (b.scene(), Some(Over::Bars(b)))
     } else if let Shot::Chapters(c) = shot {
         (c.scene(), Some(Over::Chapters(c)))
+    } else if let Shot::Hero(h) = shot {
+        (h.scene(), Some(Over::Hero(h)))
     } else {
         (shot, None)
     };
@@ -1801,7 +1818,8 @@ pub fn png(
         | Shot::Setup(_)
         | Shot::Subtitles(_)
         | Shot::Bars(_)
-        | Shot::Chapters(_) => None,
+        | Shot::Chapters(_)
+        | Shot::Hero(_) => None,
     };
     if let Some(make) = reference {
         let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
@@ -1912,6 +1930,7 @@ pub fn png(
 enum Over {
     Bars(bars::BarsShot),
     Chapters(chapters::ChaptersShot),
+    Hero(hero::HeroShot),
 }
 
 /// Home as the scene shows it, and the time it is then: its rows stocked, its answers and
@@ -2029,7 +2048,8 @@ fn posed(
         | Shot::Setup(_)
         | Shot::Subtitles(_)
         | Shot::Bars(_)
-        | Shot::Chapters(_) => &[],
+        | Shot::Chapters(_)
+        | Shot::Hero(_) => &[],
         Shot::ArtRow(RowAt::Last) => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::TopWindow) => &[Key::Down, Key::Down, Key::Right, Key::Up],
@@ -2047,7 +2067,9 @@ fn posed(
             | SlideShot::Search
             | SlideShot::ExploreHero
             | SlideShot::ExploreTitle
-            | SlideShot::Show,
+            | SlideShot::Show
+            | SlideShot::Poster
+            | SlideShot::Collection,
             ..,
         ) => &[],
         Shot::ArtChoose => &[
@@ -2458,7 +2480,8 @@ fn posed(
         | Shot::GlassRef
         | Shot::GlassRef2
         | Shot::Bars(_)
-        | Shot::Chapters(_) => {}
+        | Shot::Chapters(_)
+        | Shot::Hero(_) => {}
         Shot::SettingsKeyboard => {
             settings_row(&mut home, "library.tmdb_key");
             home.key(Key::Select, false, now);
@@ -2591,6 +2614,7 @@ fn posed(
     match over {
         Some(Over::Bars(b)) => b.show(&mut home, now),
         Some(Over::Chapters(c)) => c.show(&mut home, now),
+        Some(Over::Hero(h)) => h.show(&mut home, now),
         None => {}
     }
     (home, now)
@@ -2643,6 +2667,12 @@ fn slide_from(home: &mut Home, place: SlideShot, now: Duration) {
             home.key(Key::Select, false, now);
             home.key(Key::Right, false, now);
             explored_details(home);
+        }
+        SlideShot::Poster => {
+            hero::poster(home, now);
+        }
+        SlideShot::Collection => {
+            versions::on_collection_card(home, now);
         }
         SlideShot::Show => {
             // Popular's second show, the library's: the hero follows it; then its Details
@@ -2699,9 +2729,17 @@ fn explored_details(home: &mut Home) {
 
 /// How far open the title's screen shown (or going) is.
 fn openness(home: &Home, view: &View, place: SlideShot) -> f32 {
-    if place == SlideShot::Recent {
+    if matches!(place, SlideShot::Recent | SlideShot::Poster) {
         // how far in its hero has slid
         return view.slid();
+    }
+    if place == SlideShot::Collection {
+        let t = view.turn.value.clamp(0.0, 1.0);
+        return if home.collection.is_some() {
+            t
+        } else {
+            1.0 - t
+        };
     }
     if let Some((_, p)) = view.closing() {
         return p;
@@ -2755,6 +2793,9 @@ fn slide(
     read_file(home);
     if home.show.is_some() {
         answer_show(home);
+    }
+    if place == SlideShot::Collection {
+        versions::collection_told(home, t);
     }
     // the pictures of what opens (a tile's hero's backdrop), as the front would have them
     fetch(pics, home, view, fonts, at, source, r)?;
@@ -3136,6 +3177,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
 
 pub(crate) mod bars;
 mod chapters;
+mod hero;
 mod subtitles;
 #[cfg(test)]
 mod tests;
