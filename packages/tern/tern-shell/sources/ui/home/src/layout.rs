@@ -45,6 +45,12 @@ const FADE: (f32, f32) = (132.0, 176.0);
 /// The hero.
 const HERO_TOP: f32 = 196.0;
 const BUTTON_H: f32 = 64.0;
+/// How much bigger a button's bubble is with the focus on it, its icon and word with it
+/// (the user, 2026-12-28: "about 10% bigger than it is").
+pub(crate) const BUTTON_GROW: f32 = 0.10;
+/// Between two bubbles of a row at rest: with the longest word grown ("In Radarr, not
+/// monitored") at least 8 pixels stay clear.
+pub(crate) const BUTTON_GAP: f32 = 28.0;
 /// The hero's place for its title's logo (fitted inside, at its bottom left), its text
 /// title's baseline instead, its facts', its overview's two lines', its buttons' top.
 const LOGO: [f32; 4] = [MARGIN, 214.0, 640.0, 160.0];
@@ -1183,6 +1189,11 @@ fn button(
 /// item that can't be chosen).
 const DIMMED: f32 = 0.45;
 
+/// A button's width with no icon, at rest.
+fn button_width(fonts: &Fonts, word: &str) -> f32 {
+    30.0 + fonts.measure(Face::Label, word) + 30.0
+}
+
 /// A glass button whose icon and word are drawn at `ink` (1: it acts; [`DIMMED`]: it
 /// can't); its width.
 #[allow(clippy::too_many_arguments)]
@@ -1196,39 +1207,118 @@ fn button_ink(
     focus: f32,
     ink: f32,
 ) -> f32 {
-    let word_w = fonts.measure(Face::Label, word);
     let lead = if with.is_some() { 60.0 } else { 30.0 };
-    let w = lead + word_w + 30.0;
+    let w = lead - 30.0 + button_width(fonts, word);
     capsule(layer, x, y, w, focus);
+    let ink = scale(WHITE, ink);
+    let on = Growing::of([x, y, w, BUTTON_H], focus);
     if let Some(i) = with {
-        icon(
-            layer,
-            fonts,
-            i,
-            true,
-            IconSize::Button,
-            x + 34.0,
-            y + BUTTON_H * 0.5,
-            scale(WHITE, ink),
-        );
+        on.icon(layer, fonts, i, x + 34.0, y + BUTTON_H * 0.5, ink);
     }
-    text(
-        layer,
-        fonts,
-        Face::Label,
-        word,
-        x + lead,
-        y + BUTTON_H * 0.5 + 9.0,
-        scale(WHITE, ink),
-    );
+    on.word(layer, fonts, word, x + lead, y + BUTTON_H * 0.5 + 9.0, ink);
     w
+}
+
+/// A bubble's rectangle (`[x, y, w, h]`) grown about its middle as far as it has the focus.
+pub(crate) fn grown(rect: [f32; 4], focus: f32) -> [f32; 4] {
+    let [x, y, w, h] = rect;
+    let grow = 1.0 + BUTTON_GROW * focus;
+    let (gw, gh) = (w * grow, h * grow);
+    [x - (gw - w) * 0.5, y - (gh - h) * 0.5, gw, gh]
+}
+
+/// What stands on a bubble, growing with it about its middle: its word and icon, given
+/// where they are at rest. Drawn there as any text at rest; from then on from the bigger
+/// letters ([`Face::Grown`], [`IconSize::Grown`]), scaled down until the bubble is whole,
+/// so they are as sharp there as at rest. At both ends they stand on whole pixels, and on
+/// the way between them move evenly from the one to the other.
+pub(crate) struct Growing {
+    middle: (f32, f32),
+    focus: f32,
+}
+
+impl Growing {
+    /// On the bubble at rest at `rect`, as far as it has the focus.
+    pub(crate) fn of(rect: [f32; 4], focus: f32) -> Growing {
+        let [x, y, w, h] = rect;
+        Growing {
+            middle: (x + w * 0.5, y + h * 0.5),
+            focus,
+        }
+    }
+
+    /// Where a glyph's origin `at` at rest is now, one way (`middle`, the bubble's): on
+    /// whole pixels at rest and grown.
+    fn at(&self, at: f32, middle: f32) -> f32 {
+        let f = self.focus;
+        let big = middle + (at - middle) * (1.0 + BUTTON_GROW);
+        at.round() + (big.round() - at.round()) * f
+    }
+
+    fn glyph(&self, g: &crate::text::Glyph, at: (f32, f32), color: [f32; 4]) -> GlyphQuad {
+        let s = (1.0 + BUTTON_GROW * self.focus) / (1.0 + BUTTON_GROW);
+        GlyphQuad {
+            x: self.at(at.0, self.middle.0) + g.left as f32 * s,
+            y: self.at(at.1, self.middle.1) + g.top as f32 * s,
+            w: g.atlas[2] as f32 * s,
+            h: g.atlas[3] as f32 * s,
+            atlas: g.atlas,
+            color,
+        }
+    }
+
+    /// `word`, its pen at `x` and its baseline at `y` at rest.
+    pub(crate) fn word(
+        &self,
+        layer: &mut Layer,
+        fonts: &Fonts,
+        word: &str,
+        x: f32,
+        y: f32,
+        color: [f32; 4],
+    ) {
+        if self.focus <= 0.0 {
+            text(layer, fonts, Face::Label, word, x, y, color);
+            return;
+        }
+        #[cfg(test)]
+        SAID.with(|said| said.borrow_mut().push(word.to_string()));
+        for (c, pen) in pens(fonts, Face::Label, word) {
+            if let Some(g) = fonts.glyph(Face::Grown, c).filter(|g| g.atlas[2] > 0) {
+                layer.glyphs.push(self.glyph(g, (x + pen, y), color));
+            }
+        }
+    }
+
+    /// The icon `i` in its fill weight, centred on (`cx`, `cy`) at rest.
+    pub(crate) fn icon(
+        &self,
+        layer: &mut Layer,
+        fonts: &Fonts,
+        i: Icon,
+        cx: f32,
+        cy: f32,
+        color: [f32; 4],
+    ) {
+        if self.focus <= 0.0 {
+            icon(layer, fonts, i, true, IconSize::Button, cx, cy, color);
+            return;
+        }
+        let half = IconSize::Button.px() * 0.5;
+        if let Some(g) = fonts.icon(i, true, IconSize::Grown)
+            && g.atlas[2] > 0
+            && color[3] > 0.0
+        {
+            layer
+                .glyphs
+                .push(self.glyph(g, (cx - half, cy + half), color));
+        }
+    }
 }
 
 /// A button's glass, `w` wide at `x`, `y`, grown and lit by `focus`, with its shadow.
 fn capsule(layer: &mut Layer, x: f32, y: f32, w: f32, focus: f32) {
-    let grow = 1.0 + 0.05 * focus;
-    let (gw, gh) = (w * grow, BUTTON_H * grow);
-    let (gx, gy) = (x - (gw - w) * 0.5, y - (gh - BUTTON_H) * 0.5);
+    let [gx, gy, gw, gh] = grown([x, y, w, BUTTON_H], focus);
     layer.shapes.push(shadow(
         [gx, gy, gw, gh],
         gh * 0.5,
@@ -1312,10 +1402,10 @@ pub(crate) fn morph_button(
     focus: f32,
     p: f32,
 ) -> f32 {
-    if p >= 1.0 {
-        return button(layer, fonts, None, to, x, y, focus);
+    if p <= 0.0 || p >= 1.0 {
+        let word = if p <= 0.0 { from } else { to };
+        return button(layer, fonts, None, word, x, y, focus);
     }
-    let p = p.clamp(0.0, 1.0);
     let (lead, tail) = (30.0, 30.0);
     let (wa, wb) = (
         fonts.measure(Face::Label, from),
@@ -1323,6 +1413,7 @@ pub(crate) fn morph_button(
     );
     let w = lead + wa + (wb - wa) * p + tail;
     capsule(layer, x, y, w, focus);
+    let on = Growing::of([x, y, w, BUTTON_H], focus);
     let a = pens(fonts, Face::Label, from);
     let b = pens(fonts, Face::Label, to);
     let ac: Vec<char> = a.iter().map(|(c, _)| *c).collect();
@@ -1344,41 +1435,17 @@ pub(crate) fn morph_button(
                 let px = at + (to_at - at) * p;
                 // the letter itself cross-blends where its case differs
                 if to_letter == *c {
-                    text(layer, fonts, Face::Label, letter, left + px, base, WHITE);
+                    on.word(layer, fonts, letter, left + px, base, WHITE);
                 } else {
                     let mut tb = [0u8; 4];
                     let tl = to_letter.encode_utf8(&mut tb);
-                    text(
-                        layer,
-                        fonts,
-                        Face::Label,
-                        letter,
-                        left + px,
-                        base,
-                        scale(WHITE, 1.0 - p),
-                    );
-                    text(
-                        layer,
-                        fonts,
-                        Face::Label,
-                        tl,
-                        left + px,
-                        base,
-                        scale(WHITE, p),
-                    );
+                    on.word(layer, fonts, letter, left + px, base, scale(WHITE, 1.0 - p));
+                    on.word(layer, fonts, tl, left + px, base, scale(WHITE, p));
                 }
             }
             None if gone > 0.0 => {
                 let px = stretch(*at, wa) * now_w;
-                text(
-                    layer,
-                    fonts,
-                    Face::Label,
-                    letter,
-                    left + px,
-                    base,
-                    scale(WHITE, gone),
-                );
+                on.word(layer, fonts, letter, left + px, base, scale(WHITE, gone));
             }
             None => {}
         }
@@ -1390,10 +1457,9 @@ pub(crate) fn morph_button(
             }
             let mut buf = [0u8; 4];
             let px = stretch(*at, wb) * now_w;
-            text(
+            on.word(
                 layer,
                 fonts,
-                Face::Label,
                 c.encode_utf8(&mut buf),
                 left + px,
                 base,
@@ -2017,7 +2083,7 @@ pub(crate) fn hero_buttons(
         fonts,
         OPTIONS,
         DETAILS,
-        MARGIN + w + 22.0,
+        MARGIN + w + BUTTON_GAP,
         by,
         view.hero[1].value,
         morph,

@@ -689,7 +689,7 @@ pub fn title_screen(
         lit(!v.on_details && !more),
         ink,
     );
-    let mut x = MARGIN + bw + 22.0;
+    let mut x = MARGIN + bw + super::BUTTON_GAP;
     let mut menu_x = MARGIN;
     if more {
         menu_x = x;
@@ -703,7 +703,7 @@ pub fn title_screen(
             lit(!v.on_details),
             1.0,
         );
-        x += mw + 22.0;
+        x += mw + super::BUTTON_GAP;
     }
     x += super::morph_button(
         &mut l,
@@ -714,7 +714,7 @@ pub fn title_screen(
         y,
         lit(v.on_details),
         p,
-    ) + 22.0;
+    ) + super::BUTTON_GAP;
     let word = "Not in your library";
     let ww = fonts.measure(Face::Label, word) + 48.0;
     let h = 52.0;

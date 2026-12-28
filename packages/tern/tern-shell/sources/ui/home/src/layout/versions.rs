@@ -17,7 +17,7 @@ use crate::versions::{VISIBLE, VersionPicker, row_words};
 
 use super::scrollbar::{Place, bar};
 use super::{
-    BAR_PAD, BUTTON_H, Icon, IconSize, LENS, TINT, WHITE, button, glass, grey, icon, scale, shadow,
+    BAR_PAD, BUTTON_H, Growing, Icon, LENS, TINT, WHITE, button, glass, grey, scale, shadow,
     smooth, text,
 };
 
@@ -62,9 +62,7 @@ pub(crate) fn extent(n: usize) -> Extent {
 
 /// The capsule grown by its focus, as `super::capsule` draws it.
 fn capsule_rect(x: f32, y: f32, w: f32, focus: f32) -> [f32; 4] {
-    let grow = 1.0 + 0.05 * focus;
-    let (gw, gh) = (w * grow, BUTTON_H * grow);
-    [x - (gw - w) * 0.5, y - (gh - BUTTON_H) * 0.5, gw, gh]
+    super::grown([x, y, w, BUTTON_H], focus)
 }
 
 /// Out of the start, settling in (the panel's width leads its height).
@@ -149,25 +147,11 @@ pub(crate) fn picker(
     // the Play icon and word going where they were
     let word = 1.0 - smooth(0.0, 0.35, t);
     if word > 0.0 {
-        icon(
-            &mut l,
-            fonts,
-            Icon::Play,
-            true,
-            IconSize::Button,
-            x + 34.0,
-            y + BUTTON_H * 0.5,
-            scale(WHITE, word),
-        );
-        text(
-            &mut l,
-            fonts,
-            Face::Label,
-            play,
-            x + 60.0,
-            y + BUTTON_H * 0.5 + 9.0,
-            scale(WHITE, word),
-        );
+        // grown as the capsule was, and staying so
+        let on = Growing::of([x, y, play_width(fonts, play), BUTTON_H], focus);
+        let (mid, ink) = (y + BUTTON_H * 0.5, scale(WHITE, word));
+        on.icon(&mut l, fonts, Icon::Play, x + 34.0, mid, ink);
+        on.word(&mut l, fonts, play, x + 60.0, mid + 9.0, ink);
     }
     // the rows, from the bottom one up, each as the glass reaches it
     let shown = p.versions.len().min(VISIBLE);

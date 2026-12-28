@@ -211,6 +211,7 @@ fn playing(h: &mut Home) {
 }
 
 mod bars;
+mod bubbles;
 mod chapters;
 mod online;
 
@@ -1180,12 +1181,13 @@ fn the_hero_s_facts_carry_the_ratings_in_order_missing_ones_left_out() {
 
 /// The brightest the hero's Play icon is drawn in `scene` (none: not drawn).
 fn play_ink(scene: &Scene, f: &Fonts) -> Option<f32> {
-    let g = f.icon(Icon::Play, true, IconSize::Button)?;
+    let of = |size| f.icon(Icon::Play, true, size).map(|g| g.atlas);
+    let icons = [of(IconSize::Button)?, of(IconSize::Grown)?];
     scene
         .layers
         .iter()
         .flat_map(|l| l.glyphs.iter().map(move |q| (l.alpha, q)))
-        .filter(|(_, q)| q.atlas == g.atlas)
+        .filter(|(_, q)| icons.contains(&q.atlas))
         .map(|(a, q)| a * q.color[3])
         .max_by(f32::total_cmp)
 }
@@ -2216,12 +2218,19 @@ fn held(s: &Scene) -> Layer {
     l
 }
 
+/// Whether `x` is a button's glass: as tall as one, at rest, grown or between.
+fn is_button(x: &Shape) -> bool {
+    x.kind == Kind::Glass
+        && x.h > BUTTON_H - 0.5
+        && x.h < BUTTON_H * (1.0 + super::BUTTON_GROW) + 0.5
+}
+
 /// The second button's glass (Details or Options) in `l`: the rightmost of the button
 /// row's capsules (as tall as a button, grown or not).
 fn second_button(l: &Layer) -> Shape {
     *l.shapes
         .iter()
-        .filter(|x| x.kind == Kind::Glass && (x.h - BUTTON_H).abs() < BUTTON_H * 0.1)
+        .filter(|x| is_button(x))
         .max_by(|a, b| a.x.total_cmp(&b.x))
         .expect("two buttons")
 }
@@ -2399,7 +2408,7 @@ fn details_morphs_into_options_over_the_change_and_back() {
     assert_eq!(v.morph_way, Some(Morph::ToDetail));
     assert!(v.leaving());
     v.leave(Some(shown));
-    let grow = 1.05;
+    let grow = 1.0 + super::BUTTON_GROW;
     let wide = |w: &str| 30.0 + f.measure(Face::Label, w) + 30.0;
     let (wd, wo) = (wide(DETAILS), wide(OPTIONS));
     let mut was = wd;
@@ -3383,7 +3392,7 @@ fn shared_rects(s: &Scene) -> Vec<[f32; 4]> {
     let mut buttons: Vec<[f32; 4]> = l
         .shapes
         .iter()
-        .filter(|x| x.kind == Kind::Glass && (x.h - BUTTON_H).abs() < BUTTON_H * 0.1)
+        .filter(|x| is_button(x))
         .map(|x| [x.x, x.y, x.w, x.h])
         .collect();
     buttons.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -3782,14 +3791,7 @@ fn tv_s_recently_added_opens_as_it_did_with_no_slide() {
 fn hero_block(s: &Scene) -> &Layer {
     s.layers
         .iter()
-        .find(|l| {
-            !l.steady
-                && l.shapes
-                    .iter()
-                    .filter(|x| x.kind == Kind::Glass && (x.h - BUTTON_H).abs() < BUTTON_H * 0.1)
-                    .count()
-                    == 2
-        })
+        .find(|l| !l.steady && l.shapes.iter().filter(|x| is_button(x)).count() == 2)
         .expect("the hero's cluster")
 }
 

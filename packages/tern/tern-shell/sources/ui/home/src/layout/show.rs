@@ -25,8 +25,8 @@ use super::detail::{chooser, options_menu, options_size};
 use super::full::{CHOICE_H, CHOICE_PAD, CHOOSER_H};
 use super::scrollbar::{Place, bar};
 use super::{
-    Art, LENS, MARGIN, TILE_GROW, TINT, WHITE, glass, grey, plain_ground, plain_picture, shadow,
-    text, tile_state,
+    Art, BUTTON_GAP, Growing, LENS, MARGIN, TILE_GROW, TINT, WHITE, glass, grey, grown,
+    plain_ground, plain_picture, shadow, text, tile_state,
 };
 use crate::options::Scope;
 use crate::scene::{Kind, Shape};
@@ -35,9 +35,8 @@ use crate::scene::{Kind, Shape};
 /// and under each episode, for the words to read on any fanart.
 const BAR_Y: f32 = 80.0;
 const DARK: f32 = 0.34;
-/// The series' Options bubble's word, and the gap between it and the bar of seasons.
+/// The series' Options bubble's word.
 const OPTIONS: &str = "Options";
-const BUBBLE_GAP: f32 = 18.0;
 /// The bubble at the bar's right, for a show with seasons not all there.
 const REQUEST_MORE: &str = super::explore::REQUEST_MORE;
 /// A menu's gap under the bar.
@@ -172,12 +171,12 @@ pub fn screen(
     // the series' Options bubble and the bar of seasons beside it, where Home's bars were
     let names: Vec<String> = v.seasons.iter().map(words::season_name).collect();
     let options = bubble(fonts, OPTIONS, MARGIN, view.bubble_focus.value, a);
-    let bar_x = MARGIN + bubble_w(fonts, OPTIONS) + BUBBLE_GAP;
+    let bar_x = MARGIN + bubble_w(fonts, OPTIONS) + BUTTON_GAP;
     // Request more at the bar's right while Sonarr has seasons of the show not all there:
     // the bar gives it room as it comes
     let shown = view.more_shown.value.clamp(0.0, 1.0);
     let more_w = bubble_w(fonts, REQUEST_MORE);
-    let bar_end = VIEW_W - MARGIN - (more_w + BUBBLE_GAP) * shown;
+    let bar_end = VIEW_W - MARGIN - (more_w + BUTTON_GAP) * shown;
     let mut seasons = season_bar(
         fonts,
         &names,
@@ -275,7 +274,7 @@ fn bubble_w(fonts: &Fonts, word: &str) -> f32 {
 
 /// A bubble beside the bar (the series' Options at its left, Request more at its right) at
 /// `x`: glass with the bar's dark tint, its word on a lens of brighter glass while it has the
-/// focus (`f`).
+/// focus (`f`), the whole grown as a button is ([`super::BUTTON_GROW`]).
 fn bubble(fonts: &Fonts, word: &str, x: f32, f: f32, a: f32) -> Layer {
     let mut l = Layer {
         alpha: a,
@@ -283,28 +282,35 @@ fn bubble(fonts: &Fonts, word: &str, x: f32, f: f32, a: f32) -> Layer {
     };
     let (w, h) = (bubble_w(fonts, word), CHOOSER_H);
     let y = BAR_Y - h * 0.5;
+    let on = Growing::of([x, y, w, h], f);
+    let [gx, gy, gw, gh] = grown([x, y, w, h], f);
+    l.shapes.push(shadow(
+        [gx, gy, gw, gh],
+        gh * 0.5,
+        22.0,
+        8.0,
+        grey(0.0, 0.30),
+    ));
+    l.shapes.push(glass(gx, gy, gw, gh, gh * 0.5, 0.0, TINT));
     l.shapes
-        .push(shadow([x, y, w, h], h * 0.5, 22.0, 8.0, grey(0.0, 0.30)));
-    l.shapes.push(glass(x, y, w, h, h * 0.5, 0.0, TINT));
-    l.shapes
-        .push(Shape::new(Kind::Fill, x, y, w, h, h * 0.5).color(grey(0.0, DARK)));
+        .push(Shape::new(Kind::Fill, gx, gy, gw, gh, gh * 0.5).color(grey(0.0, DARK)));
     let inset = (CHOOSER_H - CHOICE_H) * 0.5;
-    let (lx, ly, lw) = (x + inset, y + inset, w - 2.0 * inset);
+    let (lx, ly) = (x + inset, y + inset);
     if f > 0.01 {
+        let [gx, gy, gw, gh] = grown([lx, ly, w - 2.0 * inset, CHOICE_H], f);
         l.shapes.push(shadow(
-            [lx, ly, lw, CHOICE_H],
-            CHOICE_H * 0.5,
+            [gx, gy, gw, gh],
+            gh * 0.5,
             14.0,
             4.0,
             grey(0.0, 0.25 * f),
         ));
         l.shapes
-            .push(glass(lx, ly, lw, CHOICE_H, CHOICE_H * 0.5, f, LENS).opacity(f));
+            .push(glass(gx, gy, gw, gh, gh * 0.5, f, LENS).opacity(f));
     }
-    text(
+    on.word(
         &mut l,
         fonts,
-        Face::Label,
         word,
         (lx + CHOICE_PAD).round(),
         ly + CHOICE_H * 0.5 + 9.0,

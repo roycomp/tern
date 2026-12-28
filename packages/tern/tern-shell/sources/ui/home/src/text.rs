@@ -22,6 +22,8 @@
 
 use std::collections::HashMap;
 
+use crate::layout::BUTTON_GROW;
+
 /// The text's three weights and the icons, as baked.
 const LIGHT: &[u8] = include_bytes!("../data/text-light.glyphs");
 const SEMILIGHT: &[u8] = include_bytes!("../data/text-semilight.glyphs");
@@ -48,6 +50,9 @@ pub enum Face {
     Small,
     /// A tab's word, a button: Semilight 26.
     Label,
+    /// A focused button's word: [`Face::Label`] grown as its bubble is
+    /// ([`crate::layout::BUTTON_GROW`]), so it is as sharp as at rest.
+    Grown,
     /// A row's title: Semibold 30.
     Heading,
     /// The hero's title, a pane's name: Light 56.
@@ -55,10 +60,11 @@ pub enum Face {
 }
 
 impl Face {
-    pub const ALL: [Face; 5] = [
+    pub const ALL: [Face; 6] = [
         Face::Body,
         Face::Small,
         Face::Label,
+        Face::Grown,
         Face::Heading,
         Face::Title,
     ];
@@ -68,6 +74,7 @@ impl Face {
             Face::Body => (Weight::Semilight, 26.0),
             Face::Small => (Weight::Semilight, 22.0),
             Face::Label => (Weight::Semilight, 26.0),
+            Face::Grown => (Weight::Semilight, 26.0 * (1.0 + BUTTON_GROW)),
             Face::Heading => (Weight::Semibold, 30.0),
             Face::Title => (Weight::Light, 56.0),
         }
@@ -78,8 +85,9 @@ impl Face {
             Face::Body => 0,
             Face::Small => 1,
             Face::Label => 2,
-            Face::Heading => 3,
-            Face::Title => 4,
+            Face::Grown => 3,
+            Face::Heading => 4,
+            Face::Title => 5,
         }
     }
 }
@@ -149,17 +157,25 @@ pub enum IconSize {
     Bar,
     /// A button's: 26.
     Button,
+    /// A focused button's, grown as its bubble is.
+    Grown,
     /// The playback pill's: 34.
     Pill,
 }
 
 impl IconSize {
-    pub const ALL: [IconSize; 3] = [IconSize::Bar, IconSize::Button, IconSize::Pill];
+    pub const ALL: [IconSize; 4] = [
+        IconSize::Bar,
+        IconSize::Button,
+        IconSize::Grown,
+        IconSize::Pill,
+    ];
 
     pub fn px(self) -> f32 {
         match self {
             IconSize::Bar => 30.0,
             IconSize::Button => 26.0,
+            IconSize::Grown => 26.0 * (1.0 + BUTTON_GROW),
             IconSize::Pill => 34.0,
         }
     }
@@ -170,7 +186,8 @@ impl IconSize {
             + match self {
                 IconSize::Bar => 0,
                 IconSize::Button => 1,
-                IconSize::Pill => 2,
+                IconSize::Grown => 2,
+                IconSize::Pill => 3,
             }
     }
 }

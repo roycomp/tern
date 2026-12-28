@@ -270,7 +270,7 @@ mod tests {
             l.shapes.iter().any(|g| {
                 g.kind == ShapeKind::Glass
                     && g.opacity > 0.01
-                    && (g.x - MARGIN).abs() < 6.0
+                    && (g.x - MARGIN).abs() < 10.0
                     && (g.y + g.h * 0.5 - (HERO_BUTTONS - LIFT + 32.0)).abs() < 2.0
             })
         })

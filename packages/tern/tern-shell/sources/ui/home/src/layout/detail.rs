@@ -188,7 +188,7 @@ fn buttons(l: &mut Layer, fonts: &Fonts, v: &DetailView, by: f32, p: f32, unfold
             on(Button::Play),
         )
     };
-    let ox = MARGIN + w + 22.0;
+    let ox = MARGIN + w + super::BUTTON_GAP;
     morph_button(l, fonts, DETAILS, OPTIONS, ox, by, on(Button::Options), p);
     ox
 }
