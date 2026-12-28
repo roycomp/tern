@@ -3,8 +3,9 @@
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 """Read, or power-cycle, a smart plug that powers the Tern box, through Home Assistant.
 
-Not in use: the box is no longer on a smart plug (2026-12-28). Don't run it unless TERN_PLUG
-is known to power the box again: it would switch whatever is on that plug now.
+Not in use: the box is no longer on a smart plug (2026-12-28), so `cycle` refuses: it would
+switch whatever is on that plug now. If a plug powers the box again, set
+TERN_PLUG_POWERS_THE_BOX=yes.
 
     TERN_PLUG=switch.<id> tools/tern/plug.py state
     TERN_PLUG=switch.<id> tools/tern/plug.py cycle
@@ -102,6 +103,8 @@ def main():
     if command == "state":
         show()
     elif command == "cycle":
+        if os.environ.get("TERN_PLUG_POWERS_THE_BOX") != "yes":
+            sys.exit("refused: the box is no longer on a smart plug (see the top of this file)")
         current = state()["state"]
         if current == "off":
             sys.exit("the plug is already off; not switching anything")
