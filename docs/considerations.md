@@ -207,14 +207,15 @@ test" became milestone 0.
     on them is unproven. If neither fill keeps the lock, the sound system's own lock
     time is the floor. E-AC-3's gap value changed with it: one E-AC-3 resume belongs in
     the next test. DTS-HD's pause period (4) is a guess.
-  - **The FFmpeg fix** (`patches/libreelec/0004-…`) is worth reporting to the Raspberry
-    Pi's FFmpeg maintainers; a description is in the patch's log. The user files it.
+  - **The FFmpeg fixes** (`patches/libreelec/0004-…` and `0005-…`) are worth reporting to the
+    Raspberry Pi's FFmpeg maintainers; a description is in each patch's log. The user files them.
   - **alsa-lib's IEC 958 plugin** counts a rewind wrongly on the high-bit-rate device;
     the player works round it (rewinds in multiples of 64 frames). A patch to alsa-lib
     would be the fix at the source.
   - **Every seek reopens the decoder,** and an old frame pool lives while one of its
-    frames is shown: two pools of a 4K film at once. Whether anything leaks per seek is
-    to be read from the new CMA line on the Pi.
+    frames is shown: two pools of a 4K film at once. It did leak, the frames still being
+    decoded (journal, 2026-12-28); fixed by `patches/libreelec/0005-…`, to be confirmed by
+    the CMA line on the Pi after the next image.
 - **Audio keep-alive (2026-12-14),** open after the first version:
   - **The fill for TrueHD:** pause bursts are the default since the first test (zeros
     cost the sound system most of a second to lock again); "Idle signal for TrueHD" on

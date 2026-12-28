@@ -3638,3 +3638,38 @@ The user, asked with the rule and the risk spelled out, waived the typed phrase 
   agreed to its line in `update-gate.allow`, and all 17 checks passed (no override). The line is out again.
 - Installed, one reboot: no failed unit, no restart of `tern-shell`, internet, both shares read-only, clock
   right, 10 programs made at start. The TV was off: nothing seen on it.
+
+## 2026-12-28 — On the TV: all good; series marks, scroll bars
+
+The user, at the TV with `0322039-home`: 4K playback, the film's own subtitles, "Get more subs…", Settings' turn
+and Settings > Network are all good. WireGuard is for another time.
+
+- **Series marks** (8799d73 the core, 9de7e56 Home): "Mark series as watched" marked one episode when the series
+  was opened from "Recently added", which gives a series as its newest file. The show's own item now comes with its
+  episodes, and marks, removal and artwork use it; a series' marks are all or none.
+- **Scroll bars** (f07a697): on every list that doesn't fit; Right from the right edge, Up and Down by what is in
+  sight less one. Pictures looked at. 2187 tests pass. Pixel lock record 10.
+
+## 2026-12-28 — Frames in flight leaked at each decoder close
+
+**What happened.** After an evening of skips the user held Up in a 4K film (each repeat a chapter, a seek). Four
+seconds later the decoder had no memory, and no film opened again.
+
+**What the box showed** (read only): idle, tern-shell still held 42 `linux,cma` dma-bufs, 21 whole frames, 268 of
+the 512 MiB; opened without close-on-exec, so FFmpeg's, not Tern's duplicates. The CMA free when a decoder opened
+had gone from 500 MiB at the start to 227 before the key was held: the held key only spent the rest.
+
+**Cause.** In the Raspberry Pi's FFmpeg code, `queue_dst_wait_no_waiting()` (`libavcodec/v4l2_req_media.c`) takes a
+reference on each frame still being decoded, to wait for it when the decoder closes, and never drops it. The
+frame's buffers are then never freed. Every seek closes a decoder. Not from the new LibreELEC by any sign seen; not
+checked against the older FFmpeg.
+
+**Fix.** `patches/libreelec/0005-…`, one line: drop the reference after the wait. A test on the PC that runs the
+library's own functions, closing with 0 to 4 frames in flight, frames let go before or after: 4000 of 4000 frames
+left open without it, none with it; clean under the address, undefined-behaviour and thread sanitizers.
+
+**Not shown yet:** on the Pi. To read there after the next image: "HEVC decoder opens with … of CMA free" stays
+level over many skips, and no `linux,cma` dma-buf is left once the player is idle.
+
+**The smart plug** no longer powers the box (the user): the leave to power-cycle it is out of `CLAUDE.md`, and
+`tools/tern/plug.py` says it isn't in use.

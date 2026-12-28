@@ -1009,3 +1009,9 @@ After trying image `bac9910-home`:
   should mark all seasons and all episodes in all seasons as watched too"; on one show "only episode 4
   seems to get affected by the mark series as watched button".
 - No updates to the box for now: it is in use.
+
+## 2026-12-28 — Nothing plays after Up was held; the box is off the smart plug
+
+- "i just held down the up button while playing and now cant play anything. read the logs from tern now and
+  see what the issue was and make a fix in the repo"
+- The smart plug no longer powers the box: it isn't power-cycled from here any more.

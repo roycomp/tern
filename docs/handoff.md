@@ -20,11 +20,10 @@ on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is bu
 
 ## Waiting on the user
 
-- **An OpenSubtitles.com key** (`TERN_OPENSUBTITLES_KEY` in `build-options`, Settings or the phone page):
-  the first real search. What it has to settle: [considerations.md](considerations.md), "Subtitles found
-  online".
-- **To see on the TV:** the box runs the new LibreELEC and Settings' faster turn (`0322039-home`, 2026-12-23),
-  healthy over SSH. Not seen on it: any picture, 4K playback, sound, the subtitle menu, Settings' turn.
+- **When to build and install the next image:** they use the box now and said to send no update yet
+  (2026-12-28). It brings the decoder leak's fix (patch 0005), series marks and scroll bars. Until then
+  many skips in 4K can use up the video memory; a restart from the Power menu clears it.
+- **Unwatched and Continue:** should marking a series unwatched also take it out of Continue? Recommended yes.
 - **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
   through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) are on the box.
 - **The wizard's TV turn:** one pane that stays, only its content changing?
