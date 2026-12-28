@@ -6,9 +6,11 @@
 use std::time::Duration;
 
 use tern_api::fake::FakeCore;
+use tern_api::input::Key;
 use tern_api::library::{
-    Details, Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, NotYet, QueryId, Row,
-    Season, ShowEpisodes, Title, UserState, Version,
+    ArrSeason, Artwork, Details, Explore, ExploreItem, ExploreList, Item, ItemId, Kind,
+    LibraryError, LibraryEvent, LibraryRequest, NotYet, PictureId, QueryId, RatingSource, Ratings,
+    Row, Score, Season, ShowEpisodes, Title, UserState, Version,
 };
 use tern_api::{CoreEvent, Request};
 
@@ -152,6 +154,79 @@ pub fn fake_home(core: &mut FakeCore) -> Home {
         h.focus = crate::home::Focus::Hero(crate::home::HeroButton::Play);
     }
     h
+}
+
+/// A made-up title of Explore's of `kind`, with everything its hero shows but a logo
+/// (Explore's titles have none); `library`: the library item it is.
+pub fn explored(kind: Kind, tmdb: u64, library: Option<u64>) -> ExploreItem {
+    ExploreItem {
+        kind,
+        tmdb_id: tmdb,
+        title: format!("Explored {tmdb}"),
+        year: Some(2026),
+        overview: Some("A made-up overview that runs over more than two lines. ".repeat(6)),
+        poster: None,
+        backdrop: Some(PictureId(70_000 + tmdb)),
+        ratings: Ratings {
+            imdb: Some(Score {
+                value: 74,
+                votes: None,
+            }),
+            rt_critics: None,
+            rt_audience: None,
+        },
+        rank: 1,
+        in_library: library.map(ItemId),
+    }
+}
+
+/// The library's film `id` with the artwork a hero shows: a logo and a backdrop.
+pub fn film_with_art(id: u64) -> Item {
+    let mut film = films(id, 1).remove(0);
+    film.artwork = Some(Box::new(Artwork {
+        logo: Some(PictureId(80_000 + id)),
+        backdrop: Some(PictureId(90_000 + id)),
+        ..Artwork::default()
+    }));
+    film
+}
+
+/// Home on Explore's half of `kind`, the focus on the switch, its Popular and its Top rated
+/// answered with these.
+pub fn on_explore(kind: Kind, popular: Vec<ExploreItem>, top: Vec<ExploreItem>) -> Home {
+    let now = Duration::ZERO;
+    let mut h = home_with(4, 0);
+    for k in [Key::Up, Key::Right, Key::Right, Key::Down] {
+        h.key(k, false, now);
+    }
+    if kind == Kind::Shows {
+        h.key(Key::Right, false, now);
+    }
+    let answer = |items| {
+        Ok(Explore {
+            items,
+            by: Some(RatingSource::Imdb),
+            refreshing: false,
+        })
+    };
+    let window = h.explore.window();
+    h.explore_answered(ExploreList::popular(kind), answer(popular));
+    h.explore_answered(ExploreList::top_rated(kind, window), answer(top));
+    h
+}
+
+/// A show's season on Sonarr: `files` of its `total` episodes there.
+pub fn on_sonarr(number: u16, total: u32, files: u32) -> ArrSeason {
+    ArrSeason {
+        number,
+        special: number == 0,
+        episodes: if files > 0 { total } else { 0 },
+        total,
+        files,
+        monitored: files > 0,
+        downloading: 0,
+        complete: files == total,
+    }
 }
 
 /// The core's answer to a show's episodes: its own item and `seasons`.

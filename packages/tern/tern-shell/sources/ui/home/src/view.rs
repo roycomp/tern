@@ -425,10 +425,11 @@ pub enum Morph {
     ToDetail,
     /// Back from it: the screen it was opened from again.
     ToHero,
-    /// A film's hero opened from Movies' Recently added ([`TitleScreen::slides`]): its
-    /// cluster rising from below the frame into the hero's place, the rest cross-fading.
+    /// A title's hero opened from the tile the tab's hero followed ([`TitleScreen::slides`]):
+    /// that hero coming down to its place, the rows going out of the frame
+    /// (`crate::layout::film_slide`).
     SlideIn,
-    /// Back from that hero: its cluster going back down out of the frame.
+    /// Back from that hero: the same backwards.
     SlideOut,
 }
 
@@ -511,11 +512,13 @@ impl TitleScreen {
         }
     }
 
-    /// Whether its hero slides in and out (a film's opened from Movies' Recently added).
+    /// Whether its hero slides in and out: a film's opened from Movies' Recently added, a
+    /// film's or a title's not in the library from an Explore poster.
     pub fn slides(&self) -> bool {
         match self {
             TitleScreen::Film(d) => d.slides,
-            TitleScreen::Title(_) | TitleScreen::Show(_) => false,
+            TitleScreen::Title(e) => e.slides,
+            TitleScreen::Show(_) => false,
         }
     }
 
@@ -638,7 +641,7 @@ pub struct View {
     /// The tab shown, marked in the bar when the focus is elsewhere.
     pub bar_active: [Spring; 6],
     /// The hero's Play and Details lit under the focus.
-    pub hero: [Spring; 2],
+    pub hero: [Spring; 3],
     /// The page's scroll, down.
     pub page: Spring,
     /// How far the rows sit below their place: [`layout::ROWS_PEEK`] while the focus is
@@ -747,14 +750,14 @@ pub struct View {
     /// Whether the morph under way holds the hero's cluster (the screen opened by a hero's
     /// Details, or going back to it); else the screen's own cluster fades as it moves.
     pub morph_held: bool,
-    /// A film's hero that slides ([`TitleScreen::slides`]) coming in from below the frame
-    /// or going back down out of it (0 to 1, at the hero's pace), and which way
+    /// A title's hero that slides ([`TitleScreen::slides`]) coming down to its place or
+    /// going back up into the tab's (0 to 1, at the hero's pace), and which way
     /// ([`Morph::SlideIn`], [`Morph::SlideOut`]). A spring of its own, apart from
     /// [`View::morph`]: Details chosen while the hero still slides in opens its details from
     /// where the cluster is, both motions going on together.
     pub slide: Spring,
     pub slide_way: Option<Morph>,
-    /// The hero going (Back from it), drawn as it slides out.
+    /// The hero going (Back from it), its backdrop drawn as it slides out.
     slide_going: Option<TitleScreen>,
     /// The title's screen shown, as of the last sync: kept to draw it going.
     shown_title: Option<TitleScreen>,
@@ -1021,7 +1024,7 @@ impl View {
             .then(|| (screen, 1.0 - self.morph.value.clamp(0.0, 1.0)))
     }
 
-    /// How far in a film's hero that slides ([`Morph::SlideIn`]) has come: 0 below the frame,
+    /// How far a title's hero that slides ([`Morph::SlideIn`]) has come: 0 the tab as it was,
     /// 1 at the hero's place (and when nothing slides).
     pub fn slid(&self) -> f32 {
         let m = self.slide.value.clamp(0.0, 1.0);
@@ -1032,8 +1035,8 @@ impl View {
         }
     }
 
-    /// A film's hero that slides going (Back from it, [`Morph::SlideOut`]), and how far in
-    /// it still is (1 to 0): the layout draws its cluster there, on its way out of the frame.
+    /// A title's hero that slides going (Back from it, [`Morph::SlideOut`]), and how far in
+    /// it still is (1 to 0): the tab's own hero draws its cluster on its way.
     pub fn sliding_out(&self) -> Option<(&TitleScreen, f32)> {
         let screen = self.slide_going.as_ref()?;
         (self.slide_way == Some(Morph::SlideOut))
@@ -1113,11 +1116,13 @@ impl View {
     pub fn sync(&mut self, home: &Home, now: Duration) {
         let screen = Screen::of(home);
         let open = TitleScreen::open_in(home);
+        // whether the screen changes by a cross-fade alone
+        let mut faded = false;
         if screen != self.screen {
             // a title's screen opened by a hero's Details, or going back into it: it morphs;
             // any other change cross-fades (a title's hero opened from a tile, and left)
             let on_hero = matches!(home.focus, Focus::Hero(_));
-            // (a film's hero opened from Movies' Recently added slides in, and out)
+            // (one opened from the tile the tab's hero followed slides in, and out)
             let tab = matches!(screen, Screen::Tab(..));
             let way = if screen.titled() && self.screen.opens_titles() {
                 let coming = TitleScreen::of(home);
@@ -1140,7 +1145,6 @@ impl View {
             } else {
                 None
             };
-            let mut still = false;
             match way {
                 Some(way @ (Morph::SlideIn | Morph::SlideOut)) => {
                     self.run_slide(way);
@@ -1149,9 +1153,6 @@ impl View {
                     } else {
                         None
                     };
-                    // a film's hero is Movies' own hero moving, drawn whole all the way:
-                    // nothing cross-fades
-                    still = true;
                     self.morph.snap(1.0);
                     self.morph_way = None;
                     self.closing = None;
@@ -1179,6 +1180,10 @@ impl View {
             // they fade with the screen they were on
             self.picker.snap(0.0);
             self.picker_shown = None;
+            // a hero that slides is the tab's own hero moving, drawn whole all the way:
+            // nothing cross-fades
+            let still = matches!(way, Some(Morph::SlideIn | Morph::SlideOut));
+            faded = way.is_none();
             // what is on screen now is what fades out: the front end gives it
             self.screen = screen;
             self.ghost = None;
@@ -1236,18 +1241,21 @@ impl View {
                 !lit && item.tab() == Some(home.tab),
             );
         }
-        target(
-            &mut self.hero[0],
-            home.focus == Focus::Hero(HeroButton::Play),
-        );
-        target(
-            &mut self.hero[1],
-            home.focus == Focus::Hero(HeroButton::Details),
-        );
-        // a film's hero from Movies' Recently added: Movies' page as Up leaves it (the page
-        // at its top, the hero at its place) for as long as the film's hero shows, so OK
-        // moves it as Up does and Back as Down does (`layout::film_slide`)
-        let film_up = home.tab.shelf().is_some() && home.detail.as_ref().is_some_and(|d| d.slides);
+        // the same springs for the hero's buttons and a title's screen's, which are the same
+        // bubbles while one becomes the other; a screen that cross-fades comes with its own
+        let lit = home.lit_button();
+        for b in [HeroButton::Play, HeroButton::More, HeroButton::Details] {
+            let s = &mut self.hero[b.index()];
+            target(s, lit == Some(b));
+            if faded {
+                s.snap(if lit == Some(b) { 1.0 } else { 0.0 });
+            }
+        }
+        // a title's hero that slides: the tab's page as Up leaves it (the page at its top,
+        // the hero at its place) for as long as the title's hero shows, so OK moves it as Up
+        // does and Back as Down does (`layout::film_slide`)
+        let film_up = home.detail.as_ref().is_some_and(|d| d.slides)
+            || home.explore_detail.as_ref().is_some_and(|e| e.slides);
         if film_up {
             self.page.to(0.0);
             self.peek.to(layout::ROWS_PEEK);

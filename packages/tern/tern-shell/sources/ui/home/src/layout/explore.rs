@@ -5,28 +5,30 @@
 //! are: just under the quad-bar (the top-left bar: Search, Movies, TV, Explore), at a fixed
 //! place, the switch between its halves, **Movies** and **TV** (a small glass capsule, the
 //! half shown on a faint fill, a lens of brighter glass while it has the focus); the page
-//! under it fades out before reaching it as it rises; over the hero title's backdrop its words (logo or title, facts and ratings,
-//! overview) and the hero's Play and Details (Play dimmed for a title the library hasn't),
-//! the cluster low while the rows peek and up with them as the Movies tab's; then two rows
-//! of plain posters, **Popular** and **Top rated**, the second with its window chooser at
-//! its title (a capsule as the switch) and a note of the score it is ordered by. A list
-//! loading shows placeholders; one that can't be had a line saying what to do. A title not
-//! in the library has a screen of its own ([`detail_layers`]).
+//! under it fades out before reaching it as it rises; over the hero title's backdrop its
+//! words (logo or title, facts and ratings, overview) and its buttons: Play and Details for
+//! a title in the library, else where its request stands ([`title_row`]: Request, Request
+//! more, Details, "Not in your library" and the request's line), the same row as on the
+//! title's own screen ([`title_screen`]). The cluster is low while the rows peek and up with
+//! them as the Movies tab's; then two rows of plain posters, **Popular** and **Top rated**,
+//! the second with its window chooser at its title (a capsule as the switch) and a note of
+//! the score it is ordered by. A list loading shows placeholders; one that can't be had a
+//! line saying what to do.
 
 use tern_api::library::{self as lib, ExploreItem, Kind as Of, PictureId};
 
 use crate::explore::{self, HALVES, Shelf, half_word, window_word};
-use crate::home::{ExploreAt, Focus, Home, VISIBLE};
+use crate::home::{ExploreAt, Focus, HeroButton, Home, Tab, VISIBLE};
 use crate::library::words;
 use crate::scene::{Kind, Layer, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts};
 use crate::view::{EXPLORE, View};
 
 use super::{
-    Art, BOTTOM_ROOM, BUTTON_H, CAPTION, COL, DIMMED, HERO_BUTTONS, HeroShows, LENS, MARGIN,
-    POSTER_ASK, POSTER_H, POSTER_W, ROW_GAP, TILE_GROW, TINT, WHITE, Words, below_alpha,
-    button_ink, dim_since, glass, grey, plain_ground_seeded, plain_picture, play_word, shadow,
-    text, tile_state,
+    Art, BOTTOM_ROOM, BUTTON_GAP, BUTTON_H, CAPTION, COL, DIMMED, HERO_BUTTONS, HeroShows, LENS,
+    MARGIN, POSTER_ASK, POSTER_H, POSTER_W, ROW_GAP, ROWS_PEEK, Row, TILE_GROW, TINT, WHITE, Words,
+    below_alpha, button_ink, button_width, dim_since, glass, grey, plain_ground_seeded,
+    plain_picture, play_word, shadow, text, tile_state,
 };
 
 /// The switch's top: a small gap under the quad-bar (whose glass ends at 120), just wider
@@ -34,17 +36,26 @@ use super::{
 /// no capture of its own. It stays there, whatever has the focus.
 const SWITCH_TOP: f32 = 146.0;
 /// Where the page fades out as it rises (`crate::scene::Layer::fade`): fully hidden at the
-/// switch's foot, so nothing of it runs under the switch.
-pub const PAGE_FADE: (f32, f32) = (SWITCH_TOP + CAP_H, SWITCH_TOP + CAP_H + 44.0);
+/// switch's foot, so nothing of it runs under the switch, and whole by the hero's logo with
+/// the focus on Popular, which stands clear of it.
+pub const PAGE_FADE: (f32, f32) = (SWITCH_TOP + CAP_H, SWITCH_TOP + CAP_H + 20.0);
+const _: () = assert!(super::LOGO[1] >= PAGE_FADE.1);
 /// The key the switch's layer holds while the half changes (`crate::scene::Layer::hold`).
 const SWITCH_HOLD: u8 = 1;
-/// The rows: the first's top, a row's title band above its tiles (room for the window
-/// chooser), a row's pitch.
-const ROW_TOP: f32 = 620.0;
-const TILE_TOP: f32 = 62.0;
-const PITCH: f32 = TILE_TOP + POSTER_H + CAPTION + ROW_GAP;
+/// The rows: Popular's top (its title between the line under the hero's buttons and the
+/// first poster, grown), each row's title band above its tiles (Top rated's with room for
+/// the window chooser), and from
+/// Popular's top to Top rated's: below the frame while Popular has the focus, so nothing of
+/// it shows at the foot.
+const ROW_TOP: f32 = 627.0;
+const TILE_TOP: [f32; explore::ROWS] = [58.0, 62.0];
+const PITCH: f32 = TILE_TOP[0] + POSTER_H + CAPTION + ROW_GAP;
+const _: () = assert!(ROW_TOP + PITCH > VIEW_H);
 /// A row with no titles to show (a line saying why instead) is only this tall.
-const SHORT: f32 = TILE_TOP + 64.0 + ROW_GAP;
+const SHORT: f32 = TILE_TOP[1] + 64.0 + ROW_GAP;
+/// The line under a title's buttons: its baseline below their foot (clear of the focused
+/// one, grown, and of Popular's title under it).
+const HINT: f32 = 32.0;
 /// A capsule (the switch, the window chooser): its height, a choice's, the room round a
 /// choice's word; the chooser's left after the row's title.
 const CAP_H: f32 = 46.0;
@@ -71,7 +82,7 @@ fn tall(home: &Home, row: usize) -> bool {
 fn row_top(home: &Home, row: usize) -> f32 {
     // with no title to show at all (both lists refused) there is no hero: the rows go up
     let first = if bare(home) {
-        super::HERO_TOP + 40.0
+        super::HERO_TOP + 52.0
     } else {
         ROW_TOP
     };
@@ -90,22 +101,25 @@ fn refusal_line(home: &Home, row: usize) -> Option<String> {
     (!above).then(|| words::explore_refusal(home.explore.kind(), *e))
 }
 
+/// Whether a row's focused poster has its caption (its title, year, and that the library has
+/// it): not Popular's, which the hero over it says already (the user, 2026-12-28); Top
+/// rated's, whose page has scrolled the hero away.
+fn captioned(row: usize) -> bool {
+    row != explore::POPULAR
+}
+
 /// The page's scroll for the focus on Explore: none on the switch and the hero; on a row,
-/// enough for its tiles (the focused one grown) and its caption to end above the frame's
-/// bottom.
+/// enough for its tiles (the focused one grown) and its caption, if it has one, to end above
+/// the frame's bottom: none on Popular, so the hero stays clear of the switch.
 pub fn page_scroll(home: &Home) -> f32 {
+    let foot = |row: usize| {
+        let caption = if captioned(row) { CAPTION } else { 0.0 };
+        row_top(home, row) + TILE_TOP[row.min(1)] + POSTER_H * (1.0 + TILE_GROW * 0.5) + caption
+    };
     let bottom = match home.focus {
-        Focus::Explore(ExploreAt::Tile { row, .. }) => {
-            row_top(home, row) + TILE_TOP + POSTER_H * (1.0 + TILE_GROW * 0.5) + CAPTION
-        }
-        Focus::Explore(ExploreAt::Window) => {
-            row_top(home, explore::TOP)
-                + if tall(home, explore::TOP) {
-                    TILE_TOP + POSTER_H * (1.0 + TILE_GROW * 0.5) + CAPTION
-                } else {
-                    SHORT
-                }
-        }
+        Focus::Explore(ExploreAt::Tile { row, .. }) => foot(row),
+        Focus::Explore(ExploreAt::Window) if tall(home, explore::TOP) => foot(explore::TOP),
+        Focus::Explore(ExploreAt::Window) => row_top(home, explore::TOP) + SHORT,
         Focus::Explore(ExploreAt::Switch)
         | Focus::Bar(_)
         | Focus::Hero(_)
@@ -183,8 +197,114 @@ pub fn backdrop(home: &Home, view: &View, art: Art, a: f32) -> Vec<Shape> {
     out
 }
 
-/// What the hero shows: the shown title's words, cross-fading from the one before (of the
-/// same half), Play dimmed for a title the library hasn't. None with no hero.
+/// A library film's words on its own screen: with the focus on Explore's title for it, as
+/// Explore's hero says them (its scores where the library has none), so nothing of them
+/// changes as the one becomes the other.
+pub(super) fn film_words<'a>(home: &'a Home, item: &'a lib::Item) -> Words<'a> {
+    let mut w = Words::of(item);
+    if home.tab == Tab::Explore
+        && w.ratings.is_none_or(|r| r.is_empty())
+        && let Some(e) = home.explore.hero_item()
+        && e.in_library == Some(item.id)
+    {
+        w.ratings = Some(&e.ratings);
+    }
+    w
+}
+
+/// What stands under a title's words that the library hasn't: its request's button as it
+/// stands and the line under it (`crate::requests`), and whether it has Request more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TitleRow {
+    button: crate::requests::Button,
+    more: bool,
+}
+
+impl TitleRow {
+    fn of(home: &Home, e: &ExploreItem) -> TitleRow {
+        TitleRow {
+            button: home.requests.button(e.kind, e.tmdb_id),
+            more: home.requests.more(e.kind, e.tmdb_id),
+        }
+    }
+
+    /// The left edge of the button its seasons' list hangs from: Request more, else Request.
+    fn list_x(&self, fonts: &Fonts) -> f32 {
+        if self.more {
+            MARGIN + button_width(fonts, &self.button.label) + BUTTON_GAP
+        } else {
+            MARGIN
+        }
+    }
+}
+
+/// The row under the words of a title not in the library, its buttons' top at `y`, on
+/// Explore's hero and on the title's own screen alike (`p` of the way to its details, where
+/// Details is Options and the pane says the line): Request, its word the title's state on
+/// its instance (dimmed while it takes no OK), Request more for a show with seasons not all
+/// there, Details, a dark capsule saying it isn't in the library; under them the state's
+/// line.
+pub(super) fn title_row(l: &mut Layer, fonts: &Fonts, view: &View, row: &TitleRow, y: f32, p: f32) {
+    let TitleRow { button: b, more } = row;
+    let on = |b| super::lit(view, b);
+    let ink = if b.active { 1.0 } else { DIMMED };
+    let ask = on(HeroButton::Play);
+    let mut x = MARGIN + button_ink(l, fonts, None, &b.label, MARGIN, y, ask, ink) + BUTTON_GAP;
+    if *more {
+        let on = on(HeroButton::More);
+        x += button_ink(l, fonts, None, REQUEST_MORE, x, y, on, 1.0) + BUTTON_GAP;
+    }
+    let details = on(HeroButton::Details);
+    x += super::morph_button(l, fonts, super::DETAILS, super::OPTIONS, x, y, details, p)
+        + BUTTON_GAP;
+    let word = "Not in your library";
+    let ww = fonts.measure(Face::Label, word) + 48.0;
+    let h = 52.0;
+    let cy = y + (BUTTON_H - h) * 0.5;
+    l.shapes
+        .push(Shape::new(Kind::Fill, x, cy, ww, h, h * 0.5).color(grey(0.0, 0.5)));
+    let base = cy + h * 0.5 + 9.0;
+    text(l, fonts, Face::Label, word, x + 24.0, base, grey(1.0, 0.9));
+    let hint = super::go_out(p);
+    if hint > 0.0 {
+        let line = fonts.fit(Face::Body, &b.hint, 1500.0);
+        let base = y + BUTTON_H + HINT;
+        text(
+            l,
+            fonts,
+            Face::Body,
+            &line,
+            MARGIN,
+            base,
+            grey(1.0, 0.72 * hint),
+        );
+    }
+}
+
+/// The seasons to request open on Explore's hero: over its words, above the button they were
+/// opened from where it stands with the focus on the hero (the rows peeking).
+pub fn hero_seasons(fonts: &Fonts, home: &Home, view: &View) -> Option<Layer> {
+    let pick = home.requests.pick.as_ref()?;
+    if home.explore_detail.is_some() || home.show.is_some() {
+        return None;
+    }
+    let e = home
+        .explore
+        .hero_item()
+        .filter(|e| e.in_library.is_none())?;
+    let x = TitleRow::of(home, e).list_x(fonts);
+    let (_, h) = super::detail::seasons_size(fonts, pick);
+    let y = HERO_BUTTONS + ROWS_PEEK - LIST_GAP - h;
+    Some(super::detail::seasons_menu(
+        fonts, home, view, pick, x, y, 1.0,
+    ))
+}
+
+/// Between a button and the list hung over or under it.
+const LIST_GAP: f32 = 16.0;
+
+/// What the hero shows: the shown title's words and buttons, cross-fading from the one
+/// before (of the same half). None with no hero.
 pub(super) fn hero_shows<'a>(home: &'a Home, view: &View) -> Option<HeroShows<'a>> {
     let h = home.explore.hero_item()?;
     let was = view
@@ -196,9 +316,18 @@ pub(super) fn hero_shows<'a>(home: &'a Home, view: &View) -> Option<HeroShows<'a
         was: was.map(|w| title_words(home, w, None)),
         mix: view.explore_mix.value.clamp(0.0, 1.0),
         upcoming_logo: None,
-        play: play_word(home.explore.library_item(h)),
-        playable: h.in_library.is_some(),
+        row: hero_row(home, h),
+        row_was: was.map(|w| hero_row(home, w)),
     })
+}
+
+/// The bubbles of the title `e` in the hero.
+fn hero_row(home: &Home, e: &ExploreItem) -> Row {
+    if e.in_library.is_some() {
+        Row::Play(play_word(home.explore.library_item(e)))
+    } else {
+        Row::Ask(TitleRow::of(home, e))
+    }
 }
 
 /// The switch between the halves, just under the quad-bar at a fixed place: its own layer
@@ -238,18 +367,12 @@ fn capsule_width(fonts: &Fonts, words: &[&str]) -> f32 {
 /// The Explore tab drawn into `layer` (the content, which scrolls); the layers that scroll
 /// with it (the window chooser: glass over the content). The switch is apart ([`switch`]).
 pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: Art) -> Vec<Layer> {
-    let peek = view.peek.value;
+    let peek = super::rows_down(view);
     let half = home.explore.half.min(1);
     let mut riders = Vec::new();
     // the hero in a layer of its own, held through the change to the screen its Details
     // opens; it sits just above the rows, and moves up with them
-    riders.extend(super::hero_layer(
-        fonts,
-        home,
-        view,
-        art,
-        super::held_closing(view),
-    ));
+    riders.extend(super::tab_hero(fonts, home, view, art));
     riders.extend(super::hero_picker(fonts, view));
     let focused = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, col }) if home.overlay.is_none() => Some((row, col)),
@@ -276,7 +399,7 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
         // a row below it shows only as it comes up whole, as on Movies
         let a = if row > anchor {
             let h = if tall(home, row) {
-                TILE_TOP + POSTER_H
+                TILE_TOP[row] + POSTER_H
             } else {
                 SHORT
             };
@@ -331,7 +454,7 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
                 grey(1.0, 0.5),
             );
         }
-        let ty = ry + TILE_TOP;
+        let ty = ry + TILE_TOP[row];
         match home.explore.shelf(row) {
             Shelf::Loading => placeholders(layer, ty),
             Shelf::Failed(_) => {
@@ -429,7 +552,7 @@ fn placeholders(layer: &mut Layer, ty: f32) {
 /// An Explore film as a plain poster (as the rows' are: no ratings on it): its picture over
 /// the generated pattern, its name on the pattern until the picture is there; a library
 /// film's resume bar and watched mark; under it, while focused, its name and its year (and
-/// that the library has it).
+/// that the library has it), in a row whose hero is out of sight ([`captioned`]).
 #[allow(clippy::too_many_arguments)]
 fn poster(
     layer: &mut Layer,
@@ -475,7 +598,7 @@ fn poster(
     if let Some(item) = item {
         tile_state(layer, item, inner, grow);
     }
-    if focus > 0.01 {
+    if focus > 0.01 && captioned(row) {
         let left = x - POSTER_W * (grow - 1.0) * 0.5;
         let below = y + POSTER_H * (1.0 + (grow - 1.0) * 0.5) + 32.0;
         let room = 2.0 * COL - (COL - POSTER_W);
@@ -607,20 +730,28 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) 
     let Some(v) = &home.explore_detail else {
         return Vec::new();
     };
-    title_screen(fonts, home, view, art, v, view.openness(v.open), a)
+    let drop = super::slide_drop(view, v.slides);
+    let p = view.openness(v.open);
+    let mut out = title_screen(fonts, home, view, art, v, p, a, true, drop);
+    if super::film_slide(view).is_some()
+        && let Some(cluster) = out.first_mut()
+    {
+        cluster.fade = Some(super::page_fade(home));
+    }
+    out
 }
 
 /// An Explore title's screen `v`, `p` of the way open (as a film's screen's,
 /// `super::detail::screen`), at opacity `a`: in the top half its cluster (its title, facts
-/// and ratings on the content's width, its whole overview) over Request where Play would be
-/// (`crate::requests`), Request more for a show with seasons not all there, and a dark
-/// capsule, "Not in your library"; in the bottom half a pane: the title (who made it and
-/// is in it, its length or seasons and years, its certification and ratings) and where its
-/// request stands (the instance's state and what it means). Opened by the hero's Details the
-/// hero's cluster is held: its words carried up, its Play and Details cross-fading into
-/// these buttons; from a poster it fades in as it rises. Going back (`View::closing`) the
-/// same backwards; with the hero's held, its words are the hero's own and only these
-/// buttons and the pane are drawn here.
+/// and ratings on the content's width, its whole overview) over its row ([`title_row`]); in
+/// the bottom half a pane: the title (who made it and is in it, its length or seasons and
+/// years, its certification and ratings) and where its request stands (the instance's state
+/// and what it means). Opened by the hero's Details the hero's cluster is held: its words and
+/// row, the same as these, carried up. Going back (`View::closing`) the same backwards: the
+/// hero draws the cluster, so only the pane is drawn here (without its `cluster`). The
+/// cluster sits `drop` below its place (above it, negative: Explore's hero coming down to
+/// it, `super::film_slide`).
+#[allow(clippy::too_many_arguments)]
 pub fn title_screen(
     fonts: &Fonts,
     home: &Home,
@@ -629,139 +760,42 @@ pub fn title_screen(
     v: &crate::explore::ExploreDetail,
     p: f32,
     a: f32,
+    cluster: bool,
+    drop: f32,
 ) -> Vec<Layer> {
     use super::detail::{DOWN, REST_DY, panel_top};
     let p = p.clamp(0.0, 1.0);
-    // the hero's own cluster draws the words as the screen goes back into it
-    let words_here = !(v.from_hero && view.held_closing().is_some());
     let mut l = Layer {
         alpha: a,
-        hold: if v.from_hero && words_here {
-            super::HERO_HOLD
-        } else {
-            0
-        },
+        hold: if v.from_hero { super::HERO_HOLD } else { 0 },
         rises: true,
         ..Layer::new()
     };
-    let dy = DOWN + (REST_DY - DOWN) * p;
+    let dy = DOWN + (REST_DY - DOWN) * p + drop;
     let w = title_words(home, &v.item, v.details.as_deref());
-    let lower = if words_here {
-        super::grown_text(&mut l, fonts, art, &w, 1.0, dy, home.ratings_mono, 2, p)
-    } else {
-        // as the hero's own (`super::grown_text`) has it
-        let mut scratch = Layer::new();
-        super::grown_text(
-            &mut scratch,
-            fonts,
-            art,
-            &w,
-            1.0,
-            dy,
-            home.ratings_mono,
-            2,
-            p,
-        )
-    };
+    let lower = super::grown_text(&mut l, fonts, art, &w, 1.0, dy, home.ratings_mono, 2, p);
     let y = HERO_BUTTONS + dy + lower;
-    // the hero's Play and Details going as these come, held from the hero
-    let held = v.from_hero && p < 1.0;
-    if held && words_here {
-        let (s0, g0) = (l.shapes.len(), l.glyphs.len());
-        let play = play_word(home.explore.library_item(&v.item));
-        super::hero_buttons(&mut l, fonts, view, play, false, dy + lower, 1.0, false);
-        dim_since(&mut l, s0, g0, super::go_out(p));
+    let row = TitleRow::of(home, &v.item);
+    title_row(&mut l, fonts, view, &row, y, p);
+    let mut out = Vec::new();
+    if cluster {
+        out.push(l);
     }
-    let (s0, g0) = (l.shapes.len(), l.glyphs.len());
-    // where Play would be: Request (its state's word), then Request more for a show with
-    // seasons not all there, then Details (Options, once open), then what it is
-    let b = home.requests.button(v.item.kind, v.item.tmdb_id);
-    let ink = if b.active { 1.0 } else { DIMMED };
-    let more = home.requests.more(v.item.kind, v.item.tmdb_id);
-    let lit = |on: bool| if on { 1.0 } else { 0.0 };
-    let bw = button_ink(
-        &mut l,
-        fonts,
-        None,
-        &b.label,
-        MARGIN,
-        y,
-        lit(!v.on_details && !more),
-        ink,
-    );
-    let mut x = MARGIN + bw + super::BUTTON_GAP;
-    let mut menu_x = MARGIN;
-    if more {
-        menu_x = x;
-        let mw = button_ink(
-            &mut l,
-            fonts,
-            None,
-            REQUEST_MORE,
-            x,
-            y,
-            lit(!v.on_details),
-            1.0,
-        );
-        x += mw + super::BUTTON_GAP;
-    }
-    x += super::morph_button(
-        &mut l,
-        fonts,
-        super::DETAILS,
-        super::OPTIONS,
-        x,
-        y,
-        lit(v.on_details),
-        p,
-    ) + super::BUTTON_GAP;
-    let word = "Not in your library";
-    let ww = fonts.measure(Face::Label, word) + 48.0;
-    let h = 52.0;
-    let (cx, cy) = (x, y + (BUTTON_H - h) * 0.5);
-    l.shapes
-        .push(Shape::new(Kind::Fill, cx, cy, ww, h, h * 0.5).color(grey(0.0, 0.5)));
-    text(
-        &mut l,
-        fonts,
-        Face::Label,
-        word,
-        cx + 24.0,
-        cy + h * 0.5 + 9.0,
-        grey(1.0, 0.9),
-    );
-    // the request's state under the buttons on the title's hero (in the pane once open)
-    let hint = if v.from_hero { 0.0 } else { super::go_out(p) };
-    if hint > 0.0 {
-        let line = fonts.fit(Face::Body, &b.hint, 1500.0);
-        text(
-            &mut l,
-            fonts,
-            Face::Body,
-            &line,
-            MARGIN,
-            y + BUTTON_H + 40.0,
-            grey(1.0, 0.72 * hint),
-        );
-    }
-    if held {
-        dim_since(&mut l, s0, g0, super::come_in(p));
-    }
-    let mut out = vec![l];
     if p > 0.0 {
-        out.push(title_pane(fonts, home, v, &b, panel_top(p), a));
+        out.push(title_pane(fonts, home, v, &row.button, panel_top(p), a));
     }
     // the seasons to request: over the words above the buttons on the title's hero, under
     // them over the pane once open
-    if let Some(pick) = &home.requests.pick {
-        let (_, mh) = super::detail::seasons_size(fonts, pick);
+    if let Some(pick) = home.requests.pick.as_ref().filter(|_| cluster) {
+        let (_, h) = super::detail::seasons_size(fonts, pick);
         let my = if p < 0.5 {
-            y - 16.0 - mh
+            y - LIST_GAP - h
         } else {
-            y + BUTTON_H + 16.0
+            y + BUTTON_H + LIST_GAP
         };
+        let x = row.list_x(fonts);
         out.push(super::detail::seasons_menu(
-            fonts, home, view, pick, menu_x, my, a,
+            fonts, home, view, pick, x, my, a,
         ));
     }
     out

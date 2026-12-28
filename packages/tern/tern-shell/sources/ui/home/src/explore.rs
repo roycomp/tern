@@ -187,6 +187,9 @@ pub struct ExploreDetail {
     /// The focus on the Details button (Options, once open); else on Request (or Request
     /// more).
     pub on_details: bool,
+    /// Opened by OK on a poster whose title Explore's hero showed: that hero comes down to
+    /// this screen's (`crate::layout::film_slide`), as a film's of Movies' Recently added.
+    pub slides: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -493,6 +496,7 @@ impl ExploreDetail {
             from_hero: false,
             open: false,
             on_details: false,
+            slides: false,
         }
     }
 

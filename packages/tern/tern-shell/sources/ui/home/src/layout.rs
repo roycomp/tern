@@ -21,7 +21,8 @@ use tern_api::plane::Transfer;
 use tern_api::library::{self as lib, Kind as Shelf, PictureId};
 
 use crate::home::{
-    Content, ExploreAt, Focus, Home, Item, LEAD_WINDOW, Overlay, PowerItem, ROWS, ShelfState, Tab,
+    Content, ExploreAt, Focus, HeroButton, Home, Item, LEAD_WINDOW, Overlay, PowerItem, ROWS,
+    ShelfState, Tab,
 };
 use crate::library::words;
 use crate::pictures::Pictures;
@@ -310,27 +311,32 @@ pub fn page_scroll(home: &Home) -> f32 {
     }
 }
 
-/// A film's hero from Movies' Recently added (OK on its film, `crate::view::Morph::SlideIn`)
-/// coming down to its place, or (Back, `SlideOut`) going back up into Movies: how far it has
-/// come (0: Movies with the focus on the row, as it was; 1: the film's hero). The hero's
-/// cluster (already the film's: the hero follows the tile the focus rests on) moves as Up
-/// moves it, on Up's own springs (`View::peek`, `View::page`, which the view holds where Up
-/// leaves them while the film's hero shows), the rows with it and on down out of the frame
-/// ([`ROWS_AWAY`], at this pace), the bars fading; nothing comes in from out of the frame
-/// and nothing else cross-fades (the backdrop is the film's all along). None while nothing
-/// slides.
-pub(crate) fn film_slide(home: &Home, view: &View) -> Option<f32> {
-    let s = view.slid();
-    let film = match view.slide_way? {
-        Morph::SlideIn => home.detail.as_ref().is_some_and(|d| d.slides),
-        Morph::SlideOut => matches!(view.sliding_out(), Some((TitleScreen::Film(_), _))),
-        Morph::ToDetail | Morph::ToHero => false,
-    };
-    (film && s < 1.0).then_some(s)
+/// A title's hero opened from the tile the tab's hero followed (a film of Movies' Recently
+/// added, `crate::view::Morph::SlideIn`; an Explore poster's film, or its title not in the
+/// library) coming down to its place, or (Back, `SlideOut`) going back up into the tab: how
+/// far it has come (0: the tab with the focus on the row, as it was; 1: the title's hero).
+/// The hero's cluster (already the title's: the hero follows the tile the focus rests on)
+/// moves as Up moves it, on Up's own springs (`View::peek`, `View::page`, which the view
+/// holds where Up leaves them while the title's hero shows), the rows with it and on down
+/// out of the frame ([`ROWS_AWAY`], at this pace), the bars and Explore's switch fading;
+/// nothing comes in from out of the frame and nothing else cross-fades (the backdrop is the
+/// title's all along). None while nothing slides.
+pub(crate) fn film_slide(view: &View) -> Option<f32> {
+    view.slide_way.map(|_| view.slid()).filter(|s| *s < 1.0)
 }
 
-/// How much further than peeking the rows go as a film's hero from Recently added comes
-/// down: their peeking fifth, and their title above it, out of the frame.
+/// How far below its place (the hero's, [`ROWS_PEEK`] down) the cluster of a title's hero
+/// that slides is: where the tab's hero is, on its springs.
+fn slide_drop(view: &View, slides: bool) -> f32 {
+    if slides {
+        view.peek.value - view.page.value - ROWS_PEEK
+    } else {
+        0.0
+    }
+}
+
+/// How much further than peeking the rows go as a title's hero that slides comes down: their
+/// peeking fifth, and their title above it, out of the frame.
 pub(crate) const ROWS_AWAY: f32 = (TILE_TOP + POSTER_H) * 0.2 + 60.0;
 
 /// How far the rows sit below their place while the focus is above them: only their top
@@ -1185,14 +1191,14 @@ fn button(
     button_ink(layer, fonts, with, word, x, y, focus, 1.0)
 }
 
-/// How bright a button's icon and word are while it can't act (dimmed, as a player list's
-/// item that can't be chosen).
-const DIMMED: f32 = 0.45;
-
 /// A button's width with no icon, at rest.
 fn button_width(fonts: &Fonts, word: &str) -> f32 {
     30.0 + fonts.measure(Face::Label, word) + 30.0
 }
+
+/// How bright a button's icon and word are while it can't act (dimmed, as a player list's
+/// item that can't be chosen).
+const DIMMED: f32 = 0.45;
 
 /// A glass button whose icon and word are drawn at `ink` (1: it acts; [`DIMMED`]: it
 /// can't); its width.
@@ -1849,14 +1855,25 @@ pub(crate) struct HeroShows<'a> {
     pub was: Option<Words<'a>>,
     pub mix: f32,
     pub upcoming_logo: Option<PictureId>,
-    pub play: &'static str,
-    pub playable: bool,
+    pub row: Row,
+    /// The row of the title before, which cross-fades with its words into this one's where
+    /// the two differ (Explore's: a title in the library, one that isn't).
+    pub row_was: Option<Row>,
+}
+
+/// The bubbles under the hero's words.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Row {
+    /// Play (its word) and Details.
+    Play(&'static str),
+    /// A title's not in the library: where its request stands.
+    Ask(explore::TitleRow),
 }
 
 /// A title's screen that holds the hero's cluster as it morphs (opened by the hero's
 /// Details, or going back to it), by what it does with the cluster: a film's carries it to
 /// its top half, its overview opening and its Details becoming Options; an Explore title's
-/// the same, its buttons cross-fading into the screen's (Request); a show's lifts it out of
+/// the same (its row is the hero's own); a show's lifts it out of
 /// the frame's top as it fades, the episodes coming up under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Held {
@@ -1867,25 +1884,17 @@ pub(crate) enum Held {
 
 impl Held {
     /// What `t` does with the hero's cluster.
-    pub(crate) fn of(t: &crate::view::TitleScreen) -> Held {
+    pub(crate) fn of(t: &TitleScreen) -> Held {
         match t {
-            crate::view::TitleScreen::Film(_) => Held::Film,
-            crate::view::TitleScreen::Title(_) => Held::Title,
-            crate::view::TitleScreen::Show(_) => Held::Show,
+            TitleScreen::Film(_) => Held::Film,
+            TitleScreen::Title(_) => Held::Title,
+            TitleScreen::Show(_) => Held::Show,
         }
     }
 }
 
-/// How much of an Explore title's own buttons (Request, and the rest) shows as its details
-/// open from Explore's hero, `p` of the way: they come in over the middle of the way, once
-/// the hero's Play and Details ([`go_out`]) are gone, so the two rows are never drawn over
-/// each other; going back, the same backwards.
-pub(crate) fn come_in(p: f32) -> f32 {
-    smooth(0.35, 0.7, p)
-}
-
-/// How much of the hero's Play and Details shows as an Explore title's details open from
-/// it, `p` of the way: gone over the first third.
+/// How much of the line under an Explore title's buttons shows as its details open, `p` of
+/// the way: gone over the first third (the pane says it).
 pub(crate) fn go_out(p: f32) -> f32 {
     1.0 - smooth(0.0, 0.35, p)
 }
@@ -1948,26 +1957,35 @@ fn hero(
         );
     }
     let (b0, c0) = (layer.shapes.len(), layer.glyphs.len());
-    // Details: Options becoming Details again as a film's screen closes into the card
-    let morph = match held {
-        Some((Held::Film, p)) => 1.0 - p,
-        Some((Held::Title | Held::Show, _)) | None => 1.0,
+    // the title before's row goes with its words, where it isn't the same row
+    let (row, a) = match shows
+        .row_was
+        .as_ref()
+        .filter(|w| **w != shows.row && held.is_none())
+    {
+        Some(w) if shows.mix < 0.5 => (w, 1.0 - 2.0 * shows.mix),
+        Some(_) => (&shows.row, (2.0 * shows.mix - 1.0).min(1.0)),
+        None => (&shows.row, 1.0),
     };
-    hero_buttons(
-        layer,
-        fonts,
-        view,
-        shows.play,
-        shows.playable,
-        dy + lower,
-        morph,
-        picker_on(view, PickerAt::Hero).is_some(),
-    );
-    match held {
-        // an Explore title's buttons come in where these go (the screen draws them)
-        Some((Held::Title, p)) => dim_since(layer, b0, c0, go_out(p)),
-        Some((Held::Show, p)) => dim_since(layer, s0, g0, lifted(p)),
-        Some((Held::Film, _)) | None => {}
+    let by = HERO_BUTTONS + dy + lower;
+    match row {
+        // Details: Options becoming Details again as a film's screen closes into the card
+        Row::Play(play) => hero_buttons(
+            layer,
+            fonts,
+            view,
+            play,
+            by,
+            grow,
+            picker_on(view, PickerAt::Hero).is_some(),
+        ),
+        Row::Ask(r) => explore::title_row(layer, fonts, view, r, by, grow),
+    }
+    if a < 1.0 {
+        dim_since(layer, b0, c0, a);
+    }
+    if let Some((Held::Show, p)) = held {
+        dim_since(layer, s0, g0, lifted(p));
     }
 }
 
@@ -1996,8 +2014,8 @@ pub(crate) fn hero_layer(
                 upcoming_logo: upcoming
                     .and_then(|u| u.artwork.as_deref())
                     .and_then(|w| w.logo),
-                play: home.hero_play().map_or(crate::home::PLAY, |(w, _)| w),
-                playable: true,
+                row: Row::Play(home.hero_play().map_or(crate::home::PLAY, |(w, _)| w)),
+                row_was: None,
             };
             (shows, FADE)
         }
@@ -2031,6 +2049,30 @@ pub(crate) fn hero_layer(
     Some(h)
 }
 
+/// The hero's cluster as the tab shown draws it: a title's screen going back into it holds
+/// it ([`held_closing`]); none while a title's hero that slides comes down, which draws it
+/// itself from where it was.
+fn tab_hero(fonts: &Fonts, home: &Home, view: &View, art: Art) -> Option<Layer> {
+    let coming = film_slide(view).is_some() && view.slide_way == Some(Morph::SlideIn);
+    hero_layer(fonts, home, view, art, held_closing(view)).filter(|_| !coming)
+}
+
+/// How far below their place the rows are: peeking, and further, out of the frame, as a
+/// title's hero that slides comes down.
+fn rows_down(view: &View) -> f32 {
+    view.peek.value + film_slide(view).map_or(0.0, |s| s * ROWS_AWAY)
+}
+
+/// Where the page of the tab shown fades out as it rises: under the bars, or Explore's
+/// switch.
+fn page_fade(home: &Home) -> (f32, f32) {
+    if home.tab == Tab::Explore {
+        explore::PAGE_FADE
+    } else {
+        FADE
+    }
+}
+
 /// The title's screen going back into the hero's cluster, holding it, and how far open it
 /// still is.
 pub(crate) fn held_closing(view: &View) -> Option<(Held, f32)> {
@@ -2045,45 +2087,39 @@ pub(crate) fn play_word(item: Option<&lib::Item>) -> &'static str {
     }
 }
 
-/// The hero's two buttons, `dy` below their place: Play (its word `play`, dimmed unless
-/// `playable`; left out when `unfolded`, the film's versions drawing it as they unfold from
-/// it) and Details (`morph` of the way from Options: 1, Details).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn hero_buttons(
+/// How far the title's button `b` has the focus: the hero's, and the same bubble on a
+/// title's screen.
+fn lit(view: &View, b: HeroButton) -> f32 {
+    view.hero[b.index()].value
+}
+
+/// The two buttons of a title in the library, their top at `by`: Play (its word `play`;
+/// left out when `unfolded`, the film's versions drawing it as they unfold from it) and
+/// Details, `p` of the way to the Options it is on its film's details.
+fn hero_buttons(
     layer: &mut Layer,
     fonts: &Fonts,
     view: &View,
     play: &str,
-    playable: bool,
-    dy: f32,
-    morph: f32,
+    by: f32,
+    p: f32,
     unfolded: bool,
 ) {
-    let by = HERO_BUTTONS + dy;
-    let ink = if playable { 1.0 } else { DIMMED };
     let w = if unfolded {
         versions::play_width(fonts, play)
     } else {
-        button_ink(
-            layer,
-            fonts,
-            Some(Icon::Play),
-            play,
-            MARGIN,
-            by,
-            view.hero[0].value,
-            ink,
-        )
+        let on = lit(view, HeroButton::Play);
+        button(layer, fonts, Some(Icon::Play), play, MARGIN, by, on)
     };
     morph_button(
         layer,
         fonts,
-        OPTIONS,
         DETAILS,
+        OPTIONS,
         MARGIN + w + BUTTON_GAP,
         by,
-        view.hero[1].value,
-        morph,
+        lit(view, HeroButton::Details),
+        p,
     );
 }
 
@@ -2281,12 +2317,7 @@ fn shelf(
     }
     // the hero in a layer of its own: held, with the focus on it, through the change to
     // the screen its Details opens, which draws it in the same place
-    // (a film's hero coming down from Recently added draws its own: the film's screen's)
-    let coming = film_slide(home, view).is_some() && view.slide_way == Some(Morph::SlideIn);
-    let mut held: Vec<Layer> = hero_layer(fonts, home, view, art, held_closing(view))
-        .filter(|_| !coming)
-        .into_iter()
-        .collect();
+    let mut held: Vec<Layer> = tab_hero(fonts, home, view, art).into_iter().collect();
     held.extend(hero_picker(fonts, view));
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
@@ -2298,8 +2329,7 @@ fn shelf(
         | Focus::Search => None,
     };
     let tops = row_tops(&c.rows);
-    // (going down out of the frame as a film's hero from Recently added comes down)
-    let peek = view.peek.value + film_slide(home, view).map_or(0.0, |s| s * ROWS_AWAY);
+    let peek = rows_down(view);
     // what scrolls with the rows in layers of their own ("Top rated"'s chooser)
     let mut riders = Vec::new();
     // the row the page is at: the focused one, else the first (peeking, or the focus above)
@@ -2765,9 +2795,9 @@ pub fn scene_with(
         fade: Some(FADE),
         ..Layer::new()
     };
-    // a film's hero from Recently added coming down to its place (and Back): Movies' page
-    // stays, its rows going down out of the frame, its bars fading
-    let slide = film_slide(home, view);
+    // a title's hero that slides coming down to its place (and Back): the tab's page stays,
+    // its rows going down out of the frame, its bars fading
+    let slide = film_slide(view);
     let d = if slide.is_some() { 0.0 } else { d };
     content.alpha = (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d) * (1.0 - c);
     // the content slides up a little as it comes in (a tab, Explore's half: not its switch,
@@ -2798,6 +2828,7 @@ pub fn scene_with(
             // the page fades out before it reaches the switch
             content.fade = Some(explore::PAGE_FADE);
             fixed.push(explore::switch(fonts, home, view));
+            fixed.extend(explore::hero_seasons(fonts, home, view));
             let over = (1.0 - b) * (1.0 - a) * (1.0 - d) * (1.0 - c);
             background = explore::backdrop(home, view, art, over);
         }
@@ -2827,19 +2858,18 @@ pub fn scene_with(
     if c > 0.0 && d <= 0.0 {
         background.extend(collection::backdrop(home, view, art, c));
     }
-    // (sliding, the film's over Movies' hero's, which is the same film's)
-    if let Some(v) = home.detail.as_ref()
-        && let Some(id) = backdrop_of(Some(&v.item))
-    {
+    // (sliding, the title's over the tab's hero's, which is the same title's)
+    let own = match (&home.detail, &home.explore_detail) {
+        (Some(v), _) => backdrop_of(Some(&v.item)),
+        (None, Some(v)) => v.item.backdrop,
+        (None, None) => match view.sliding_out() {
+            Some((TitleScreen::Film(v), _)) => backdrop_of(Some(&v.item)),
+            Some((TitleScreen::Title(v), _)) => v.item.backdrop,
+            Some((TitleScreen::Show(_), _)) | None => None,
+        },
+    };
+    if let Some(id) = own {
         background.push(backdrop(id, backdrop_fade(art, id) * slide.unwrap_or(1.0)));
-    }
-    if let (Some(s), Some((TitleScreen::Film(v), _))) = (slide, view.sliding_out())
-        && let Some(id) = backdrop_of(Some(&v.item))
-    {
-        background.push(backdrop(id, backdrop_fade(art, id) * s));
-    }
-    if let Some(id) = home.explore_detail.as_ref().and_then(|v| v.item.backdrop) {
-        background.push(backdrop(id, backdrop_fade(art, id)));
     }
     // a show's bar of seasons takes the place of Home's bars
     let mut top = Layer {
@@ -2873,20 +2903,20 @@ pub fn scene_with(
     if c > 0.0 {
         layers.extend(collection::layers(fonts, home, view, art, c * (1.0 - d)));
     }
-    if slide.is_some() && home.detail.is_some() {
-        layers.extend(detail::layers(fonts, home, view, art, 1.0));
-    }
-    if d > 0.0 {
-        layers.extend(detail::layers(fonts, home, view, art, d));
-        layers.extend(explore::detail_layers(fonts, home, view, art, d));
-    }
+    // (sliding too, their cluster coming down; nothing of them on the way back)
+    layers.extend(detail::layers(fonts, home, view, art, 1.0));
+    layers.extend(explore::detail_layers(fonts, home, view, art, 1.0));
     // a title's screen going back (Back from it): its lower part going down out of the
     // frame, its cluster to the hero's place (the hero's own, held, draws it there)
     if let Some((t, p)) = view.closing() {
         let cluster = !view.morph_held;
         layers.extend(match t {
-            TitleScreen::Film(v) => detail::screen(fonts, home, art, v, p, 1.0, cluster, 0.0, None),
-            TitleScreen::Title(v) => explore::title_screen(fonts, home, view, art, v, p, 1.0),
+            TitleScreen::Film(v) => {
+                detail::screen(fonts, home, view, art, v, p, 1.0, cluster, 0.0, None)
+            }
+            TitleScreen::Title(v) => {
+                explore::title_screen(fonts, home, view, art, v, p, 1.0, cluster, 0.0)
+            }
             TitleScreen::Show(v) => show::screen(fonts, home, view, art, v, p, 1.0, false),
         });
     }

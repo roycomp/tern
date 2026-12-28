@@ -305,21 +305,21 @@ fn the_hero_s_buttons_play_and_open_what_the_library_has_and_say_what_it_hasn_t(
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(2)));
     press(&mut h, &[Key::Back]);
     assert_eq!(h.focus, DETAILS);
-    // the hero a film the library hasn't: Play dimmed, OK on it says so; Details its screen
+    // the hero a film the library hasn't: Request first (`explore_hero_tests`), the Play key
+    // saying so; Details its screen
     press(&mut h, &[Key::Down, Key::Right]);
     h.tick(NOW);
     h.tick(NOW + HERO_FOLLOWS_AFTER);
     assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(101));
     press(&mut h, &[Key::Up]);
     assert_eq!(h.focus, PLAY);
-    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(press(&mut h, &[Key::Play]).is_empty());
     assert!(h.playing.is_none());
     assert!(
         h.toast
             .as_ref()
             .is_some_and(|t| t.text == "Explored 101 isn't in your library")
     );
-    assert!(press(&mut h, &[Key::Play]).is_empty());
     let a = press(&mut h, &[Key::Right, Key::Select]);
     assert_eq!(a, vec![Action::AskExploreDetails(Kind::Films, 101)]);
     assert_eq!(h.explore_detail.as_ref().map(|d| d.item.tmdb_id), Some(101));

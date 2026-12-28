@@ -213,6 +213,7 @@ fn playing(h: &mut Home) {
 mod bars;
 mod bubbles;
 mod chapters;
+mod explore_hero;
 mod online;
 
 /// White fills a bar's part done is drawn with, by width.
@@ -1193,8 +1194,7 @@ fn play_ink(scene: &Scene, f: &Fonts) -> Option<f32> {
 }
 
 #[test]
-fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_stays_under_the_quad_bar()
-{
+fn explore_s_hero_offers_request_for_a_title_not_in_the_library_and_its_switch_stays_put() {
     use tern_api::library::{Explore, ExploreItem, ExploreList, ItemId, Ratings};
     let f = fonts();
     let mut h = home(10);
@@ -1227,8 +1227,11 @@ fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_stays_
     h.key(Key::Down, false, NOW);
     assert_eq!(h.focus, Focus::Hero(crate::home::HeroButton::Play));
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    let ink = play_ink(&s, &f).expect("Play drawn");
-    assert!((ink - 0.45).abs() < 0.01, "dimmed: {ink}");
+    assert!(play_ink(&s, &f).is_none(), "nothing to play");
+    let words = said(&h, &f);
+    for w in ["Request", "Details", "Not in your library"] {
+        assert!(words.iter().any(|x| x == w), "{w}: {words:?}");
+    }
     // the switch: its own layer, held through a change of half, above the hero's words
     let switch = s
         .layers
@@ -1741,6 +1744,14 @@ fn a_title_not_in_the_library_draws_request_its_state_and_its_line_inside_the_fr
         in_library: None,
     };
     h.explore_detail = Some(crate::explore::ExploreDetail::open(film));
+    h.tick(NOW);
+    h.arr_title_state(
+        Shelf::Films,
+        910_001,
+        Ok(tern_api::library::TitleState::NotThere),
+        Vec::new(),
+        NOW,
+    );
     let has = |h: &Home, want: &str| said(h, &f).iter().any(|w| w == want);
     assert!(has(&h, "Request"));
     assert!(has(&h, "Not in your library"));

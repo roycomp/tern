@@ -4,18 +4,20 @@
 //! Requests to the user's own Radarr (films) and Sonarr (shows), as decisions, no drawing
 //! (docs/decisions/0015-requests-to-radarr-and-sonarr.md; docs/ui/design.md, "Radarr and Sonarr").
 //!
-//! A title not in the library (an Explore title's screen, a TMDB search result's: the "Not in
-//! your library" screen) has a Request button where Play would be, showing the title's state on
-//! its instance as the instance says it (`LibraryRequest::ArrTitleState`, [`Requests`]): asked
-//! when the screen shows, again every [`DOWNLOAD_EVERY`] while a download shows, after a
-//! request's answer, on the core's news of the title (taken out, a file imported) and
-//! [`BUSY_AGAIN`] after a busy core; never while the screen doesn't show. Not there: Request
-//! (OK asks the core, `LibraryRequest::RequestTitle`; "Requesting…" while its answer is on its
-//! way, taking no OK). Wanted, downloading, downloaded, not monitored: said, inactive
-//! ([`state_button`]). An instance that can't answer, or a request that failed: Request, the
-//! line under it saying why, in plain words ([`error`]). Nothing is kept of a title once its
-//! screen closes but a request still under way. The core cleans an instance's own message
-//! before Home shows it; a key is never shown.
+//! A title not in the library (Explore's hero, an Explore title's screen, a TMDB search
+//! result's: the "Not in your library" screen) has a Request button where Play would be,
+//! showing the title's state on its instance as the instance says it
+//! (`LibraryRequest::ArrTitleState`, [`Requests`]): asked when the screen shows (Explore's
+//! hero: once it has settled on the title, `crate::home::ASKS_AFTER`), again every
+//! [`DOWNLOAD_EVERY`] while a download shows, after a request's answer, on the core's news of
+//! the title (taken out, a file imported) and [`BUSY_AGAIN`] after a busy core; never while
+//! it doesn't show. Not there: Request (OK asks the core, `LibraryRequest::RequestTitle`;
+//! "Requesting…" while its answer is on its way, taking no OK). Wanted, downloading,
+//! downloaded, not monitored: said, inactive ([`state_button`]). Not answered yet: Request,
+//! taking no OK for [`ANSWER_WAIT`]. An instance that can't answer, or a request that failed:
+//! Request, the line under it saying why, in plain words ([`error`]). What was last answered
+//! of a title is kept for the session and shows until the next answer. The core cleans an
+//! instance's own message before Home shows it; a key is never shown.
 //!
 //! A show is asked by its seasons ([`crate::seasons`]): its Request opens the list of them
 //! (Sonarr's, or TMDB's while Sonarr hasn't it; `RequestSeasons`), and a show Sonarr has with
@@ -152,6 +154,12 @@ pub const DOWNLOAD_EVERY: Duration = Duration::from_secs(5);
 /// How long after a busy core (another request under way) a title's state, or an instance's
 /// choices, are asked again.
 pub const BUSY_AGAIN: Duration = Duration::from_secs(2);
+/// How long a title's first answer is waited for before its Request can be asked all the same.
+pub const ANSWER_WAIT: Duration = Duration::from_millis(1500);
+/// How long one title's question waits at most for another's answer.
+pub const TURN: Duration = Duration::from_secs(3);
+/// How many titles' last answers are kept.
+const KEPT: usize = 100;
 
 /// The Request button as it shows: its word, whether OK acts on it, the line under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,8 +289,7 @@ fn busy(e: &RequestError) -> bool {
     matches!(e, RequestError::Busy | RequestError::Backlog)
 }
 
-/// The title whose "Not in your library" screen is open: its state on its instance, as last
-/// answered, and when it is asked next.
+/// A title's state on its instance, as last answered this session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Watch {
     kind: Kind,
@@ -291,93 +298,120 @@ struct Watch {
     state: Option<Result<TitleState, RequestError>>,
     /// A request's answer, shown until the instance's state comes.
     outcome: Option<RequestOutcome>,
-    /// A request that failed, shown until another is made (or the state says it's there).
+    /// A request that failed, shown until another is made (or the state says it's there), or
+    /// the title is left.
     failed: Option<RequestError>,
-    /// Asked, not answered yet.
-    asking: bool,
+    /// Asked, not answered yet: when.
+    asked: Option<Duration>,
     /// Asked to be asked again while an answer was on its way: once it comes.
     again: bool,
     /// When it is asked next; none: only on news.
     next: Option<Duration>,
+    /// Since when it shows with nothing known of it.
+    since: Option<Duration>,
+    /// Its answer was waited for long enough ([`ANSWER_WAIT`]): its Request can be asked.
+    waited: bool,
     /// A show's seasons on Sonarr (TMDB's while Sonarr hasn't it), as last answered.
     seasons: Vec<ArrSeason>,
 }
 
-/// Requests under way, and the state of the title whose screen is open
-/// (docs/ui/design.md, "Radarr and Sonarr"). Nothing is remembered of a title once its
-/// screen closes but a request still under way: the instance says the rest.
+/// Requests under way, and the states of the titles shown (docs/ui/design.md, "Radarr and
+/// Sonarr"): the title whose screen is open, or which Explore's hero shows, is followed; what
+/// was last answered of the others is kept for the session (the last [`KEPT`]), shown at
+/// once when they show again, until the instance's new answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Requests {
     /// Titles asked of their instance (`RequestTitle`), not answered yet.
     pending: HashSet<(Kind, u64)>,
-    watch: Option<Watch>,
-    /// The seasons to request, open over the watched show's screen.
+    /// The titles followed this session, the last one last.
+    titles: Vec<Watch>,
+    /// The title followed now: it shows.
+    shown: Option<(Kind, u64)>,
+    /// Its screen was opened: asked at once, whatever else is on its way.
+    at_once: bool,
+    /// The seasons to request, open over the title shown.
     pub pick: Option<SeasonPicker>,
 }
 
 impl Requests {
-    /// A title's screen opened: its state asked at once (once showing, [`Requests::poll`]).
+    /// A title's screen opened: its state asked at once (once showing, [`Requests::poll`]),
+    /// unless it was followed already. What is known of it stays.
     pub fn open(&mut self, kind: Kind, tmdb: u64) {
-        self.watch = Some(Watch {
-            kind,
-            tmdb,
-            state: None,
-            outcome: None,
-            failed: None,
-            asking: false,
-            again: false,
-            next: Some(Duration::ZERO),
-            seasons: Vec::new(),
-        });
+        self.show(kind, tmdb);
+        self.at_once = true;
         self.pick = None;
     }
 
-    /// The title whose screen is open now, if any: followed from its opening (a title
-    /// already followed keeps its state), forgotten once none is.
+    /// The title that shows now, if any: followed from then on (one already followed goes
+    /// on as it is), no longer once none does.
     pub fn follow(&mut self, shown: Option<(Kind, u64)>) {
         match shown {
-            None => self.watch = None,
-            Some((k, t))
-                if self
-                    .watch
-                    .as_ref()
-                    .is_some_and(|w| (w.kind, w.tmdb) == (k, t)) => {}
-            Some((k, t)) => self.open(k, t),
+            None => self.close(),
+            Some((k, t)) if self.shown != Some((k, t)) => {
+                self.show(k, t);
+                self.at_once = false;
+                self.pick = None;
+            }
+            Some(_) => {}
         }
     }
 
-    /// Its screen closed: nothing more is asked, a late answer is dropped.
+    fn show(&mut self, kind: Kind, tmdb: u64) {
+        if self.shown == Some((kind, tmdb)) {
+            return;
+        }
+        self.shown = Some((kind, tmdb));
+        let at = self.titles.iter().position(|w| w.is(kind, tmdb));
+        let mut w = match at {
+            Some(i) => self.titles.remove(i),
+            None => Watch::new(kind, tmdb),
+        };
+        w.failed = None;
+        w.asked = None;
+        w.again = false;
+        w.since = None;
+        w.next = Some(Duration::ZERO);
+        if self.titles.len() >= KEPT {
+            self.titles.remove(0);
+        }
+        self.titles.push(w);
+    }
+
+    /// The title followed now.
+    pub fn followed(&self) -> Option<(Kind, u64)> {
+        self.shown
+    }
+
+    /// Nothing shows: nothing more is asked. What was answered stays, and an answer still on
+    /// its way is kept too.
     pub fn close(&mut self) {
-        self.watch = None;
+        self.shown = None;
         self.pick = None;
+    }
+
+    /// Whether a request of the title is on its way.
+    pub fn requesting(&self, kind: Kind, tmdb: u64) -> bool {
+        self.pending.contains(&(kind, tmdb))
     }
 
     /// Whether a show's screen offers Request more: Sonarr has the show, some season of it
     /// isn't all there, and no request of it is on its way.
     pub fn more(&self, kind: Kind, tmdb: u64) -> bool {
         kind == Kind::Shows
-            && !self.pending.contains(&(kind, tmdb))
-            && self
-                .watch
-                .as_ref()
-                .filter(|w| (w.kind, w.tmdb) == (kind, tmdb))
-                .is_some_and(|w| {
-                    matches!(&w.state, Some(Ok(s)) if *s != TitleState::NotThere)
-                        && w.seasons.iter().any(|s| !s.complete)
-                })
+            && !self.requesting(kind, tmdb)
+            && self.of(kind, tmdb).is_some_and(|w| {
+                matches!(&w.state, Some(Ok(s)) if *s != TitleState::NotThere)
+                    && w.seasons.iter().any(|s| !s.complete)
+            })
     }
 
     /// OK on a show's Request (`more`: on its Request more): its seasons to choose from open,
     /// if they are known (whether they did; a show whose seasons aren't is asked whole).
     pub fn open_pick(&mut self, kind: Kind, tmdb: u64, more: bool) -> bool {
-        if kind != Kind::Shows || self.pending.contains(&(kind, tmdb)) {
+        if kind != Kind::Shows || self.requesting(kind, tmdb) || self.shown != Some((kind, tmdb)) {
             return false;
         }
-        let Some(w) = self
-            .watch
-            .as_ref()
-            .filter(|w| (w.kind, w.tmdb) == (kind, tmdb))
-        else {
+        let Some(w) = self.of(kind, tmdb) else {
             return false;
         };
         self.pick = SeasonPicker::new(&w.seasons, more);
@@ -396,9 +430,9 @@ impl Requests {
             }
             PickerOut::Chose(seasons) => {
                 self.pick = None;
-                let tmdb = self.watch.as_ref().map(|w| w.tmdb)?;
+                let (_, tmdb) = self.shown?;
                 self.pending.insert((Kind::Shows, tmdb));
-                if let Some(w) = self.watched(Kind::Shows, tmdb) {
+                if let Some(w) = self.of_mut(Kind::Shows, tmdb) {
                     w.failed = None;
                 }
                 Some((tmdb, seasons))
@@ -406,17 +440,21 @@ impl Requests {
         }
     }
 
-    fn watched(&mut self, kind: Kind, tmdb: u64) -> Option<&mut Watch> {
-        self.watch
-            .as_mut()
-            .filter(|w| (w.kind, w.tmdb) == (kind, tmdb))
+    fn of(&self, kind: Kind, tmdb: u64) -> Option<&Watch> {
+        self.titles.iter().rev().find(|w| w.is(kind, tmdb))
     }
 
-    /// The button of a title, as it stands.
+    fn of_mut(&mut self, kind: Kind, tmdb: u64) -> Option<&mut Watch> {
+        self.titles.iter_mut().rev().find(|w| w.is(kind, tmdb))
+    }
+
+    /// The button of a title, as it stands: with nothing known of it yet, Request, taking no
+    /// OK until its instance answered (or [`ANSWER_WAIT`] went by), so it never offers what
+    /// is about to read "Requested".
     pub fn button(&self, kind: Kind, tmdb: u64) -> Button {
         let arr = Arr::of(kind);
         let n = arr.name();
-        if self.pending.contains(&(kind, tmdb)) {
+        if self.requesting(kind, tmdb) {
             return Button {
                 label: REQUESTING.to_string(),
                 active: false,
@@ -428,12 +466,11 @@ impl Requests {
             active: true,
             hint,
         };
-        let Some(w) = self
-            .watch
-            .as_ref()
-            .filter(|w| (w.kind, w.tmdb) == (kind, tmdb))
-        else {
-            return state_button(kind, &TitleState::NotThere);
+        let Some(w) = self.of(kind, tmdb).filter(|w| w.known() || w.waited) else {
+            return Button {
+                active: false,
+                ..state_button(kind, &TitleState::NotThere)
+            };
         };
         match (&w.state, &w.outcome, &w.failed) {
             (Some(Ok(s)), _, _) if *s != TitleState::NotThere => state_button(kind, s),
@@ -452,7 +489,7 @@ impl Requests {
             (_, None, Some(e)) => again(error(arr, e)),
             (Some(Err(e)), None, None) => again(error(arr, e)),
             (Some(Ok(s)), None, None) => state_button(kind, s),
-            // not answered yet: Request all the same (an instance that has it says so)
+            // waited for long enough: Request all the same (an instance that has it says so)
             (None, None, None) => state_button(kind, &TitleState::NotThere),
         }
     }
@@ -464,14 +501,14 @@ impl Requests {
             return false;
         }
         self.pending.insert((kind, tmdb));
-        if let Some(w) = self.watched(kind, tmdb) {
+        if let Some(w) = self.of_mut(kind, tmdb) {
             w.failed = None;
         }
         true
     }
 
     /// The core's answer to a request: whether it was waited for. Carried out, the title's
-    /// state is asked again (its screen open).
+    /// state is asked again (while it shows).
     pub fn answered(
         &mut self,
         kind: Kind,
@@ -481,7 +518,7 @@ impl Requests {
         if !self.pending.remove(&(kind, tmdb)) {
             return false;
         }
-        if let Some(w) = self.watched(kind, tmdb) {
+        if let Some(w) = self.of_mut(kind, tmdb) {
             match result {
                 Ok(o) => {
                     w.outcome = Some(o);
@@ -495,27 +532,67 @@ impl Requests {
         true
     }
 
-    /// The time moved on, the screen showing or not: the title to ask its state of now.
+    /// The time moved on, the title followed showing or not: the title to ask its state of
+    /// now. One at a time: another's answer still on its way is waited for ([`TURN`] at
+    /// most), unless the title's screen was opened.
     pub fn poll(&mut self, showing: bool, now: Duration) -> Option<(Kind, u64)> {
-        let w = self.watch.as_mut()?;
-        if !showing || w.asking || w.next.is_none_or(|at| now < at) {
+        let (kind, tmdb) = self.shown.filter(|_| showing)?;
+        if self.busy_until().is_some_and(|at| now < at) {
             return None;
         }
-        w.asking = true;
+        let w = self.of_mut(kind, tmdb)?;
+        if w.asked.is_some() || w.next.is_none_or(|at| now < at) {
+            return None;
+        }
+        w.asked = Some(now);
         w.next = None;
-        Some((w.kind, w.tmdb))
+        Some((kind, tmdb))
     }
 
-    /// When a title's state is asked next (its screen showing).
+    /// Until when the title followed waits for another's answer.
+    fn busy_until(&self) -> Option<Duration> {
+        if self.at_once {
+            return None;
+        }
+        self.titles
+            .iter()
+            .filter(|w| Some((w.kind, w.tmdb)) != self.shown)
+            .filter_map(|w| w.asked)
+            .max()
+            .map(|at| at + TURN)
+    }
+
+    /// The time moved on, the title followed showing or not: whether its button changed, its
+    /// answer waited for long enough.
+    pub fn wait(&mut self, showing: bool, now: Duration) -> bool {
+        let Some((kind, tmdb)) = self.shown.filter(|_| showing) else {
+            return false;
+        };
+        let Some(w) = self.of_mut(kind, tmdb).filter(|w| w.unanswered()) else {
+            return false;
+        };
+        let since = *w.since.get_or_insert(now);
+        w.waited = now >= since + ANSWER_WAIT;
+        w.waited
+    }
+
+    /// When the title followed is asked next, or its answer was waited for long enough.
     pub fn deadline(&self) -> Option<Duration> {
-        self.watch
-            .as_ref()
-            .filter(|w| !w.asking)
-            .and_then(|w| w.next)
+        let (kind, tmdb) = self.shown?;
+        let w = self.of(kind, tmdb)?;
+        let ask = w
+            .next
+            .filter(|_| w.asked.is_none())
+            .map(|at| self.busy_until().map_or(at, |b| at.max(b)));
+        let wait = w
+            .since
+            .filter(|_| w.unanswered())
+            .map(|at| at + ANSWER_WAIT);
+        [ask, wait].into_iter().flatten().min()
     }
 
     /// A title's state, as its instance answered (a busy core: asked again shortly): whether
-    /// its screen's button changed (the same answer again draws nothing).
+    /// its button changed (the same answer again draws nothing).
     pub fn state(
         &mut self,
         kind: Kind,
@@ -524,37 +601,40 @@ impl Requests {
         seasons: Vec<ArrSeason>,
         now: Duration,
     ) -> bool {
-        if !self.watched(kind, tmdb).is_some_and(|w| w.asking) {
-            return false;
-        }
         let before = (self.button(kind, tmdb), self.more(kind, tmdb));
-        let seasons_before = self.watch.as_ref().map(|w| w.seasons.clone());
-        let Some(w) = self.watched(kind, tmdb) else {
+        let Some(w) = self.of_mut(kind, tmdb).filter(|w| w.asked.is_some()) else {
             return false;
         };
-        w.asking = false;
+        w.asked = None;
+        let again = std::mem::take(&mut w.again);
+        let mut listed = false;
         if let Err(e) = &result
             && busy(e)
         {
             w.next = Some(now + BUSY_AGAIN);
+        } else if again && w.outcome.is_some() && matches!(result, Ok(TitleState::NotThere)) {
+            // asked before the request was carried out: its outcome stands till the next
         } else {
             let downloading = matches!(result, Ok(TitleState::Downloading { .. }));
             w.next = downloading.then_some(now + DOWNLOAD_EVERY);
             w.state = Some(result);
             w.outcome = None;
+            listed = w.seasons != seasons;
             w.seasons = seasons;
         }
-        if std::mem::take(&mut w.again) {
+        if again {
             w.next = Some(now);
         }
-        (self.button(kind, tmdb), self.more(kind, tmdb)) != before
-            || self.watch.as_ref().map(|w| &w.seasons) != seasons_before.as_ref()
+        listed || (self.button(kind, tmdb), self.more(kind, tmdb)) != before
     }
 
     /// The core says a title's state changed on its instance (taken out, a file imported):
-    /// asked again if its screen is open.
+    /// asked again if it shows (one that doesn't is when it does).
     pub fn news(&mut self, kind: Kind, tmdb: u64) -> bool {
-        match self.watched(kind, tmdb) {
+        if self.shown != Some((kind, tmdb)) {
+            return false;
+        }
+        match self.of_mut(kind, tmdb) {
             Some(w) => {
                 w.refresh();
                 true
@@ -565,9 +645,39 @@ impl Requests {
 }
 
 impl Watch {
+    fn new(kind: Kind, tmdb: u64) -> Watch {
+        Watch {
+            kind,
+            tmdb,
+            state: None,
+            outcome: None,
+            failed: None,
+            asked: None,
+            again: false,
+            next: None,
+            since: None,
+            waited: false,
+            seasons: Vec::new(),
+        }
+    }
+
+    fn is(&self, kind: Kind, tmdb: u64) -> bool {
+        (self.kind, self.tmdb) == (kind, tmdb)
+    }
+
+    /// Whether anything was answered of it.
+    fn known(&self) -> bool {
+        self.state.is_some() || self.outcome.is_some() || self.failed.is_some()
+    }
+
+    /// Whether its first answer is still waited for.
+    fn unanswered(&self) -> bool {
+        !self.known() && !self.waited
+    }
+
     /// Ask again at once (after the answer on its way, if any).
     fn refresh(&mut self) {
-        if self.asking {
+        if self.asked.is_some() {
             self.again = true;
         } else {
             self.next = Some(Duration::ZERO);
@@ -1465,10 +1575,11 @@ mod tests {
             assert_eq!(b.hint, film);
             assert_eq!(shown(Kind::Shows, Err(e)).hint, show);
         }
+        // nothing known yet: Request, taking no OK
         let b = Requests::default().button(Kind::Films, 1);
         assert_eq!(
             (b.label.as_str(), b.active, b.hint.as_str()),
-            (REQUEST, true, "Asks Radarr to add this film")
+            (REQUEST, false, "Asks Radarr to add this film")
         );
     }
 
@@ -1569,16 +1680,14 @@ mod tests {
     fn a_title_is_asked_once_at_a_time_and_not_while_its_instance_has_it() {
         let mut r = Requests::default();
         r.open(Kind::Films, 1);
-        assert!(
-            r.button(Kind::Films, 1).active,
-            "before the instance answers too"
-        );
+        assert!(!r.ask(Kind::Films, 1), "not before the instance answers");
         assert_eq!(r.poll(true, S), Some((Kind::Films, 1)));
         r.state(Kind::Films, 1, Ok(TitleState::NotThere), Vec::new(), S);
         assert!(r.ask(Kind::Films, 1));
         assert!(!r.ask(Kind::Films, 1), "blocked while pending");
-        // another title, or the same id as a show, is its own
-        assert!(r.ask(Kind::Shows, 1));
+        // the same id as a show is its own
+        assert!(!r.requesting(Kind::Shows, 1));
+        assert!(!r.answered(Kind::Shows, 1, Ok(RequestOutcome::Added)));
         assert!(r.answered(Kind::Films, 1, Err(RequestError::Busy)));
         assert!(
             !r.answered(Kind::Films, 1, Ok(RequestOutcome::Added)),
@@ -1641,12 +1750,72 @@ mod tests {
         assert!(!r.state(Kind::Shows, 7, Ok(TitleState::Wanted), Vec::new(), t));
         assert!(!r.state(Kind::Films, 7, Ok(TitleState::Wanted), Vec::new(), t));
         assert_eq!(r.button(Kind::Shows, 7).label, "Downloading 10%");
-        // the same title followed keeps its state; another, or none, starts over
+        // the same title followed goes on as it is; none: nothing is asked
         r.follow(Some((Kind::Shows, 7)));
         assert_eq!(r.button(Kind::Shows, 7).label, "Downloading 10%");
+        assert_eq!(r.poll(true, again), None);
         r.follow(None);
         assert_eq!(r.deadline(), None);
         assert_eq!(r.poll(true, t + 60 * S), None);
+        // followed again: what was last answered shows, and it is asked anew
+        r.follow(Some((Kind::Shows, 7)));
+        assert_eq!(r.button(Kind::Shows, 7).label, "Downloading 10%");
+        assert_eq!(r.poll(true, t + 60 * S), Some((Kind::Shows, 7)));
+    }
+
+    #[test]
+    fn a_first_answer_is_waited_for_a_while_and_one_title_waits_for_another_s() {
+        let mut r = Requests::default();
+        r.follow(Some((Kind::Films, 1)));
+        assert_eq!(r.poll(true, S), Some((Kind::Films, 1)));
+        assert!(!r.wait(true, S), "the wait begins");
+        assert_eq!(r.deadline(), Some(S + ANSWER_WAIT));
+        assert!(!r.button(Kind::Films, 1).active);
+        assert!(r.wait(true, S + ANSWER_WAIT));
+        assert!(r.button(Kind::Films, 1).active);
+        assert!(!r.wait(true, 2 * S + ANSWER_WAIT), "once");
+        assert_eq!(r.deadline(), None);
+        // the next title's question after that answer, or [`TURN`]
+        r.follow(Some((Kind::Films, 2)));
+        assert_eq!(r.poll(true, 2 * S), None);
+        assert_eq!(r.deadline(), Some(S + TURN));
+        assert_eq!(r.poll(true, S + TURN), Some((Kind::Films, 2)));
+        // the first one's answer, late: kept, not lost
+        r.state(Kind::Films, 1, Ok(TitleState::Wanted), Vec::new(), 5 * S);
+        assert_eq!(r.button(Kind::Films, 1).label, REQUESTED);
+        // a title's screen opened doesn't wait
+        r.open(Kind::Films, 3);
+        assert_eq!(r.poll(true, 5 * S), Some((Kind::Films, 3)));
+    }
+
+    #[test]
+    fn an_answer_from_before_the_request_doesn_t_undo_it() {
+        let mut r = Requests::default();
+        r.open(Kind::Films, 1);
+        r.poll(true, S);
+        r.state(Kind::Films, 1, Ok(TitleState::NotThere), Vec::new(), S);
+        // asked again (news), and a request carried out before that answer comes
+        r.news(Kind::Films, 1);
+        assert_eq!(r.poll(true, S), Some((Kind::Films, 1)));
+        assert!(r.ask(Kind::Films, 1));
+        assert!(r.answered(Kind::Films, 1, Ok(RequestOutcome::Added)));
+        r.state(Kind::Films, 1, Ok(TitleState::NotThere), Vec::new(), S);
+        assert_eq!(r.button(Kind::Films, 1).label, REQUESTED);
+        assert_eq!(r.poll(true, S), Some((Kind::Films, 1)), "asked anew");
+    }
+
+    #[test]
+    fn the_states_kept_are_bounded() {
+        let mut r = Requests::default();
+        for t in 0..3 * KEPT as u64 {
+            r.follow(Some((Kind::Films, t)));
+            r.poll(true, S + TURN * t as u32);
+            r.state(Kind::Films, t, Ok(TitleState::Wanted), Vec::new(), S);
+        }
+        assert_eq!(r.titles.len(), KEPT);
+        let last = 3 * KEPT as u64 - 1;
+        assert_eq!(r.button(Kind::Films, last).label, REQUESTED);
+        assert_eq!(r.button(Kind::Films, 0).label, REQUEST);
     }
 
     #[test]

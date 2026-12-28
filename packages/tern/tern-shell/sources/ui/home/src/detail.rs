@@ -84,9 +84,9 @@ pub struct DetailView {
     /// Details), opened by a hero's Details it is open at once. Its second button reads
     /// Details while it is shut, Options while it is open.
     pub open: bool,
-    /// Opened from Movies' Recently added: the title's hero slides in from below the frame
-    /// as it opens and back down out of it on Back (`crate::view::Morph::SlideIn`); from
-    /// anywhere else it cross-fades.
+    /// Opened by OK on a tile of Movies' Recently added or on an Explore poster, whose title
+    /// the hero showed: that hero comes down to the film's as the screen opens and goes back
+    /// up on Back (`crate::layout::film_slide`); from anywhere else it cross-fades.
     pub slides: bool,
     /// The file as the core read it; none until it is asked (as the screen opens).
     pub file: Option<FileState>,

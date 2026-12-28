@@ -256,8 +256,22 @@ fn same_row(a: lib::Row, b: lib::Row) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HeroButton {
+    /// Play (Resume); on Explore, for a title not in the library, Request.
     Play,
+    /// Request more, on Explore for a show with seasons not all there.
+    More,
     Details,
+}
+
+impl HeroButton {
+    /// Its place among them (`crate::view::View::hero`).
+    pub fn index(self) -> usize {
+        match self {
+            HeroButton::Play => 0,
+            HeroButton::More => 1,
+            HeroButton::Details => 2,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -355,6 +369,17 @@ pub const VISIBLE: usize = 7;
 /// The hero shows the tile under the focus once the focus has rested on it this long
 /// (moving along a row doesn't fetch and fade a backdrop per tile passed).
 pub const HERO_FOLLOWS_AFTER: Duration = Duration::from_millis(250);
+/// Explore's hero has settled on a title not in the library once it has shown it this long:
+/// only then is the title's state asked of Radarr or Sonarr.
+pub const ASKS_AFTER: Duration = Duration::from_millis(400);
+
+/// The title not in the library Explore's hero shows, and whether it has settled on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeroRest {
+    title: (Kind, u64),
+    since: Duration,
+    settled: bool,
+}
 
 /// How many columns a tile of a shelf's row takes: the TV's Resume shows its episodes wide
 /// (16:9, two columns), every other row posters (one).
@@ -603,6 +628,8 @@ pub struct Home {
     pub focus: Focus,
     /// The tile focus the hero is to follow, and since when it rests there.
     follow: Option<(Focus, Duration)>,
+    /// Explore's hero settling on a title not in the library ([`ASKS_AFTER`]).
+    hero_rest: Option<HeroRest>,
     /// The second of the day where the box is (`crate::clock`), for the bar's clock and the
     /// player's "ends at"; none while the system's clock isn't set.
     pub wall: Option<u32>,
@@ -812,6 +839,7 @@ impl Home {
             tab: Tab::Movies,
             focus: Focus::Bar(Item::Movies),
             follow: None,
+            hero_rest: None,
             wall: None,
             overlay: None,
             content: [Content::new(Kind::Films), Content::new(Kind::Shows)],
@@ -1558,8 +1586,8 @@ impl Home {
     }
 
     /// Whether the hero of the tab shown changes by itself now: Home shows the tab with
-    /// nothing over it, the focus isn't on the hero (nor on a tile, which it follows), and
-    /// there is another to show.
+    /// nothing over it, the focus isn't on the hero (nor on a tile, which it follows), no
+    /// request of its title is on its way, and there is another to show.
     fn hero_rotates(&self) -> bool {
         !self.covered()
             && !matches!(
@@ -1567,6 +1595,9 @@ impl Home {
                 Focus::Hero(_) | Focus::Row { .. } | Focus::Explore(ExploreAt::Tile { .. })
             )
             && self.has_hero()
+            && !self
+                .explore_asked()
+                .is_some_and(|(kind, tmdb)| self.requests.requesting(kind, tmdb))
             && if self.tab == Tab::Explore {
                 self.explore.popular(self.explore.half).len() > 1
             } else {
@@ -1746,7 +1777,7 @@ impl Home {
     fn focus_valid(&self, f: Focus) -> bool {
         match f {
             Focus::Bar(_) => true,
-            Focus::Hero(_) => self.has_hero(),
+            Focus::Hero(b) => self.has_hero() && self.hero_has(b),
             Focus::Row { row, col } => self
                 .shown()
                 .and_then(|c| c.rows.get(row))
@@ -1819,13 +1850,6 @@ impl Home {
         {
             out.push(Action::ArrChoices(arr));
         }
-        // the title of the "Not in your library" screen, or the show whose screen is open:
-        // its state on its instance
-        let shown = self.arr_shown();
-        self.requests.follow(shown);
-        if let Some(t) = self.requests.poll(self.request_showing(), now) {
-            out.push(Action::ArrTitleState(t.0, t.1));
-        }
         if let Some(p) = self.playing.as_mut() {
             let (moved, asks) = p.tick(now);
             changed |= moved;
@@ -1877,6 +1901,16 @@ impl Home {
                 changed |= self.explore_hero_on(h, now);
             }
         }
+        // the title whose state shows, asked of its instance: the "Not in your library"
+        // screen's, a show's whose screen is open, or the one Explore's hero settled on
+        self.settle_hero(now);
+        self.requests.follow(self.arr_shown());
+        let showing = self.request_showing();
+        if let Some(t) = self.requests.poll(showing, now) {
+            out.push(Action::ArrTitleState(t.0, t.1));
+        }
+        changed |= self.requests.wait(showing, now);
+        self.explore_focus_valid();
         (changed, out)
     }
 
@@ -1907,6 +1941,11 @@ impl Home {
             .pick_deadline()
             .filter(|_| self.overlay == Some(Overlay::Settings));
         let title = self.requests.deadline().filter(|_| self.request_showing());
+        // Explore's hero settling on a title, whose state is asked then
+        let settles = self
+            .hero_rest
+            .filter(|r| !r.settled && self.explore_asked() == Some(r.title))
+            .map(|r| r.since + ASKS_AFTER);
         let wizard = self.wizard.as_ref().and_then(|w| w.deadline(now));
         let wireguard = self
             .settings
@@ -1930,6 +1969,7 @@ impl Home {
             arr,
             pick,
             title,
+            settles,
             wizard,
             wireguard,
         ]
@@ -2113,7 +2153,11 @@ impl Home {
                 return Vec::new();
             }
             return match self.requests.pick_key(key) {
-                Some((tmdb, seasons)) => vec![Action::RequestSeasons(tmdb, seasons)],
+                Some((tmdb, seasons)) => {
+                    // Request more goes until the answer
+                    self.explore_focus_valid();
+                    vec![Action::RequestSeasons(tmdb, seasons)]
+                }
                 None => Vec::new(),
             };
         }
@@ -2134,8 +2178,9 @@ impl Home {
                     return Vec::new();
                 }
                 Cmd::Back => {
+                    // (Explore's hero, the same title's, goes on with its state)
                     self.explore_detail = None;
-                    self.requests.close();
+                    self.requests.pick = None;
                     return Vec::new();
                 }
                 Cmd::Left | Cmd::Right => {
@@ -2165,17 +2210,7 @@ impl Home {
                 | Cmd::Rewind
                 | Cmd::Other => return Vec::new(),
             }
-            self.requests.follow(Some((kind, tmdb)));
-            if self.requests.more(kind, tmdb) {
-                self.requests.open_pick(kind, tmdb, true);
-            } else if self.requests.button(kind, tmdb).active
-                && self.requests.open_pick(kind, tmdb, false)
-            {
-                // a show's seasons to choose from
-            } else if self.requests.ask(kind, tmdb) {
-                return vec![Action::RequestTitle(kind, tmdb)];
-            }
-            return Vec::new();
+            return self.ask_title(kind, tmdb, true);
         }
         if let Some(v) = self.show.as_mut() {
             let offered = show_tmdb(v).is_some_and(|t| self.requests.more(Kind::Shows, t));
@@ -2718,9 +2753,50 @@ impl Home {
         self.focus = Focus::Bar(self.tab.item());
     }
 
+    /// The button of a title's cluster that has the focus: the hero's of the tab shown, or
+    /// the title's screen's over it (its Options where the hero's Details is, an Explore
+    /// title's Request more while it has one); none while none has, or a menu is open over
+    /// them.
+    pub fn lit_button(&self) -> Option<HeroButton> {
+        if let Some(d) = &self.detail {
+            return d.menu.is_none().then_some(match d.button {
+                crate::detail::Button::Play => HeroButton::Play,
+                crate::detail::Button::Options => HeroButton::Details,
+            });
+        }
+        if let Some(e) = &self.explore_detail {
+            return Some(if e.on_details {
+                HeroButton::Details
+            } else if self.requests.more(e.item.kind, e.item.tmdb_id) {
+                HeroButton::More
+            } else {
+                HeroButton::Play
+            });
+        }
+        match self.focus {
+            Focus::Hero(b) => Some(b),
+            Focus::Bar(_)
+            | Focus::Row { .. }
+            | Focus::Window
+            | Focus::Explore(_)
+            | Focus::Search => None,
+        }
+    }
+
+    /// Whether the hero shown has the button `b`: Request more only for a show of Explore's
+    /// with seasons not all there.
+    fn hero_has(&self, b: HeroButton) -> bool {
+        match b {
+            HeroButton::Play | HeroButton::Details => true,
+            HeroButton::More => self
+                .explore_asked()
+                .is_some_and(|(kind, tmdb)| self.requests.more(kind, tmdb)),
+        }
+    }
+
     fn key_hero(&mut self, cmd: Cmd, b: HeroButton, now: Duration) -> Vec<Action> {
         match cmd {
-            // Left from Play steps back through the heroes shown, Right from Details on
+            // Left from the first steps back through the heroes shown, Right from Details on
             Cmd::Left if b == HeroButton::Play => {
                 if self.tab == Tab::Explore {
                     self.explore_hero_back(self.explore.half, now);
@@ -2735,8 +2811,18 @@ impl Home {
                     self.hero_on(k, now);
                 }
             }
-            Cmd::Left => self.set_content_focus(Focus::Hero(HeroButton::Play)),
-            Cmd::Right => self.set_content_focus(Focus::Hero(HeroButton::Details)),
+            Cmd::Left | Cmd::Right => {
+                let to = match b {
+                    HeroButton::More if cmd == Cmd::Left => HeroButton::Play,
+                    HeroButton::More => HeroButton::Details,
+                    HeroButton::Play | HeroButton::Details if self.hero_has(HeroButton::More) => {
+                        HeroButton::More
+                    }
+                    HeroButton::Play => HeroButton::Details,
+                    HeroButton::Details => HeroButton::Play,
+                };
+                self.set_content_focus(Focus::Hero(to));
+            }
             // Explore's switch lies between its hero and the bar
             Cmd::Up if self.tab == Tab::Explore => self.set_explore_focus(ExploreAt::Switch),
             Cmd::Up | Cmd::Back => self.focus_bar(),
@@ -2768,6 +2854,16 @@ impl Home {
                 };
                 self.opened_from_hero();
                 return out;
+            }
+            // a title not in the library: Request, or Request more
+            Cmd::Ok if self.explore_asked().is_some() => {
+                if let Some((kind, tmdb)) = self.explore_asked() {
+                    // what OK asks for is the hero's now, however short it has shown
+                    if let Some(r) = self.hero_rest.as_mut() {
+                        r.settled = true;
+                    }
+                    return self.ask_title(kind, tmdb, b == HeroButton::More);
+                }
             }
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
                 if self.tab == Tab::Explore {
@@ -3031,7 +3127,10 @@ impl Home {
             (ExploreAt::Tile { .. }, Cmd::Down) => {}
             (ExploreAt::Tile { row, col }, Cmd::Ok) => {
                 if let Some(e) = self.explore.items(row).get(col).cloned() {
-                    return self.open_explore(e, Open::Poster, now);
+                    let tmdb = e.tmdb_id;
+                    let out = self.open_explore(e, Open::Poster, now);
+                    self.opened_from_poster(tmdb);
+                    return out;
                 }
             }
             (ExploreAt::Tile { row, col }, Cmd::Play | Cmd::PlayPause) => {
@@ -3141,6 +3240,19 @@ impl Home {
         }
     }
 
+    /// A title's hero just opened by OK on its Explore poster (a film's of the library, or a
+    /// title's not in it): Explore's hero comes down to its place and the rows go down out of
+    /// the frame, as Movies' Recently added's do (the user, 2026-12-28; `film_slide`); one
+    /// chosen before the hero has followed it cross-fades.
+    fn opened_from_poster(&mut self, tmdb: u64) {
+        let shown = self.explore.shown_half().hero == Some(tmdb);
+        if let Some(d) = self.detail.as_mut() {
+            d.slides = shown;
+        } else if let Some(e) = self.explore_detail.as_mut() {
+            e.slides = shown;
+        }
+    }
+
     /// The title's screen just opened was opened by the hero's Details: the hero's cluster
     /// is held as it comes (`crate::view::Morph`), a film's Details becoming its Options.
     fn opened_from_hero(&mut self) {
@@ -3207,7 +3319,64 @@ impl Home {
         result: Result<lib::RequestOutcome, lib::RequestError>,
     ) -> bool {
         let waited = self.requests.answered(kind, tmdb, result);
-        waited && self.arr_shown() == Some((kind, tmdb))
+        waited && self.title_shows(kind, tmdb)
+    }
+
+    /// OK on a title's Request, or (`more`, when it has it) its Request more: its seasons to
+    /// choose from open, or the title is asked of its instance whole.
+    fn ask_title(&mut self, kind: Kind, tmdb: u64, more: bool) -> Vec<Action> {
+        self.requests.follow(Some((kind, tmdb)));
+        if more && self.requests.more(kind, tmdb) {
+            self.requests.open_pick(kind, tmdb, true);
+        } else if self.requests.button(kind, tmdb).active
+            && self.requests.open_pick(kind, tmdb, false)
+        {
+            // a show's seasons to choose from
+        } else if self.requests.ask(kind, tmdb) {
+            return vec![Action::RequestTitle(kind, tmdb)];
+        }
+        Vec::new()
+    }
+
+    /// The title not in the library that Explore's hero shows, with nothing over it: its
+    /// kind and TMDB id.
+    fn explore_asked(&self) -> Option<(Kind, u64)> {
+        if self.covered() || self.tab != Tab::Explore {
+            return None;
+        }
+        let e = self.explore.hero_item()?;
+        e.in_library.is_none().then_some((e.kind, e.tmdb_id))
+    }
+
+    /// Whether the title's state shows: its screen's, a show's, or Explore's hero's (whether
+    /// or not the hero has settled on it).
+    fn title_shows(&self, kind: Kind, tmdb: u64) -> bool {
+        let t = Some((kind, tmdb));
+        self.arr_shown() == t || self.explore_asked() == t
+    }
+
+    /// Explore's hero followed at `now`: once it has shown a title not in the library for
+    /// [`ASKS_AFTER`], the title's state is asked (scrolling along a row, or a hero passing
+    /// by, asks nothing). One whose state is followed already (its screen just closed) goes
+    /// on at once.
+    fn settle_hero(&mut self, now: Duration) {
+        let Some(title) = self.explore_asked() else {
+            self.hero_rest = None;
+            return;
+        };
+        let followed = self.requests.followed() == Some(title);
+        let r = self
+            .hero_rest
+            .filter(|r| r.title == title)
+            .unwrap_or(HeroRest {
+                title,
+                since: now,
+                settled: followed,
+            });
+        self.hero_rest = Some(HeroRest {
+            settled: r.settled || now >= r.since + ASKS_AFTER,
+            ..r
+        });
     }
 
     /// Whether the show whose screen is on top offers Request more.
@@ -3217,14 +3386,21 @@ impl Home {
         })
     }
 
-    /// The title whose state on its instance shows: the "Not in your library" screen's, else
-    /// the show whose screen is on top (its TMDB id known).
+    /// The title whose state on its instance is followed: the "Not in your library" screen's,
+    /// else the show whose screen is on top (its TMDB id known), else the title not in the
+    /// library Explore's hero has settled on.
     pub fn arr_shown(&self) -> Option<(Kind, u64)> {
         if let Some(d) = &self.explore_detail {
             return Some((d.item.kind, d.item.tmdb_id));
         }
         if self.detail.is_some() || self.browser.is_some() {
             return None;
+        }
+        if let Some(t) = self.explore_asked() {
+            return self
+                .hero_rest
+                .is_some_and(|r| r.settled && r.title == t)
+                .then_some(t);
         }
         self.show
             .as_ref()
@@ -3251,7 +3427,10 @@ impl Home {
         seasons: Vec<lib::ArrSeason>,
         now: Duration,
     ) -> bool {
-        self.requests.state(kind, tmdb, state, seasons, now) && self.request_showing()
+        let changed = self.requests.state(kind, tmdb, state, seasons, now);
+        // (its Request more may be gone)
+        self.explore_focus_valid();
+        changed && self.wizard.is_none() && self.title_shows(kind, tmdb)
     }
 
     /// The core says a title's state changed on its instance: asked again if its screen is
@@ -3343,6 +3522,12 @@ impl Home {
                 if p.open == Open::Details && matches!(p.focus, Focus::Hero(_)) {
                     self.opened_from_hero();
                 }
+                if p.open == Open::Poster
+                    && let Focus::Explore(ExploreAt::Tile { row, col }) = p.focus
+                    && let Some(tmdb) = self.explore.items(row).get(col).map(|e| e.tmdb_id)
+                {
+                    self.opened_from_poster(tmdb);
+                }
                 return (true, out);
             }
         }
@@ -3391,6 +3576,8 @@ impl Home {
                 }
             }
             Focus::Hero(_) if !self.has_hero() => Focus::Explore(ExploreAt::Switch),
+            // a button that went (Request more, or the title's changed): the first
+            Focus::Hero(b) if !self.covered() && !self.hero_has(b) => Focus::Hero(HeroButton::Play),
             Focus::Hero(_) | Focus::Explore(_) | Focus::Bar(_) | Focus::Row { .. } => {
                 return;
             }
@@ -3633,6 +3820,9 @@ fn show_tmdb(v: &crate::show::ShowView) -> Option<u64> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod explore_hero_tests;
 
 #[cfg(test)]
 mod explore_tests;

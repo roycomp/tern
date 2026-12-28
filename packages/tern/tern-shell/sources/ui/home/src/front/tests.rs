@@ -1800,14 +1800,15 @@ fn a_busy_core_asks_a_titles_state_again_shortly() {
             refusal: tern_api::library::LibraryError::Busy,
         },
     )]);
-    // not known yet: Request, as before any answer
-    assert!(request_button(&r).active);
+    // not known yet: Request, taking no OK, as before any answer
+    let b = request_button(&r);
+    assert_eq!((b.label.as_str(), b.active), ("Request", false));
     r.turn();
     assert_eq!(states_asked(&r), 0, "not at once");
     r.display.advance(BUSY_AGAIN);
     r.turn();
     assert_eq!(states_asked(&r), 1);
-    assert!(request_button(&r).active);
+    assert!(request_button(&r).active, "waited for long enough");
 }
 
 #[test]
@@ -1818,6 +1819,11 @@ fn a_request_the_core_refused_says_try_again_and_can_be_asked_again() {
         Kind::Films,
         910_002,
     )));
+    // its state not had: Request once it has been waited for
+    r.turn();
+    r.display.advance(crate::requests::ANSWER_WAIT);
+    r.turn();
+    r.front.take_requests();
     r.key(Key::Select);
     let asked = r.front.take_requests();
     let Some(Request::Library(q @ LibraryRequest::RequestTitle { .. })) = asked

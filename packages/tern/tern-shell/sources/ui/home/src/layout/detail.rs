@@ -17,8 +17,8 @@
 use tern_api::library::{FileInfo, Item};
 
 use crate::detail::words::{self as info_words, Fact};
-use crate::detail::{ArtView, Button, Choices, DetailView, FileState};
-use crate::home::Home;
+use crate::detail::{ArtView, Choices, DetailView, FileState};
+use crate::home::{HeroButton, Home};
 use crate::library::words;
 use crate::options::Options;
 use crate::scene::{Fit, VIEW_H, VIEW_W};
@@ -33,9 +33,9 @@ use crate::view::View;
 use super::scrollbar::{Place, bar};
 use super::versions::Unfolded;
 use super::{
-    Art, BAR_PAD, BUTTON_H, DETAILS, HERO_BUTTONS, HERO_HOLD, Icon, LENS, LOGO, MARGIN, OPTIONS,
-    OVERVIEW_LINE, ROWS_PEEK, TINT, WHITE, Words, button, glass, grey, grown_text, morph_button,
-    picture, play_word, ratings, shadow, text, tick,
+    Art, BAR_PAD, BUTTON_GAP, BUTTON_H, HERO_BUTTONS, HERO_HOLD, LENS, LOGO, MARGIN, OVERVIEW_LINE,
+    ROWS_PEEK, TINT, WHITE, glass, grey, grown_text, picture, play_word, ratings, shadow, text,
+    tick,
 };
 
 /// How far below the hero's place its cluster sits as the screen comes: where the hero's
@@ -69,18 +69,14 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     if let Some(choose) = &v.art {
         return chooser(fonts, &v.item, choose, art, a);
     }
-    // from Movies' Recently added: the cluster is where Movies' hero is as Up brings it
-    // to its place (`super::film_slide`), under the bars' fade as the hero is
-    let sliding = super::film_slide(home, view).is_some();
-    let drop = if v.slides && home.tab.shelf().is_some() {
-        view.peek.value - view.page.value - DOWN
-    } else {
-        0.0
-    };
+    // one that slides: the cluster is where the tab's hero is as Up brings it to its place
+    // (`super::film_slide`), under the same fade
+    let drop = super::slide_drop(view, v.slides);
     let picker = super::picker_on(view, PickerAt::Detail);
     let mut out = screen(
         fonts,
         home,
+        view,
         art,
         v,
         view.openness(v.open),
@@ -89,8 +85,10 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
         drop,
         picker,
     );
-    if sliding && let Some(cluster) = out.first_mut() {
-        cluster.fade = Some(super::FADE);
+    if super::film_slide(view).is_some()
+        && let Some(cluster) = out.first_mut()
+    {
+        cluster.fade = Some(super::page_fade(home));
     }
     out
 }
@@ -102,12 +100,13 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
 /// on the hero's spring (`crate::view::View::openness`). Opened by a hero's Details the
 /// cluster is the hero's, held; going back into it (`crate::view::View::closing`) the
 /// hero draws it, so only the pane is drawn here (without its `cluster`). The cluster sits
-/// `drop` below its place (above it, negative: Movies' hero coming down to it). `picker`: the film's
-/// versions unfolding from its Play, and how far (they draw the capsule).
+/// `drop` below its place (above it, negative: the tab's hero coming down to it). `picker`:
+/// the film's versions unfolding from its Play, and how far (they draw the capsule).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn screen(
     fonts: &Fonts,
     home: &Home,
+    view: &View,
     art: Art,
     v: &DetailView,
     p: f32,
@@ -123,24 +122,22 @@ pub(super) fn screen(
         ..Layer::new()
     };
     let dy = DOWN + (REST_DY - DOWN) * p + drop;
-    let words = Words::of(&v.item);
+    let words = super::explore::film_words(home, &v.item);
     let lower = grown_text(&mut l, fonts, art, &words, 1.0, dy, home.ratings_mono, 2, p);
     let by = HERO_BUTTONS + dy + lower;
     let picker = picker.filter(|_| cluster);
-    let ox = buttons(&mut l, fonts, v, by, p, picker.is_some());
+    let play = play_word(Some(&v.item));
+    super::hero_buttons(&mut l, fonts, view, play, by, p, picker.is_some());
+    // Options' left edge, for its menu
+    let ox = MARGIN + super::versions::play_width(fonts, play) + BUTTON_GAP;
     let mut out = Vec::new();
     if cluster {
         out.push(l);
     }
     if let Some((pk, t, list)) = picker {
-        let focus = if v.button == Button::Play && v.menu.is_none() {
-            1.0
-        } else {
-            0.0
-        };
-        let word = play_word(Some(&v.item));
+        let focus = super::lit(view, HeroButton::Play);
         out.extend(super::versions::picker(
-            fonts, pk, word, MARGIN, by, focus, t, list, a,
+            fonts, pk, play, MARGIN, by, focus, t, list, a,
         ));
     }
     // the pane only once something of it is in the frame
@@ -162,36 +159,6 @@ pub(super) fn panel_top(p: f32) -> f32 {
 
 /// How far above the pane its shadow reaches (it starts below the frame's foot by this).
 const SHADOW_ROOM: f32 = 60.0;
-
-/// The screen's buttons, Play and Options, their top at `by`, in `l` (Options the hero's
-/// Details `p` of the way through its morph; Play left out while the film's versions
-/// unfold from it, `unfolded`); Options' left edge.
-fn buttons(l: &mut Layer, fonts: &Fonts, v: &DetailView, by: f32, p: f32, unfolded: bool) -> f32 {
-    let on = |b: Button| {
-        if v.button == b && v.menu.is_none() {
-            1.0
-        } else {
-            0.0
-        }
-    };
-    let play = play_word(Some(&v.item));
-    let w = if unfolded {
-        super::versions::play_width(fonts, play)
-    } else {
-        button(
-            l,
-            fonts,
-            Some(Icon::Play),
-            play,
-            MARGIN,
-            by,
-            on(Button::Play),
-        )
-    };
-    let ox = MARGIN + w + super::BUTTON_GAP;
-    morph_button(l, fonts, DETAILS, OPTIONS, ox, by, on(Button::Options), p);
-    ox
-}
 
 /// A film's whole overview on its screen: wrapped to the content's width ([`PLOT_W`]),
 /// [`PLOT_LINES`] at most (the last cut with an ellipsis); and whether it was cut.
