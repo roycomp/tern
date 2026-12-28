@@ -295,8 +295,8 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
 - **Options** (a menu of smoked glass, the film screen's):
   - the series' (under the bubble): mark the series watched or unwatched (every episode of
     every season, the specials among them; the show's item, one request; "Mark series as
-    unwatched" only once all of them are watched), choose its poster and fanart (the film's chooser, for
-    the show), remove the series from Tern's library (every episode; OK, then OK again;
+    unwatched" only once all of them are watched, and it takes the series out of Continue too), choose
+    its poster and fanart (the film's chooser, for the show), remove the series from Tern's library (every episode; OK, then OK again;
     the view closes);
   - a season's (under the chooser's lens): mark the season watched or unwatched (a season
     partly watched is offered as watched, and all of it is marked), remove

@@ -1290,6 +1290,14 @@ impl FakeLibrary {
                 if ids.is_empty() {
                     return refused(LibraryError::NoSuchItem);
                 }
+                // not watched: it starts over, with nothing to continue
+                if !*watched {
+                    let marked = |e: &&mut Entry| ids.contains(&e.item.id);
+                    self.entries
+                        .iter_mut()
+                        .filter(marked)
+                        .for_each(|e| e.played = 0);
+                }
                 self.show_marked(&ids, |s| set_watched(s, *watched))
             }
             LibraryRequest::ClearResume { item } if *item == show_item() => {
@@ -2597,9 +2605,7 @@ mod tests {
                 ]
             );
             assert_eq!(row(&lib, Row::Resume), []);
-            if on {
-                assert_eq!(row(&lib, Row::Continue), []);
-            }
+            assert_eq!(row(&lib, Row::Continue), []);
             // the first again, with none in progress
             assert_eq!(lib.next_episode(), Some(ItemId(5)));
         }

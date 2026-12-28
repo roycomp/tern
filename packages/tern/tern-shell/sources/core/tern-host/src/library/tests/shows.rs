@@ -139,11 +139,12 @@ fn a_show_opened_from_a_row_is_marked_whole() {
     let (_, next) = r.resolve_item(show.item.id).expect("the next episode");
     assert_eq!((next.id, next.state.resume), (first, None));
 
-    // and not watched, as it was
+    // and not watched, as it was: nothing to continue either
     let told = r.marks(mark(false), &show.item);
     assert_eq!(told.len(), 5);
     assert_eq!(r.seasons_of(sid), Ok(all(false)));
     assert_eq!(r.tv(Row::Resume), []);
+    assert_eq!(r.tv(Row::Continue), []);
     let (_, next) = r.resolve_item(show.item.id).expect("the next episode");
     assert_eq!(next.id, first);
 

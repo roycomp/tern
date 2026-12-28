@@ -1015,3 +1015,14 @@ After trying image `bac9910-home`:
 - "i just held down the up button while playing and now cant play anything. read the logs from tern now and
   see what the issue was and make a fix in the repo"
 - The smart plug no longer powers the box: it isn't power-cycled from here any more.
+
+## 2026-12-28 — Unwatched leaves Continue; the next image
+
+- "yes" to: marking a series unwatched also takes it out of Continue.
+- "yes" to: once the review is clean, build the new image and check it on this PC; not installed until the user says so.
+
+## 2026-12-28 — Chapters on the seek bar; Up and Down without chapters
+
+- "is there chapter detection? if yes chapters should be shown as little lines in the seek bar in the player osd
+  and up and down should go to the next and last chapter. if a video file has no chapter markers then up and down
+  should skip by 5 minutes, configurable in settings though."

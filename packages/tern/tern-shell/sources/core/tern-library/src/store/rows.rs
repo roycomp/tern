@@ -296,6 +296,14 @@ impl Library {
         Ok(())
     }
 
+    /// Forgets when `file` was last played (its marks, its resume point and its plays stay):
+    /// it no longer keeps its show in [`Library::continue_row`].
+    pub fn forget_last_played(&mut self, file: FileId) -> Result<()> {
+        self.stmt("UPDATE user_state SET last_played = NULL WHERE file = ?1")?
+            .execute(&[Value::Int(file.0)])?;
+        Ok(())
+    }
+
     /// The place `path` is in (the longest root it is below), and the path below it.
     pub fn place_of(&mut self, path: &Path) -> Result<Option<(Place, PathBuf)>> {
         let path = super::normal(path);

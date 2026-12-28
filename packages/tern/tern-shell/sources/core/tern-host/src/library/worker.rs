@@ -165,10 +165,18 @@ impl Worker {
             }
             LibraryRequest::SetWatched { item, watched } => {
                 let now = (self.wall)();
+                // a whole show not watched starts over: out of the continue row too
+                let over = !watched && conv::show_of_item(item).is_some();
                 self.mark(
                     lib,
                     LibraryRequest::SetWatched { item, watched },
-                    |lib, f| lib.set_watched(f, watched, now),
+                    |lib, f| {
+                        lib.set_watched(f, watched, now)?;
+                        if over {
+                            lib.forget_last_played(f)?;
+                        }
+                        Ok(())
+                    },
                 );
             }
             LibraryRequest::ClearResume { item } => {

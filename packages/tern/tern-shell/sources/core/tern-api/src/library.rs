@@ -1597,7 +1597,9 @@ pub enum LibraryRequest {
     /// Play the item, as a new playback session (the module's comment).
     Play { session: SessionId, item: ItemId },
     /// Mark the item watched (its resume point goes) or not; a show's item: every episode of
-    /// it, all of them or none.
+    /// it, all of them or none. A show marked not watched starts over: it leaves
+    /// [`Row::Continue`] until an episode of it is played (an episode's or a season's mark
+    /// doesn't take it out).
     SetWatched { item: ItemId, watched: bool },
     /// The item starts from the beginning next time; a show's item: every episode of it, all
     /// of them or none.
