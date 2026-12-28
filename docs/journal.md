@@ -3673,3 +3673,16 @@ level over many skips, and no `linux,cma` dma-buf is left once the player is idl
 
 **The smart plug** no longer powers the box (the user): the leave to power-cycle it is out of `CLAUDE.md`, and
 `tools/tern/plug.py` says it isn't in use.
+
+## 2026-12-28 — Review of 73e0e1f..4a72ba4; unwatched leaves Continue; the skip without chapters
+
+- **Review:** nothing to fix before an image. Patch 0005's reference is balanced. Fixed: 0005's copyright line, the
+  README's licence text; the test of the decoder's close is in the repository
+  (`tools/tern/tests/test-ffmpeg-hevc-close.sh`); `plug.py cycle` refuses.
+- Exception to ADR-0011: 8799d73 changed `sources/core/` and `sources/ui/` together (a new event's type).
+- Left, there before and not met: two error paths of `mediabufs_start_request` in the Raspberry Pi's FFmpeg
+  (`libavcodec/v4l2_req_media.c`): a refused buffer or request isn't unwound (a frame's buffer shared or freed early,
+  or a wait without end). Worth reporting with 0004 and 0005.
+- **A series marked unwatched leaves Continue** (f42dfb0; the user's yes).
+- **Up and Down without chapters** skip by `player.skip_without_chapters`, 5 minutes by default (1801159; the user).
+  The chapters' marks on the seek bar follow.

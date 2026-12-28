@@ -23,7 +23,6 @@ on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is bu
 - **When to build and install the next image:** they use the box now and said to send no update yet
   (2026-12-28). It brings the decoder leak's fix (patch 0005), series marks and scroll bars. Until then
   many skips in 4K can use up the video memory; a restart from the Power menu clears it.
-- **Unwatched and Continue:** should marking a series unwatched also take it out of Continue? Recommended yes.
 - **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
   through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) are on the box.
 - **The wizard's TV turn:** one pane that stays, only its content changing?
