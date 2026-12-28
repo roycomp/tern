@@ -3694,3 +3694,6 @@ chapter's start on the overlay's bar and the thin one, dark on the part done, li
 none with fewer than two chapters. 2195 tests pass. Pixel lock record 11: with the marks, the row and the new step
 taken out, all 15578 frames of record 10 are the same; a scenario with a film of chapters is new. To be judged on the
 TV: whether the lines read from the sofa, in SDR and HDR.
+
+Image `devel-20261228210625-e4d7ddd-home` built and checked on the PC: the gate passes 17 of 17 against the running
+box (the same kernel, no override), the patched FFmpeg is in it. Not installed: the user says when.

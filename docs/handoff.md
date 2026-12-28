@@ -20,9 +20,11 @@ on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is bu
 
 ## Waiting on the user
 
-- **When to build and install the next image:** they use the box now and said to send no update yet
-  (2026-12-28). It brings the decoder leak's fix (patch 0005), series marks and scroll bars. Until then
-  many skips in 4K can use up the video memory; a restart from the Power menu clears it.
+- **When to install the next image** (`target/…-20261228210625-e4d7ddd-home.tar`, gate 17 of 17, no override): they
+  use the box and said to send no update yet (2026-12-28). It brings the decoder leak's fix (patch 0005), series marks,
+  unwatched out of Continue, scroll bars, the chapters on the seek bar and the skip without chapters. Until then many
+  skips in 4K can use up the video memory; a restart from the Power menu clears it. After it: read "HEVC decoder opens
+  with … of CMA free" over many skips, and that no `linux,cma` dma-buf is left when idle.
 - **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
   through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) are on the box.
 - **The wizard's TV turn:** one pane that stays, only its content changing?
