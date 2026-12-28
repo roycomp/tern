@@ -318,7 +318,7 @@ pub fn page_scroll(home: &Home) -> f32 {
 /// leaves them while the film's hero shows), the rows with it and on down out of the frame
 /// ([`ROWS_AWAY`], at this pace), the bars fading; nothing comes in from out of the frame
 /// and nothing else cross-fades (the backdrop is the film's all along). None while nothing
-/// slides (a collection's view slides its own way).
+/// slides.
 pub(crate) fn film_slide(home: &Home, view: &View) -> Option<f32> {
     let s = view.slid();
     let film = match view.slide_way? {
@@ -1866,14 +1866,12 @@ pub(crate) enum Held {
 }
 
 impl Held {
-    /// What `t` does with the hero's cluster; none for a collection's view, which holds
-    /// nothing (it slides in or cross-fades).
-    pub(crate) fn of(t: &crate::view::TitleScreen) -> Option<Held> {
+    /// What `t` does with the hero's cluster.
+    pub(crate) fn of(t: &crate::view::TitleScreen) -> Held {
         match t {
-            crate::view::TitleScreen::Film(_) => Some(Held::Film),
-            crate::view::TitleScreen::Title(_) => Some(Held::Title),
-            crate::view::TitleScreen::Show(_) => Some(Held::Show),
-            crate::view::TitleScreen::Collection(_) => None,
+            crate::view::TitleScreen::Film(_) => Held::Film,
+            crate::view::TitleScreen::Title(_) => Held::Title,
+            crate::view::TitleScreen::Show(_) => Held::Show,
         }
     }
 }
@@ -2036,8 +2034,7 @@ pub(crate) fn hero_layer(
 /// The title's screen going back into the hero's cluster, holding it, and how far open it
 /// still is.
 pub(crate) fn held_closing(view: &View) -> Option<(Held, f32)> {
-    view.held_closing()
-        .and_then(|(t, p)| Held::of(t).map(|h| (h, p)))
+    view.held_closing().map(|(t, p)| (Held::of(t), p))
 }
 
 /// The hero's Play button's word: Resume for an item in progress.
@@ -2891,13 +2888,7 @@ pub fn scene_with(
             TitleScreen::Film(v) => detail::screen(fonts, home, art, v, p, 1.0, cluster, 0.0, None),
             TitleScreen::Title(v) => explore::title_screen(fonts, home, view, art, v, p, 1.0),
             TitleScreen::Show(v) => show::screen(fonts, home, view, art, v, p, 1.0, false),
-            TitleScreen::Collection(_) => Vec::new(),
         });
-    }
-    // and a collection's view that slid in, going
-    if let Some((TitleScreen::Collection(v), s)) = view.sliding_out().filter(|(_, s)| *s > 0.0) {
-        let drop = collection::slide_drop(s);
-        layers.extend(collection::screen(fonts, home, view, art, v, 1.0, drop));
     }
     // the wizard over everything: Home fades out beneath it, its bar too (and under a
     // wizard's part on the TV, Settings' pane, the bar)

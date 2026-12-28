@@ -2850,16 +2850,13 @@ impl Home {
                     let out = self.open_item(i, cmd != Cmd::Ok, now);
                     // a film's hero from Recently added: Movies' hero comes down to its
                     // place, the rows go down out of the frame (the user, 2026-12-19); a
-                    // film chosen before the hero has followed it cross-fades
+                    // film chosen before the hero has followed it cross-fades, and so does
+                    // a collection's view (the user, 2026-12-28)
                     if recent
                         && shown
                         && let Some(d) = self.detail.as_mut()
                     {
                         d.slides = true;
-                    }
-                    // and a collection's view
-                    if recent && let Some(c) = self.collection.as_mut() {
-                        c.slides = true;
                     }
                     return out;
                 }
@@ -3162,7 +3159,7 @@ impl Home {
     /// episodes; an episode's not yet.
     fn open_details(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
         if item.collection().is_some() {
-            return self.open_collection(item, false);
+            return self.open_collection(item);
         }
         match item.kind() {
             lib::ItemKind::Film => self.open_film(item, now),
@@ -3409,7 +3406,7 @@ impl Home {
     fn open_item(&mut self, item: &lib::Item, play: bool, now: Duration) -> Vec<Action> {
         // a collection opens its own view; its Play is the core's pick
         if !play && item.collection().is_some() {
-            return self.open_collection(item, false);
+            return self.open_collection(item);
         }
         let in_progress = item.state.resume.is_some() && !item.state.watched;
         if play || in_progress || item.kind() != lib::ItemKind::Film {
@@ -3464,12 +3461,10 @@ impl Home {
         }
     }
 
-    /// A collection's view opened (`slides`: from Movies' Recently added), its films asked
-    /// of the core.
-    fn open_collection(&mut self, item: &lib::Item, slides: bool) -> Vec<Action> {
+    /// A collection's view opened, its films asked of the core.
+    fn open_collection(&mut self, item: &lib::Item) -> Vec<Action> {
         match CollectionView::open(item.clone()) {
-            Some((mut v, ask)) => {
-                v.slides = slides;
+            Some((v, ask)) => {
                 self.collection = Some(v);
                 vec![Action::AskItem(ask)]
             }

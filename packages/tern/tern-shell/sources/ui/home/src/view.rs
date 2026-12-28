@@ -451,9 +451,6 @@ pub enum TitleScreen {
     Film(Box<crate::detail::DetailView>),
     Title(Box<crate::explore::ExploreDetail>),
     Show(Box<crate::show::ShowView>),
-    /// A collection's view: it slides in (from Movies' Recently added) or cross-fades, and
-    /// has no details of its own.
-    Collection(Box<crate::collection::CollectionView>),
 }
 
 impl TitleScreen {
@@ -465,16 +462,7 @@ impl TitleScreen {
                 home.explore_detail.as_ref() == Some(e.as_ref())
             }
             (TitleScreen::Show(v), Screen::Show) => home.show.as_ref() == Some(v.as_ref()),
-            (TitleScreen::Collection(v), Screen::Collection) => {
-                home.collection.as_ref() == Some(v.as_ref())
-            }
-            (
-                TitleScreen::Film(_)
-                | TitleScreen::Title(_)
-                | TitleScreen::Show(_)
-                | TitleScreen::Collection(_),
-                _,
-            ) => false,
+            (TitleScreen::Film(_) | TitleScreen::Title(_) | TitleScreen::Show(_), _) => false,
         }
     }
 
@@ -487,13 +475,10 @@ impl TitleScreen {
                 .clone()
                 .map(|e| TitleScreen::Title(Box::new(e))),
             Screen::Show => home.show.clone().map(|v| TitleScreen::Show(Box::new(v))),
-            Screen::Collection => home
-                .collection
-                .clone()
-                .map(|v| TitleScreen::Collection(Box::new(v))),
             Screen::Down
             | Screen::Player
             | Screen::Chooser
+            | Screen::Collection
             | Screen::Full
             | Screen::Browser(_)
             | Screen::Tab(..) => None,
@@ -506,7 +491,6 @@ impl TitleScreen {
             TitleScreen::Film(d) => d.open,
             TitleScreen::Title(e) => e.open,
             TitleScreen::Show(_) => true,
-            TitleScreen::Collection(_) => false,
         }
     }
 
@@ -517,10 +501,10 @@ impl TitleScreen {
             Screen::Detail(_) => home.detail.as_ref().map(|d| d.open),
             Screen::ExploreDetail => home.explore_detail.as_ref().map(|e| e.open),
             Screen::Show => Some(true),
-            Screen::Collection => None,
             Screen::Down
             | Screen::Player
             | Screen::Chooser
+            | Screen::Collection
             | Screen::Full
             | Screen::Browser(_)
             | Screen::Tab(..) => None,
@@ -531,7 +515,6 @@ impl TitleScreen {
     pub fn slides(&self) -> bool {
         match self {
             TitleScreen::Film(d) => d.slides,
-            TitleScreen::Collection(c) => c.slides,
             TitleScreen::Title(_) | TitleScreen::Show(_) => false,
         }
     }
@@ -542,7 +525,6 @@ impl TitleScreen {
             TitleScreen::Film(d) => d.from_hero,
             TitleScreen::Title(e) => e.from_hero,
             TitleScreen::Show(v) => v.from_hero,
-            TitleScreen::Collection(_) => false,
         }
     }
 }
@@ -575,7 +557,7 @@ impl Screen {
     fn titled(self) -> bool {
         matches!(
             self,
-            Screen::Detail(_) | Screen::ExploreDetail | Screen::Show | Screen::Collection
+            Screen::Detail(_) | Screen::ExploreDetail | Screen::Show
         )
     }
 
@@ -1168,13 +1150,8 @@ impl View {
                         None
                     };
                     // a film's hero is Movies' own hero moving, drawn whole all the way:
-                    // nothing cross-fades (a collection's view does)
-                    let film = |t: Option<&TitleScreen>| matches!(t, Some(TitleScreen::Film(_)));
-                    still = if way == Morph::SlideIn {
-                        film(TitleScreen::of(home).as_ref())
-                    } else {
-                        film(self.slide_going.as_ref())
-                    };
+                    // nothing cross-fades
+                    still = true;
                     self.morph.snap(1.0);
                     self.morph_way = None;
                     self.closing = None;

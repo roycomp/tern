@@ -8,10 +8,7 @@
 //! shows the collection while the focus is on Play and follows the film it rests on in the
 //! row; a change of title cross-fades its words and its backdrop as Movies' hero does. No
 //! bars: Up from Play goes nowhere, Back leaves.
-//!
-//! Opened from Movies' Recently added it slides in: the cluster and the row rise together
-//! from below the frame on the hero's spring (`crate::view::View::slid`), the backdrop
-//! cross-fading; Back sends them back down. Opened anywhere else it cross-fades.
+//! It cross-fades in and out, wherever it was opened from.
 
 use crate::collection::{CollectionView, Members};
 use crate::home::Home;
@@ -20,7 +17,7 @@ use crate::text::{Face, Fonts};
 use crate::view::{COLLECTION, COLLECTION_BACKDROP, View};
 
 use super::{
-    Art, BOTTOM_ROOM, CAPTION, COL, HERO_BUTTONS, Icon, LOGO, MARGIN, POSTER_H, ROW_TOP, TILE_GROW,
+    Art, BOTTOM_ROOM, CAPTION, COL, HERO_BUTTONS, Icon, MARGIN, POSTER_H, ROW_TOP, TILE_GROW,
     TILE_TOP, WHITE, Words, backdrop_of, button, follow_backdrop, grey, hero_text, row_tile, text,
 };
 
@@ -38,19 +35,10 @@ const _: () = assert!(
     LIFT > 0.0 && ROW_TOP - LIFT + TILE_TOP + POSTER_H * 1.04 + CAPTION <= VIEW_H - 24.0 + 0.01
 );
 
-/// How far below the frame the view's cluster starts as it slides in: its top (and its
-/// haze) just out of it.
-const SLIDE: f32 = VIEW_H + 60.0 - LOGO[1] + LIFT;
-
-/// How far below its place the view is, `s` of the way in (1: there).
-pub(super) fn slide_drop(s: f32) -> f32 {
-    SLIDE * (1.0 - s.clamp(0.0, 1.0))
-}
-
-/// The collection's view open in `home`, at opacity `a`, sliding in as `view` has it.
+/// The collection's view open in `home`, at opacity `a`.
 pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<Layer> {
     match &home.collection {
-        Some(v) => screen(fonts, home, view, art, v, a, slide_drop(view.slid())),
+        Some(v) => screen(fonts, home, view, art, v, a),
         None => Vec::new(),
     }
 }
@@ -80,23 +68,21 @@ fn item_of(
         .find(|i| i.id == id)
 }
 
-/// The view `v` at opacity `a`, `drop` below its place: the cluster (the hero's words
+/// The view `v` at opacity `a`: the cluster (the hero's words
 /// cross-fading from the title before, the collection's Play under its own), and the row.
-pub(super) fn screen(
+fn screen(
     fonts: &Fonts,
     home: &Home,
     view: &View,
     art: Art,
     v: &CollectionView,
     a: f32,
-    drop: f32,
 ) -> Vec<Layer> {
     let mut l = Layer {
         alpha: a,
-        rises: true,
         ..Layer::new()
     };
-    let drop = drop - LIFT;
+    let up = -LIFT;
     let mix = view.coll_mix.value.clamp(0.0, 1.0);
     let now = item_of(v, view.coll_now).unwrap_or_else(|| v.hero_item());
     let was = item_of(v, view.coll_was).filter(|w| w.id != now.id);
@@ -114,7 +100,7 @@ pub(super) fn screen(
         art,
         &Words::of(item),
         ink,
-        drop,
+        up,
         home.ratings_mono,
         2,
     );
@@ -126,13 +112,13 @@ pub(super) fn screen(
             Some(Icon::Play),
             crate::home::PLAY,
             MARGIN,
-            HERO_BUTTONS + drop,
+            HERO_BUTTONS + up,
             view.coll_play.value,
         );
         super::dim_since(&mut l, s0, g0, ink);
     }
     // the row of its films
-    let ry = ROW_TOP + drop;
+    let ry = ROW_TOP + up;
     text(
         &mut l,
         fonts,
@@ -222,7 +208,6 @@ mod tests {
     use crate::layout::{SAID, scene};
     use crate::scene::{Kind as ShapeKind, Scene, VIEW_W};
     use crate::testing::{fake_core, fake_home};
-    use crate::view::Morph;
 
     const NOW: Duration = Duration::from_secs(30);
 
@@ -326,47 +311,45 @@ mod tests {
     }
 
     #[test]
-    fn from_recently_added_it_slides_in_and_back_out_elsewhere_it_cross_fades() {
+    fn it_cross_fades_in_and_out_from_recently_added_as_from_anywhere_else() {
         let f = fonts();
         let (mut h, entry) = on_card();
         let mut v = settled(&h);
-        h.key(Key::Select, false, NOW);
-        h.item_answered(&entry, NOW);
-        v.sync(&h, NOW);
-        assert_eq!(v.slide_way, Some(Morph::SlideIn));
-        // its first frame: the row below the frame, nothing of it faded
-        v.leave(None);
-        v.restart(NOW);
-        let s = v.blend(scene(&h, &v, &f, NOW, Transfer::Sdr));
-        assert!(
-            posters(&s).iter().all(|r| r[1] >= VIEW_H),
-            "{:?}",
-            posters(&s)
-        );
-        // at rest: in place
-        let mut t = NOW;
-        while v.animating() {
-            t += Duration::from_millis(4);
+        let movies = scene(&h, &v, &f, NOW, Transfer::Sdr);
+        let place = |s: &Scene| posters(s).iter().map(|r| r[1]).fold(f32::MAX, f32::min);
+        for (key, t) in [
+            (Key::Select, NOW),
+            (Key::Back, NOW + Duration::from_secs(9)),
+        ] {
+            let before = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
             v.step(t);
+            h.key(key, false, t);
+            h.item_answered(&entry, t);
+            v.sync(&h, t);
+            assert_eq!((v.slide_way, v.morph_way), (None, None), "{key:?}");
+            assert!(v.leaving(), "{key:?}: what was on screen fades out");
+            v.leave(Some(before));
+            // half way: both there, each part way, the view's row at its place already
+            let mut at = t;
+            while v.turn.value < 0.5 {
+                at += Duration::from_millis(1);
+                v.step(at);
+            }
+            let s = v.blend(scene(&h, &v, &f, t, Transfer::Sdr));
+            let faded = s
+                .layers
+                .iter()
+                .filter(|l| l.alpha > 0.4 && l.alpha < 0.6)
+                .count();
+            assert!(faded >= 2, "{key:?}: {faded} layers half way");
+            v.settle();
+            let rest = scene(&h, &v, &f, t, Transfer::Sdr);
+            if key == Key::Select {
+                assert!(place(&rest) < VIEW_H - 300.0);
+                assert!((place(&s) - place(&rest)).abs() < 40.0, "nothing slides");
+            } else {
+                assert_eq!(rest.layers, movies.layers, "Movies as it was");
+            }
         }
-        let s = v.blend(scene(&h, &v, &f, NOW, Transfer::Sdr));
-        assert!(posters(&s).iter().any(|r| r[1] < VIEW_H - 300.0));
-        // Back: it goes back down, drawn going
-        h.key(Key::Back, false, t);
-        v.sync(&h, t);
-        assert_eq!(v.slide_way, Some(Morph::SlideOut));
-        v.leave(None);
-        v.step(t + Duration::from_millis(100));
-        let s = v.blend(scene(&h, &v, &f, NOW, Transfer::Sdr));
-        let going = said(&h, &v, &f);
-        assert!(going.iter().any(|w| w == ROW_TITLE), "drawn as it goes");
-        assert!(!posters(&s).is_empty());
-        // opened anywhere else: the cross-fade, nothing slides
-        let (mut h, entry) = on_card();
-        let mut v = settled(&h);
-        h.collection = CollectionView::open(entry).map(|(c, _)| c);
-        v.sync(&h, NOW);
-        assert_eq!(v.slide_way, None);
-        assert!(v.leaving());
     }
 }

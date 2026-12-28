@@ -69,9 +69,6 @@ pub struct CollectionView {
     pub hero: Option<usize>,
     /// When the focus last moved along the row (the hero follows it after a rest).
     pub moved: Duration,
-    /// Opened from Movies' Recently added: it slides in from below the frame and back down
-    /// out of it on Back (`crate::view::Morph::SlideIn`); else it cross-fades.
-    pub slides: bool,
 }
 
 impl CollectionView {
@@ -94,7 +91,6 @@ impl CollectionView {
                 first: 0,
                 hero: None,
                 moved: Duration::ZERO,
-                slides: false,
             },
             id,
         ))

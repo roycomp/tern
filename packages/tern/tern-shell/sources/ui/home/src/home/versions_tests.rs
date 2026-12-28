@@ -193,7 +193,6 @@ fn a_collection_opens_its_view_and_back_returns_where_it_was_opened() {
     assert!(out.contains(&Action::AskItem(loft_item())));
     assert_eq!(played(&out), None);
     let v = h.collection.as_ref().expect("its view");
-    assert!(v.slides, "from Recently added: it slides");
     assert_eq!(v.members, Members::Loading);
     assert_eq!(v.at, At::Play);
     // the core's answer: its films, in release order
@@ -246,10 +245,10 @@ fn the_collection_s_play_is_the_core_s_and_a_film_s_play_key_plays_it() {
     let mut core = fake_core();
     let mut h = fake_home(&mut core);
     let entry = core.library().item(loft_item()).expect("the collection");
-    // opened elsewhere (a search's result, a hero's Details): it doesn't slide
+    // opened elsewhere (a search's result, a hero's Details)
     let out = h.open_details(&entry, NOW);
     assert!(out.contains(&Action::AskItem(loft_item())));
-    assert!(h.collection.as_ref().is_some_and(|v| !v.slides));
+    assert!(h.collection.is_some());
     // its films came with it: no wait
     assert_eq!(h.collection.as_ref().map(|v| v.films().len()), Some(2));
     assert_eq!(played(&press(&mut h, &[Key::Select])), Some(loft_item()));
