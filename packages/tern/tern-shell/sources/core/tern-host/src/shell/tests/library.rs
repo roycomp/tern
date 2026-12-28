@@ -295,9 +295,9 @@ fn a_shows_item_says_the_episode_it_plays() {
         r.library_told().into_iter().find_map(|e| match e {
             LibraryEvent::Episodes {
                 id: QueryId(2),
-                seasons: Ok(seasons),
+                episodes: Ok(show),
                 ..
-            } => Some(seasons),
+            } => Some(show.seasons),
             _ => None,
         })
     };

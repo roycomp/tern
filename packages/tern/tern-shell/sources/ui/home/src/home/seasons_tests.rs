@@ -77,8 +77,8 @@ fn serve(core: &mut FakeCore, h: &mut Home, actions: Vec<Action>) -> Vec<Library
             }) = e
             {
                 h.title_requested(kind, tmdb_id, result);
-            } else if let CoreEvent::Library(LibraryEvent::Episodes { show, seasons, .. }) = e {
-                h.episodes_answered(show, seasons);
+            } else if let CoreEvent::Library(LibraryEvent::Episodes { show, episodes, .. }) = e {
+                h.episodes_answered(show, episodes.map(|e| e.seasons));
             }
         }
     }

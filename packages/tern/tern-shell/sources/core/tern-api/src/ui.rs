@@ -424,7 +424,7 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
         LibraryRequest::Episodes { id, show } => LibraryEvent::Episodes {
             id,
             show,
-            seasons: Err(refusal),
+            episodes: Err(refusal),
         },
         LibraryRequest::Details { id, item } => LibraryEvent::Details {
             id,

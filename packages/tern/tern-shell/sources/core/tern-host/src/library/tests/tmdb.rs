@@ -119,16 +119,7 @@ impl Rig {
     }
 
     fn episodes(&mut self, show: ShowId) -> Result<Vec<Season>, LibraryError> {
-        let id = self.id();
-        self.host
-            .ask(LibraryRequest::Episodes { id, show })
-            .expect("asked");
-        self.wait("a show's episodes", |n| match n {
-            LibraryNote::Event(LibraryEvent::Episodes { id: i, seasons, .. }, _) if *i == id => {
-                Some(seasons.clone())
-            }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
-        })
+        Ok(self.show(show)?.seasons)
     }
 
     fn details(&mut self, item: ItemId) -> Result<tern_api::library::Item, LibraryError> {
@@ -289,7 +280,12 @@ fn a_key_matches_what_a_scan_found_and_pictures_come_decoded() {
         }
         LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
     });
-    let seasons = r.episodes(show.show.expect("its show")).expect("episodes");
+    let answer = r.show(show.show.expect("its show")).expect("episodes");
+    // the show's item as the list has it, with TMDB's details
+    let listed = r.all(Kind::Shows, Sort::Title).expect("a list").items;
+    assert_eq!(answer.item, listed[0]);
+    assert!(answer.item.details.is_some() && answer.item.artwork.is_some());
+    let seasons = answer.seasons;
     assert_eq!(seasons[0].name.as_deref(), Some("Season 1"));
     let fog = &seasons[0].episodes[0];
     assert_eq!(fog.details.as_ref().map(|d| d.title.as_str()), Some("Fog"));

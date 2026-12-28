@@ -299,12 +299,13 @@ fn a_show_s_episodes_are_asked_answered_and_an_older_answer_dropped() {
     round(&mut l, &mut core);
     l.ask_episodes(SHOW);
     let got = round(&mut l, &mut core);
-    let Some(Update::Episodes { show, seasons }) = got.first() else {
+    let Some(Update::Episodes { show, episodes }) = got.first() else {
         panic!("the episodes: {got:?}");
     };
     assert_eq!(*show, SHOW);
-    let seasons = seasons.as_ref().expect("the fake's show");
-    assert_eq!(seasons[0].episodes.len(), 3);
+    let answered = episodes.as_ref().expect("the fake's show");
+    assert_eq!(answered.item.id, tern_api::library::fake::show_item());
+    assert_eq!(answered.seasons[0].episodes.len(), 3);
     // asked twice: only the last answer is kept; closed: none
     l.ask_episodes(SHOW);
     let older = l.take_requests();

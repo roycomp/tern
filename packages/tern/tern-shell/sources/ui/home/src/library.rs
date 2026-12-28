@@ -24,7 +24,7 @@ use tern_api::library::{
     ArrApp, ArrSeason, Arrival, Details, Explore, ExploreError, ExploreList, FileInfo, HookAction,
     HookFailure, HookPreview, InstanceChoices, Item, ItemId, Kind, LibraryError, LibraryEvent,
     LibraryRequest, List, MatchProgress, QueryId, RequestError, RequestOutcome, Row, ScanCounts,
-    SearchQuery, SearchResults, Season, SeasonPick, ShowId, Sort, TitleState, Window,
+    SearchQuery, SearchResults, SeasonPick, ShowEpisodes, ShowId, Sort, TitleState, Window,
 };
 
 use crate::requests::{HookAsk, Statuses};
@@ -153,10 +153,10 @@ pub enum Update {
         sort: Sort,
         list: Result<List, LibraryError>,
     },
-    /// A show's seasons and episodes, or why there are none.
+    /// A show's own item with its seasons and episodes, or why there are none.
     Episodes {
         show: ShowId,
-        seasons: Result<Vec<Season>, LibraryError>,
+        episodes: Result<Box<ShowEpisodes>, LibraryError>,
     },
     /// One item as it is now.
     Item(Item),
@@ -617,16 +617,16 @@ impl Library {
                     list => vec![Update::All { kind, sort, list }],
                 }
             }
-            LibraryEvent::Episodes { id, show, seasons } => {
+            LibraryEvent::Episodes { id, show, episodes } => {
                 let Some(what) = self.answered(id) else {
                     return Vec::new();
                 };
-                match seasons {
+                match episodes {
                     Err(e) if passes(e) => {
                         self.later(what, e, now);
                         Vec::new()
                     }
-                    seasons => vec![Update::Episodes { show, seasons }],
+                    episodes => vec![Update::Episodes { show, episodes }],
                 }
             }
             LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item } => {

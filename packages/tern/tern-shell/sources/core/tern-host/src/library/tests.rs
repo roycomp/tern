@@ -13,8 +13,8 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use tern_api::library::{
-    Kind, LibraryEvent, List, NotYet, PlaceSetting, QueryId, Recording, Row, ScanCounts, ShowId,
-    Sort, Title, Window,
+    Kind, LibraryEvent, List, NotYet, PlaceSetting, QueryId, Recording, Row, ScanCounts,
+    ShowEpisodes, ShowId, Sort, Title, Window,
 };
 use tern_core::browse::{self, Entry, ListError, ListErrorKind, Listed, Listing, Place, RootKind};
 use tern_library::scan::Stat;
@@ -216,6 +216,14 @@ fn roots() -> Vec<Root> {
 /// A scratch file written (a test's own, beside what the code under test writes).
 pub(crate) fn put(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).expect("a scratch file");
+}
+
+/// The store in `scratch` over a connection of the test's own, beside the library's: for what
+/// the store itself can't be told to do (a statement that fails).
+fn beside(scratch: &Scratch) -> tern_library::sqlite::Connection {
+    let c = tern_library::sqlite::Connection::open_writable(&scratch.db()).expect("the store");
+    c.set_busy_timeout(5_000).expect("a timeout");
+    c
 }
 
 pub(crate) fn config_for_shell(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
@@ -1236,17 +1244,7 @@ fn an_item_removed_leaves_the_library_not_the_disk() {
             .items
             .is_empty()
     );
-    let id = r.id();
-    r.host
-        .ask(LibraryRequest::Episodes { id, show: sid })
-        .expect("asked");
-    let seasons = r.wait("the show's episodes", |n| match n {
-        LibraryNote::Event(LibraryEvent::Episodes { id: i, seasons, .. }, _) if *i == id => {
-            Some(seasons.clone())
-        }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
-    });
-    assert_eq!(seasons, Err(LibraryError::NoSuchItem));
+    assert_eq!(r.show(sid), Err(LibraryError::NoSuchItem));
     // the files are where they were: the next scan adds them again
     assert_eq!(fs.lock().files.len(), 4);
     r.heard.clear();
@@ -1367,19 +1365,28 @@ fn seasons() -> Fs {
 type Watched = (Option<u16>, Vec<bool>);
 
 impl Rig {
-    /// The show's seasons, by number, with whether each episode is watched.
-    fn seasons_of(&mut self, show: ShowId) -> Result<Vec<Watched>, LibraryError> {
+    /// The show's own item with its seasons.
+    fn show(&mut self, show: ShowId) -> Result<Box<ShowEpisodes>, LibraryError> {
         let id = self.id();
         self.host
             .ask(LibraryRequest::Episodes { id, show })
             .expect("asked");
-        let seasons = self.wait("the show's episodes", |n| match n {
-            LibraryNote::Event(LibraryEvent::Episodes { id: i, seasons, .. }, _) if *i == id => {
-                Some(seasons.clone())
-            }
+        self.wait("the show's episodes", |n| match n {
+            LibraryNote::Event(
+                LibraryEvent::Episodes {
+                    id: i, episodes, ..
+                },
+                _,
+            ) if *i == id => Some(episodes.clone()),
             LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
-        })?;
-        Ok(seasons
+        })
+    }
+
+    /// The show's seasons, by number, with whether each episode is watched.
+    fn seasons_of(&mut self, show: ShowId) -> Result<Vec<Watched>, LibraryError> {
+        Ok(self
+            .show(show)?
+            .seasons
             .into_iter()
             .map(|s| {
                 let watched = s.episodes.iter().map(|e| e.state.watched).collect();
@@ -1649,6 +1656,7 @@ mod arr;
 mod films;
 mod hook;
 mod search;
+mod shows;
 mod tmdb;
 mod told;
 

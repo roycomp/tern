@@ -504,14 +504,17 @@ impl Shelves {
                 }
                 Some(_) | None => Vec::new(),
             },
-            LibraryEvent::Episodes { id, seasons, .. } => {
+            LibraryEvent::Episodes { id, episodes, .. } => {
                 self.answered(
                     id,
-                    seasons.map(|s| (s.into_iter().flat_map(|s| s.episodes).collect(), false)),
+                    episodes.map(|s| {
+                        let all = s.seasons.into_iter().flat_map(|s| s.episodes);
+                        (all.collect(), false)
+                    }),
                 );
                 Vec::new()
             }
-            // a season marked or removed: the show's episodes asked again
+            // the show marked, or a season marked or removed: its episodes asked again
             LibraryEvent::EpisodesChanged { show } => match &self.open {
                 Some(open) if open.page == Page::Episodes(show) => self.ask(),
                 Some(_) | None => Vec::new(),
@@ -1248,7 +1251,7 @@ mod tests {
 
     #[test]
     fn a_show_opens_its_episodes_and_back_returns_to_the_shows() {
-        use tern_api::library::{CastMember, Details, List, Season};
+        use tern_api::library::{CastMember, Details, List, Season, ShowEpisodes};
         let mut s = Shelves {
             menu_focus: 7, // TV · All
             ..Shelves::default()
@@ -1339,12 +1342,15 @@ mod tests {
         s.event(LibraryEvent::Episodes {
             id: *id,
             show: ShowId(4),
-            seasons: Ok(vec![Season {
-                number: Some(1),
-                name: Some("Season 1".into()),
-                poster: None,
-                episodes: vec![ep],
-            }]),
+            episodes: Ok(Box::new(ShowEpisodes {
+                item: show.clone(),
+                seasons: vec![Season {
+                    number: Some(1),
+                    name: Some("Season 1".into()),
+                    poster: None,
+                    episodes: vec![ep.clone()],
+                }],
+            })),
         });
         let open = s.open.as_ref().expect("the show's page");
         assert_eq!(open.page, Page::Episodes(ShowId(4)));
@@ -1370,6 +1376,44 @@ mod tests {
         s.key(Key::Back, true);
         let open = s.open.as_ref().expect("the shows");
         assert_eq!((open.page, open.focus), (Page::All, 1));
+        // marked there: the show's own item, every episode of it
+        let marked = |s: &mut Shelves| {
+            s.key(Key::Right, true);
+            let (item, _) = s.actions.clone().expect("actions");
+            let at = actions(&item)
+                .iter()
+                .position(|a| *a == Action::Watched(true))
+                .expect("a mark");
+            for _ in 0..at {
+                s.key(Key::Down, true);
+            }
+            s.key(Key::Select, true)
+        };
+        let mark = |item| {
+            let watched = true;
+            Outcome::Ask(vec![LibraryRequest::SetWatched { item, watched }.into()])
+        };
+        assert_eq!(marked(&mut s), mark(show.id));
+        // in "Recently added" the show stands as its newest episode, named as that episode:
+        // the mark is that episode's, no action there is for the whole show
+        s.key(Key::Back, true);
+        s.menu_focus = 5;
+        assert_eq!(MENU[s.menu_focus], (Kind::Shows, Page::Recent));
+        let Outcome::Ask(r) = s.key(Key::Select, true) else {
+            panic!("the row asked")
+        };
+        let [Request::Library(LibraryRequest::Row { id, row, kind, .. })] = r.as_slice() else {
+            panic!("{r:?}")
+        };
+        s.event(LibraryEvent::Row {
+            id: *id,
+            row: *row,
+            kind: *kind,
+            items: Ok(vec![ep.clone()]),
+        });
+        assert_eq!(item_label(&ep), "Harbour Lights S01E01 · Fog");
+        assert_eq!(actions(&ep), [Action::Play, Action::Watched(true)]);
+        assert_eq!(marked(&mut s), mark(ep.id));
         // an unmatched film says so
         let mut f = film(9, "Quiet", None, false);
         f.matched = MatchState::Unmatched;

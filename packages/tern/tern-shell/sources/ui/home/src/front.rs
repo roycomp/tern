@@ -591,7 +591,8 @@ impl Front {
                 }
             }
             Update::All { kind, sort, list } => self.home.all_answered(kind, sort, list),
-            Update::Episodes { show, seasons } => {
+            Update::Episodes { show, episodes } => {
+                let seasons = episodes.map(|e| e.seasons);
                 if !self.home.episodes_answered(show, seasons) {
                     return;
                 }

@@ -1350,8 +1350,8 @@ fn a_shows_options_send_the_core_its_requests() {
             // the fake answers artwork for an episode's or a film's item only: the show's
             // is answered below, as the core does
             for e in core.take_ready() {
-                if let CoreEvent::Library(LibraryEvent::Episodes { show, seasons, .. }) = e {
-                    h.episodes_answered(show, seasons);
+                if let CoreEvent::Library(LibraryEvent::Episodes { show, episodes, .. }) = e {
+                    h.episodes_answered(show, episodes.map(|e| e.seasons));
                 } else if let CoreEvent::Library(
                     LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item },
                 ) = e

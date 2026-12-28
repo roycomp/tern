@@ -3261,8 +3261,8 @@ fn a_library_show_s_request_more_sits_at_its_bar_s_right_and_the_bar_makes_room(
         show,
     }));
     for e in core.take_ready() {
-        if let CoreEvent::Library(LibraryEvent::Episodes { show, seasons, .. }) = e {
-            h.episodes_answered(show, seasons);
+        if let CoreEvent::Library(LibraryEvent::Episodes { show, episodes, .. }) = e {
+            h.episodes_answered(show, episodes.map(|e| e.seasons));
         }
     }
     let has = |h: &Home, want: &str| said(h, &f).iter().any(|w| w == want);

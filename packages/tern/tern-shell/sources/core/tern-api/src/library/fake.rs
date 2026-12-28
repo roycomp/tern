@@ -14,11 +14,13 @@
 //! Step 2's (TMDB): three films and the show matched, with made-up details and small
 //! generated pictures (each a gradient in a colour of its own; a logo with alpha), one film
 //! unmatched, the file not recognised not asked; the show grouped in `All` of shows
-//! ([`SHOW`], its item [`show_item`]); `Episodes`, `Details` and `Picture` answered at once
-//! (a picture decoded to fit the size asked, as the core does); the show's item's marks,
-//! artwork and removal and a season's marks and removal (`SetSeasonWatched`, `RemoveSeason`)
-//! answered as the core answers them. [`FakeLibrary::hold_picture`]
-//! makes a picture "being fetched" until [`FakeLibrary::release_picture`].
+//! ([`SHOW`], its item [`show_item`], which `Episodes` answers with its seasons);
+//! `Episodes`, `Details` and `Picture` answered at once (a picture decoded to fit the size
+//! asked, as the core does); the show's item's marks, artwork and removal and a season's marks
+//! and removal (`SetSeasonWatched`, `RemoveSeason`) answered as the core answers them: an
+//! episode's item stands for that episode alone, but for its artwork, which is its show's.
+//! [`FakeLibrary::hold_picture`] makes a picture "being fetched" until
+//! [`FakeLibrary::release_picture`].
 //!
 //! Step 3's (ratings, Explore: `explore`): the matched films and the show carry made-up
 //! ratings (some sources missing, some under [`FRESH`](super::FRESH), some at or over it);
@@ -83,8 +85,8 @@ use super::{
     InstanceChoices, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest,
     List, MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
     PlaceSetting, QualityProfile, RatingSource, Ratings, Recording, RequestError, RequestOutcome,
-    RootFolder, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowId, Sort, Title, TitleState,
-    UserState, Window, start_at,
+    RootFolder, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowEpisodes, ShowId, Sort, Title,
+    TitleState, UserState, Window, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -122,6 +124,14 @@ fn season_of(e: &Entry) -> Option<u16> {
     match &e.item.title {
         Title::Episode { season, .. } => *season,
         Title::Film { .. } | Title::Show { .. } | Title::Unknown { .. } => None,
+    }
+}
+
+/// An item marked watched (its resume point goes) or not.
+fn set_watched(state: &mut UserState, watched: bool) {
+    state.watched = watched;
+    if watched {
+        state.resume = None;
     }
 }
 
@@ -949,6 +959,27 @@ impl FakeLibrary {
             .collect()
     }
 
+    /// Episodes of the show marked by `mark`: each as it is then, then the show's item, its
+    /// resume row and its episodes said changed, as the core says them.
+    fn show_marked(&mut self, ids: &[ItemId], mark: impl Fn(&mut UserState)) -> Vec<CoreEvent> {
+        let mut out: Vec<CoreEvent> = Vec::new();
+        for e in self.entries.iter_mut().filter(|e| ids.contains(&e.item.id)) {
+            mark(&mut e.item.state);
+            let item = e.item.clone();
+            out.push(LibraryEvent::Item { item }.into());
+        }
+        out.push(LibraryEvent::ItemChanged { item: self.show() }.into());
+        out.push(
+            LibraryEvent::RowChanged {
+                row: Row::Resume,
+                kind: Kind::Shows,
+            }
+            .into(),
+        );
+        out.push(LibraryEvent::EpisodesChanged { show: SHOW }.into());
+        out
+    }
+
     fn row(&self, row: Row, kind: Kind, limit: u16) -> Result<Vec<Item>, LibraryError> {
         let limit = usize::from(limit.min(MAX_ROW));
         let in_progress = |e: &&Entry| e.item.state.resume.is_some() && !e.item.state.watched;
@@ -1253,34 +1284,26 @@ impl FakeLibrary {
                 out.extend(recorded);
                 out
             }
+            // the show's: every episode of it at once
             LibraryRequest::SetWatched { item, watched } if *item == show_item() => {
                 let ids: Vec<ItemId> = self.of_kind(Kind::Shows).map(|e| e.item.id).collect();
-                let mut out = Vec::new();
-                for id in ids {
-                    let r = LibraryRequest::SetWatched {
-                        item: id,
-                        watched: *watched,
-                    };
-                    out.extend(self.request(&r, sessions));
+                if ids.is_empty() {
+                    return refused(LibraryError::NoSuchItem);
                 }
-                out
+                self.show_marked(&ids, |s| set_watched(s, *watched))
             }
             LibraryRequest::ClearResume { item } if *item == show_item() => {
                 let ids: Vec<ItemId> = self.of_kind(Kind::Shows).map(|e| e.item.id).collect();
-                let mut out = Vec::new();
-                for id in ids {
-                    out.extend(self.request(&LibraryRequest::ClearResume { item: id }, sessions));
+                if ids.is_empty() {
+                    return refused(LibraryError::NoSuchItem);
                 }
-                out
+                self.show_marked(&ids, |s| s.resume = None)
             }
             LibraryRequest::SetWatched { item, watched } => {
                 let Some(e) = self.entry_mut(*item) else {
                     return refused(LibraryError::NoSuchItem);
                 };
-                e.item.state.watched = *watched;
-                if *watched {
-                    e.item.state.resume = None;
-                }
+                set_watched(&mut e.item.state, *watched);
                 let kind = e.kind;
                 vec![
                     LibraryEvent::Item {
@@ -1339,8 +1362,10 @@ impl FakeLibrary {
                 if !known(poster, &[11, 21, 31]) || !known(backdrop, &[12, 22, 32]) {
                     return refused(LibraryError::NoPicture);
                 }
-                // the show's: every episode of it, then the show's item (as the core says it)
-                if *item == show_item() {
+                // the show's (an episode's is its show's): every episode of it, then the
+                // show's item, as the core says it
+                let of_show = self.entry(*item).is_some_and(|e| e.kind == Kind::Shows);
+                if *item == show_item() || of_show {
                     if !self.has_show() {
                         return refused(LibraryError::NoSuchItem);
                     }
@@ -1400,29 +1425,7 @@ impl FakeLibrary {
                 if ids.is_empty() {
                     return refused(LibraryError::NoSuchItem);
                 }
-                let mut out: Vec<CoreEvent> = Vec::new();
-                for e in self.entries.iter_mut().filter(|e| ids.contains(&e.item.id)) {
-                    e.item.state.watched = *watched;
-                    if *watched {
-                        e.item.state.resume = None;
-                    }
-                    out.push(
-                        LibraryEvent::Item {
-                            item: e.item.clone(),
-                        }
-                        .into(),
-                    );
-                }
-                out.push(LibraryEvent::ItemChanged { item: self.show() }.into());
-                out.push(
-                    LibraryEvent::RowChanged {
-                        row: Row::Resume,
-                        kind: Kind::Shows,
-                    }
-                    .into(),
-                );
-                out.push(LibraryEvent::EpisodesChanged { show: *show }.into());
-                out
+                self.show_marked(&ids, |s| set_watched(s, *watched))
             }
             LibraryRequest::RemoveSeason { show, season } => {
                 let ids = self.season_ids(*show, *season);
@@ -1500,7 +1503,7 @@ impl FakeLibrary {
                 .into(),
             ],
             LibraryRequest::Episodes { id, show } => {
-                let seasons = if *show == SHOW && self.has_show() {
+                let episodes = if *show == SHOW && self.has_show() {
                     let mut seasons: Vec<Season> = Vec::new();
                     for e in self.of_kind(Kind::Shows) {
                         let number = season_of(e);
@@ -1517,7 +1520,10 @@ impl FakeLibrary {
                             s.episodes.push(e.item.clone());
                         }
                     }
-                    Ok(seasons)
+                    Ok(Box::new(ShowEpisodes {
+                        item: self.show(),
+                        seasons,
+                    }))
                 } else {
                     Err(LibraryError::NoSuchItem)
                 };
@@ -1525,7 +1531,7 @@ impl FakeLibrary {
                     LibraryEvent::Episodes {
                         id: *id,
                         show: *show,
-                        seasons,
+                        episodes,
                     }
                     .into(),
                 ]
@@ -2164,13 +2170,14 @@ mod tests {
             },
         );
         let LibraryEvent::Episodes {
-            seasons: Ok(seasons),
-            ..
+            episodes: Ok(show), ..
         } = eps
         else {
             panic!("{eps:?}")
         };
-        assert_eq!(seasons[0].episodes.len(), 3);
+        // with the show's own item, the one the list gives
+        assert_eq!(show.item, list.items[0]);
+        assert_eq!(show.seasons[0].episodes.len(), 3);
         let pic = lib.picture(PictureId(11), 100, 100).expect("a picture");
         assert_eq!((pic.width, pic.height), (66, 100));
         assert_eq!(pic.rgba.len(), 66 * 100 * 4);
@@ -2347,11 +2354,12 @@ mod tests {
                 show: SHOW,
             },
         );
-        let LibraryEvent::Episodes { seasons, .. } = e else {
+        let LibraryEvent::Episodes { episodes, .. } = e else {
             panic!("not the episodes: {e:?}");
         };
-        seasons.map(|s| {
-            s.into_iter()
+        episodes.map(|s| {
+            s.seasons
+                .into_iter()
                 .map(|s| (s.number, s.episodes.iter().map(|e| e.id).collect()))
                 .collect()
         })
@@ -2533,6 +2541,102 @@ mod tests {
         assert_eq!(lib.of_kind(Kind::Shows).count(), 0);
         assert_eq!(lib.item(show_item()), None);
         assert_eq!(lib.of_kind(Kind::Films).count(), 5);
+    }
+
+    /// A show opened from its item in "Recently added", an episode's: the item its
+    /// `Episodes` answer carries is the show's, whose marks are every episode's (its events a
+    /// season's), with nothing left to continue; the row's own item marks that episode alone.
+    #[test]
+    fn a_show_opened_from_a_row_is_marked_whole_by_its_answered_item() {
+        let mut lib = FakeLibrary::new();
+        let mut s = FakeSessions::new();
+        let row = |lib: &FakeLibrary, row| lib.row(row, Kind::Shows, 50).expect("the row");
+        let watched = |lib: &FakeLibrary| -> Vec<bool> {
+            lib.of_kind(Kind::Shows)
+                .map(|e| e.item.state.watched)
+                .collect()
+        };
+        let recent = row(&lib, Row::RecentlyAdded).remove(0);
+        assert_eq!(recent.kind(), ItemKind::Episode);
+        let e = one(
+            &mut lib,
+            LibraryRequest::Episodes {
+                id: QueryId(1),
+                show: recent.show.expect("its show"),
+            },
+        );
+        let LibraryEvent::Episodes {
+            episodes: Ok(show), ..
+        } = e
+        else {
+            panic!("not the episodes: {e:?}");
+        };
+        assert_eq!((show.item.id, show.item.show), (show_item(), recent.show));
+
+        let mark = |item, watched| LibraryRequest::SetWatched { item, watched };
+        lib.request(&mark(recent.id, true), &mut s);
+        // the first was watched already, the one in progress still isn't
+        assert_eq!(watched(&lib), [true, false, true]);
+        for on in [true, false] {
+            let out = library(lib.request(&mark(show.item.id, on), &mut s));
+            assert_eq!(watched(&lib), [on; 3]);
+            assert!(out[..3].iter().all(|e| matches!(
+                e,
+                LibraryEvent::Item { item } if item.state.watched == on
+                    && item.state.resume.is_none()
+            )));
+            assert_eq!(
+                out[3..],
+                [
+                    LibraryEvent::ItemChanged { item: lib.show() },
+                    LibraryEvent::RowChanged {
+                        row: Row::Resume,
+                        kind: Kind::Shows
+                    },
+                    LibraryEvent::EpisodesChanged { show: SHOW },
+                ]
+            );
+            assert_eq!(row(&lib, Row::Resume), []);
+            if on {
+                assert_eq!(row(&lib, Row::Continue), []);
+            }
+            // the first again, with none in progress
+            assert_eq!(lib.next_episode(), Some(ItemId(5)));
+        }
+
+        // the resume points of all of it
+        let mut lib = FakeLibrary::new();
+        assert_eq!(row(&lib, Row::Resume).len(), 1);
+        let clear = LibraryRequest::ClearResume { item: show.item.id };
+        let out = library(lib.request(&clear, &mut s));
+        assert_eq!(
+            out.last(),
+            Some(&LibraryEvent::EpisodesChanged { show: SHOW })
+        );
+        assert_eq!(row(&lib, Row::Resume), []);
+
+        // artwork chosen on the row's item is the show's
+        let choose = LibraryRequest::SetArtwork {
+            item: recent.id,
+            poster: Some(PictureId(21)),
+            backdrop: None,
+        };
+        assert_eq!(lib.request(&choose, &mut s).len(), 4);
+        let poster = lib.show().artwork.expect("artwork").poster;
+        assert_eq!(poster, Some(PictureId(21)));
+
+        // removed: all of it, and nothing left to mark
+        lib.request(&LibraryRequest::Remove { item: show.item.id }, &mut s);
+        assert_eq!(row(&lib, Row::RecentlyAdded), []);
+        for r in [mark(show.item.id, true), clear] {
+            assert_eq!(
+                one(&mut lib, r.clone()),
+                LibraryEvent::Refused {
+                    request: r,
+                    refusal: LibraryError::NoSuchItem
+                }
+            );
+        }
     }
 
     fn items(events: &[CoreEvent]) -> Vec<Item> {

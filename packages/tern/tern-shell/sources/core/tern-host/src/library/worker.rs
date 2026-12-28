@@ -12,7 +12,7 @@ use std::time::Duration;
 use tern_api::library::{
     EXPLORE_ITEMS, EXPLORE_POPULAR_FOR, EXPLORE_TOP_FOR, Explore, ExploreError, ExploreList, Item,
     ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
-    MAX_TOP_OF_YEAR, NotYet, QueryId, Recording, Row, Season, ShowId, Sort,
+    MAX_TOP_OF_YEAR, NotYet, QueryId, Recording, Row, Season, ShowEpisodes, ShowId, Sort,
 };
 use tern_library::scan::Source;
 use tern_library::store::ratings::InLibrary;
@@ -614,67 +614,13 @@ impl Worker {
         }
     }
 
-    /// A show's seasons on the box, each with its episodes in order.
+    /// A show's own item and its seasons on the box, each with its episodes in order.
     fn episodes(&self, lib: &mut Library, id: tern_api::library::QueryId, show: ShowId) {
-        let Some(group) = conv::group_of(show) else {
-            return self.tell(LibraryEvent::Episodes {
-                id,
-                show,
-                seasons: Err(LibraryError::NoSuchItem),
-            });
+        let (episodes, files) = match show_episodes(lib, show) {
+            Ok((e, files)) => (Ok(e), files),
+            Err(e) => (Err(e), Vec::new()),
         };
-        let found = lib.episodes_of(group).and_then(|eps| {
-            let named = match lib.title_of_group(group)? {
-                Some(t) => lib.seasons_of(t)?,
-                None => Vec::new(),
-            };
-            Ok((eps, named))
-        });
-        let (eps, named) = match found {
-            Ok(f) => f,
-            Err(e) => {
-                return self.tell(LibraryEvent::Episodes {
-                    id,
-                    show,
-                    seasons: Err(conv::error(&e)),
-                });
-            }
-        };
-        if eps.is_empty() {
-            return self.tell(LibraryEvent::Episodes {
-                id,
-                show,
-                seasons: Err(LibraryError::NoSuchItem),
-            });
-        }
-        let mut seasons: Vec<Season> = Vec::new();
-        for e in &eps {
-            let number = match &e.what {
-                tern_library::recognise::Recognised::Episode(ep) => ep.season,
-                tern_library::recognise::Recognised::Film(_)
-                | tern_library::recognise::Recognised::Unknown { .. } => None,
-            };
-            if seasons.last().is_none_or(|s| s.number != number) {
-                let meta = named.iter().find(|m| Some(m.number) == number);
-                seasons.push(Season {
-                    number,
-                    name: meta.and_then(|m| m.name.clone()),
-                    poster: meta.and_then(|m| m.poster).map(conv::picture_id),
-                    episodes: Vec::new(),
-                });
-            }
-            if let Some(s) = seasons.last_mut() {
-                s.episodes.push(conv::item(e));
-            }
-        }
-        self.tell_with(
-            LibraryEvent::Episodes {
-                id,
-                show,
-                seasons: Ok(seasons),
-            },
-            &eps,
-        );
+        self.tell_with(LibraryEvent::Episodes { id, show, episodes }, &files);
     }
 
     fn refuse(&self, request: LibraryRequest, refusal: LibraryError) {
@@ -703,7 +649,7 @@ impl Worker {
             LibraryRequest::Episodes { id, show } => self.tell(LibraryEvent::Episodes {
                 id,
                 show,
-                seasons: Err(refusal),
+                episodes: Err(refusal),
             }),
             LibraryRequest::Details { id, item } => self.tell(LibraryEvent::Details {
                 id,
@@ -907,6 +853,17 @@ impl Worker {
         if let Err(e) = all_or_none(lib, &files, |lib, f| lib.set_watched(f, watched, now)) {
             return self.refuse(r, conv::error(&e));
         }
+        self.show_marked(lib, group, files);
+    }
+
+    /// Episodes of the show `group` marked: each as it is now, then the show's item, its
+    /// resume row and its episodes said to have changed.
+    fn show_marked(
+        &self,
+        lib: &mut Library,
+        group: tern_library::store::meta::GroupId,
+        files: Vec<FileId>,
+    ) {
         for file in files {
             self.changed(lib, file, false);
         }
@@ -919,7 +876,9 @@ impl Worker {
             row: Row::Resume,
             kind: Kind::Shows,
         });
-        self.tell(LibraryEvent::EpisodesChanged { show });
+        self.tell(LibraryEvent::EpisodesChanged {
+            show: conv::show_id(group),
+        });
     }
 
     /// A season taken out of the library, in one transaction (the files are never touched;
@@ -939,7 +898,9 @@ impl Worker {
         self.tell(LibraryEvent::EpisodesChanged { show });
     }
 
-    /// A user's mark on an item: done, then the item as it is and its resume row changed.
+    /// A user's mark on an item: done, then the item as it is and its resume row changed. On a
+    /// show's item: on every episode of it on the box in one transaction, then told as a
+    /// season's.
     fn mark(
         &self,
         lib: &mut Library,
@@ -983,23 +944,10 @@ impl Worker {
                 Ok(_) => return self.refuse(r, LibraryError::NoSuchItem),
                 Err(e) => return self.refuse(r, conv::error(&e)),
             };
-            for file in &files {
-                if let Err(e) = f(lib, *file) {
-                    return self.refuse(r, conv::error(&e));
-                }
+            if let Err(e) = all_or_none(lib, &files, f) {
+                return self.refuse(r, conv::error(&e));
             }
-            for file in files {
-                self.changed(lib, file, false);
-            }
-            if let Ok(Some(s)) = lib.show(group) {
-                self.tell(LibraryEvent::ItemChanged {
-                    item: conv::show_item(&s),
-                });
-            }
-            return self.tell(LibraryEvent::RowChanged {
-                row: Row::Resume,
-                kind: Kind::Shows,
-            });
+            return self.show_marked(lib, group, files);
         }
         let Some(file) = conv::file_id(item) else {
             return self.refuse(r, LibraryError::NoSuchItem);
@@ -1147,6 +1095,50 @@ pub(super) fn all_or_none(
 
 fn ms(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The show's own item and its seasons on the box, each with its episodes in order; and the
+/// episodes as the store has them (their files go with the answer, for the loop).
+fn show_episodes(
+    lib: &mut Library,
+    show: ShowId,
+) -> Result<(Box<ShowEpisodes>, Vec<tern_library::store::Item>), LibraryError> {
+    let group = conv::group_of(show).ok_or(LibraryError::NoSuchItem)?;
+    let error = |e| conv::error(&e);
+    let entry = lib
+        .show(group)
+        .map_err(error)?
+        .ok_or(LibraryError::NoSuchItem)?;
+    let eps = lib.episodes_of(group).map_err(error)?;
+    if eps.is_empty() {
+        return Err(LibraryError::NoSuchItem);
+    }
+    let named = match lib.title_of_group(group).map_err(error)? {
+        Some(t) => lib.seasons_of(t).map_err(error)?,
+        None => Vec::new(),
+    };
+    let mut seasons: Vec<Season> = Vec::new();
+    for e in &eps {
+        let number = match &e.what {
+            tern_library::recognise::Recognised::Episode(ep) => ep.season,
+            tern_library::recognise::Recognised::Film(_)
+            | tern_library::recognise::Recognised::Unknown { .. } => None,
+        };
+        if seasons.last().is_none_or(|s| s.number != number) {
+            let meta = named.iter().find(|m| Some(m.number) == number);
+            seasons.push(Season {
+                number,
+                name: meta.and_then(|m| m.name.clone()),
+                poster: meta.and_then(|m| m.poster).map(conv::picture_id),
+                episodes: Vec::new(),
+            });
+        }
+        if let Some(s) = seasons.last_mut() {
+            s.episodes.push(conv::item(e));
+        }
+    }
+    let item = conv::show_item(&entry);
+    Ok((Box::new(ShowEpisodes { item, seasons }), eps))
 }
 
 /// An item's file and resume point, for a `Play`; or why it can't be played.

@@ -38,12 +38,25 @@
 //! - [`LibraryRequest::Remove`] is answered with the rows and the full list of the item's
 //!   kind said to have changed ([`LibraryEvent::RowChanged`], [`LibraryEvent::ListChanged`]);
 //!   or refused.
+//! - **What is asked for a whole show takes the show's item**, never the one a row stood for
+//!   it with: [`Row::RecentlyAdded`] and [`Row::Continue`] give a show as one of its episodes,
+//!   and a mark or a removal of that item is that episode's alone. The show's item comes with
+//!   its seasons ([`ShowEpisodes::item`], the answer to [`LibraryRequest::Episodes`]; it is
+//!   the one [`LibraryRequest::All`] of [`Kind::Shows`] gives), so a view of a show has it
+//!   whatever item it was opened from: its [`LibraryRequest::SetWatched`],
+//!   [`LibraryRequest::ClearResume`], [`LibraryRequest::Remove`], [`LibraryRequest::Artwork`]
+//!   and [`LibraryRequest::SetArtwork`] are asked of it.
+//! - A show's marks (its item's `SetWatched` and `ClearResume`) are one transaction over every
+//!   episode of it on the box, its specials and those known by their date only among them (all
+//!   of them or none: a refusal leaves the show as it was), answered by each episode as it is
+//!   then ([`LibraryEvent::Item`]), the show's item ([`LibraryEvent::ItemChanged`]), its resume
+//!   row and [`LibraryEvent::EpisodesChanged`].
 //! - A season's marks and removal, [`LibraryRequest::SetSeasonWatched`] and
 //!   [`LibraryRequest::RemoveSeason`], are each one transaction over the season's episodes on
 //!   the box (all of them or none: a refusal leaves the season as it was). They are answered
 //!   as their item requests are for a show's item ([`LibraryRequest::SetWatched`]: each
-//!   episode as it is then, the show's item changed and its resume row;
-//!   [`LibraryRequest::Remove`]: the rows and the full list of shows), then
+//!   episode as it is then, the show's item changed, its resume row and its episodes;
+//!   [`LibraryRequest::Remove`]: the rows and the full list of shows), a removal too with
 //!   [`LibraryEvent::EpisodesChanged`] for the show (a view that asked its
 //!   [`LibraryRequest::Episodes`] asks again); or refused, [`LibraryError::NoSuchItem`] for a
 //!   show the core doesn't know or a season with no episode on the box.
@@ -83,9 +96,9 @@
 //! - **Shows grouped:** [`LibraryRequest::All`] of [`Kind::Shows`] answers one item per show
 //!   ([`Title::Show`], with its episode count; its [`Item::show`] the show), then the files of
 //!   that shelf not recognised as episodes. [`LibraryRequest::Episodes`] answers a show's
-//!   seasons and their episodes in order ([`LibraryEvent::Episodes`]). A show's item plays its
-//!   next episode (the one in progress, else the first not watched, else the first); marks on
-//!   it apply to every episode of it on the box.
+//!   own item with its seasons and their episodes in order ([`LibraryEvent::Episodes`],
+//!   [`ShowEpisodes`]). A show's item plays its next episode (the one in progress, else the
+//!   first not watched, else the first); marks on it apply to every episode of it on the box.
 //! - **A title's page:** [`LibraryRequest::Details`] answers one item as it is now, with all
 //!   its details ([`LibraryEvent::Details`]): for a film its directors and writers, for a
 //!   show its creators, and the top-billed cast (at most [`MAX_CAST`]) with each one's part
@@ -389,8 +402,8 @@ pub enum Kind {
 pub enum Row {
     /// Files started and not finished, the last played first.
     Resume,
-    /// The files added last; for TV one item per show (its newest file), the show with the
-    /// newest first.
+    /// The files added last; for TV one item per show (its newest file: an episode's item, not
+    /// the show's, which its [`ShowEpisodes::item`] is), the show with the newest first.
     RecentlyAdded,
     /// The best rated of the last 12 months, from the library: its matched films (for TV, its
     /// shows, one [`Title::Show`] item each, as [`LibraryRequest::All`] gives them) released
@@ -742,6 +755,18 @@ pub struct Season {
     pub name: Option<String>,
     pub poster: Option<PictureId>,
     pub episodes: Vec<Item>,
+}
+
+/// A show on the box with all of its episodes: the answer to [`LibraryRequest::Episodes`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ShowEpisodes {
+    /// The show's own item ([`Title::Show`]), as [`LibraryRequest::All`] of [`Kind::Shows`]
+    /// gives it: what every request for the whole show takes, whatever item a UI opened the
+    /// show from (the module's comment).
+    pub item: Item,
+    /// Its seasons on the box in order: the specials (0) first, the episodes known by their
+    /// date only last. Never empty.
+    pub seasons: Vec<Season>,
 }
 
 /// A decoded picture: `width` by `height` pixels, RGBA 8 bits a channel, premultiplied alpha
@@ -1571,9 +1596,11 @@ pub enum LibraryRequest {
     All { id: QueryId, kind: Kind, sort: Sort },
     /// Play the item, as a new playback session (the module's comment).
     Play { session: SessionId, item: ItemId },
-    /// Mark the item watched (its resume point goes) or not.
+    /// Mark the item watched (its resume point goes) or not; a show's item: every episode of
+    /// it, all of them or none.
     SetWatched { item: ItemId, watched: bool },
-    /// The item starts from the beginning next time.
+    /// The item starts from the beginning next time; a show's item: every episode of it, all
+    /// of them or none.
     ClearResume { item: ItemId },
     /// Take the item out of the library (a show's item: every episode of it): what the box
     /// knows of its files goes (their marks and resume points too); the files themselves are
@@ -1628,7 +1655,7 @@ pub enum LibraryRequest {
         max_width: u16,
         max_height: u16,
     },
-    /// A show's seasons and episodes on the box.
+    /// A show's own item, with its seasons and episodes on the box ([`ShowEpisodes`]).
     Episodes { id: QueryId, show: ShowId },
     /// One item as it is now, with all its details (a title's page).
     Details { id: QueryId, item: ItemId },
@@ -1741,14 +1768,15 @@ pub enum LibraryEvent {
     },
     /// A picture answered [`NotYet::Picture`] is there now: ask again.
     PictureReady { picture: PictureId },
-    /// The answer to [`LibraryRequest::Episodes`].
+    /// The answer to [`LibraryRequest::Episodes`] (boxed: an event stays small to move).
     Episodes {
         id: QueryId,
         show: ShowId,
-        seasons: Result<Vec<Season>, LibraryError>,
+        episodes: Result<Box<ShowEpisodes>, LibraryError>,
     },
-    /// A show's seasons or episodes changed by a season's request
-    /// ([`LibraryRequest::SetSeasonWatched`], [`LibraryRequest::RemoveSeason`]): a view
+    /// A show's seasons or episodes changed by a request for a season of it
+    /// ([`LibraryRequest::SetSeasonWatched`], [`LibraryRequest::RemoveSeason`]) or for all of
+    /// it (its item's [`LibraryRequest::SetWatched`], [`LibraryRequest::ClearResume`]): a view
     /// showing its [`LibraryRequest::Episodes`] asks again.
     EpisodesChanged { show: ShowId },
     /// The answer to [`LibraryRequest::Details`].

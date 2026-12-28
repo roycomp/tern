@@ -2684,7 +2684,7 @@ impl<S: EventSource> Shell<S> {
             LibraryRequest::Episodes { id, show } => LibraryEvent::Episodes {
                 id,
                 show,
-                seasons: Err(refusal),
+                episodes: Err(refusal),
             },
             LibraryRequest::Details { id, item } => LibraryEvent::Details {
                 id,
@@ -2891,10 +2891,9 @@ impl<S: EventSource> Shell<S> {
                 details: Ok(item), ..
             } => self.keep(std::slice::from_ref(item), files),
             LibraryEvent::Episodes {
-                seasons: Ok(seasons),
-                ..
+                episodes: Ok(show), ..
             } => {
-                for s in seasons {
+                for s in &show.seasons {
                     self.keep(&s.episodes, files);
                 }
             }
@@ -2915,7 +2914,7 @@ impl<S: EventSource> Shell<S> {
                 details: Err(_), ..
             }
             | LibraryEvent::Episodes {
-                seasons: Err(_), ..
+                episodes: Err(_), ..
             }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
