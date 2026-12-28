@@ -20,9 +20,11 @@ on `main` a plain `make image` builds Home). The box's image of 2026-12-22 is bu
 
 ## Waiting on the user
 
-- **To try on the TV** (the box runs `e4d7ddd-home`, 2026-12-28): Up and Down held in a 4K film, then another film;
-  a series marked watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa. Then
-  read, over SSH: "HEVC decoder opens with … of CMA free" level over the skips, no `linux,cma` dma-buf left when idle.
+- **To try on the TV** (the box runs `436065c-home`, 2026-12-28): Up and Down held in a 4K film, then another film;
+  a series marked watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the
+  bigger bubbles; Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear
+  of the switch; a collection's fade. Then read, over SSH: "HEVC decoder opens with … of CMA free" level over the skips,
+  no `linux,cma` dma-buf left when idle.
 - **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
   through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) are on the box.
 - **The wizard's TV turn:** one pane that stays, only its content changing?

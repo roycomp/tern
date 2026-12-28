@@ -3706,3 +3706,18 @@ Reading the box's log I piped into its `paste`, which is LibreELEC's upload scri
 into its `/tmp`. Nothing was sent (no `curl` in the image, and no lines to send); the empty `/tmp/.none` goes at the next
 restart. From now on the box only prints, and the text work is done on the PC. The decoder's memory: 512512 of 524288 kB
 free, but nothing has been played since the image's restart, so the fix is not shown yet.
+
+## 2026-12-28 — Bigger bubbles, a collection's fade, Explore's hero, slide and heights
+
+- A highlighted bubble grows by a tenth, its word and icon with it, 28 px between two (3737802). A collection
+  cross-fades from everywhere (b5eecee).
+- Explore (61f9644): a title not in the library has its own screen's row in the hero (Request with its state, Request
+  more, Details, "Not in your library", the line under them), the state asked 400 ms after the hero settles, the last
+  100 kept for the session; Request takes no OK before the first answer (1.5 s at most). OK on a poster brings the hero
+  down as on Movies, from both rows. No caption under Popular's posters, so the page isn't lifted and the logo clears the
+  switch by 22 px; Top rated keeps its caption (the hero is out of sight there).
+- 2217 tests pass; pixel lock record 12; pictures in `docs/logs/2026-12-28-explore-hero/`. The slide from Top rated
+  makes more captures than Movies' (0.22 of a screen at worst on Back): its frame times on the Pi aren't measured.
+- Image `devel-20261228231259-436065c-home`: gate 17 of 17, installed with one reboot, healthy
+  (`docs/logs/2026-12-28-after-second-install.txt`). The decoder's fix is still to be tried: nothing was played between
+  the two installs.
