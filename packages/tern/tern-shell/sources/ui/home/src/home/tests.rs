@@ -905,9 +905,12 @@ fn in_settings_ok_adjusts_the_frost_and_left_and_right_step_it_in_tens() {
     press(&mut h, &[Key::Select]);
     assert_eq!(h.overlay, Some(Overlay::Settings));
     press(&mut h, &TO_FROST);
-    // on its row Left and Right change nothing; OK starts adjusting it
+    // on its row Left and Right change nothing (Right goes onto the rows' scroll bar, Left
+    // back); OK starts adjusting it
     assert!(press(&mut h, &[Key::Right]).is_empty());
-    assert_eq!(h.frost_percent, 30);
+    assert!(h.on_bar(crate::scrollbar::ListId::SetRows));
+    assert!(press(&mut h, &[Key::Left]).is_empty());
+    assert_eq!((h.bar_on(), h.frost_percent), (None, 30));
     assert!(press(&mut h, &[Key::Select]).is_empty());
     assert!(h.settings.adjust);
     assert_eq!(press(&mut h, &[Key::Right]), vec![Action::Frost(40)]);
@@ -930,7 +933,7 @@ fn in_settings_ok_adjusts_the_frost_and_left_and_right_step_it_in_tens() {
     press(&mut h, &[Key::Right, Key::Up, Key::PlayPause]);
     assert_eq!(h.frost_percent, 10);
     assert!(!h.settings.adjust);
-    assert!(press(&mut h, &[Key::Right]).is_empty());
+    assert!(press(&mut h, &[Key::Right, Key::Left]).is_empty());
     assert_eq!(h.overlay, Some(Overlay::Settings));
     press(&mut h, &[Key::Back, Key::Back]);
     assert_eq!((h.overlay, h.frost_percent), (None, 10));

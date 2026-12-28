@@ -7,7 +7,8 @@
 //! on a source's folder from its editor in Settings (Browse); OK on a folder opens it below,
 //! OK (or
 //! Play) on a video plays it, the page and channel keys move by three rows, Back goes up a
-//! folder and, from the first, closes the browser where it was opened. The core lists
+//! folder and, from the first, closes the browser where it was opened; Right from a row's last
+//! tile goes onto the scroll bar (`crate::scrollbar`). The core lists
 //! (ADR-0011, point 2: read-only, through the browse API); a listing that fails says why, and
 //! OK asks again.
 

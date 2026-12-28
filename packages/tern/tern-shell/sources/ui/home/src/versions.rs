@@ -10,13 +10,17 @@
 //!
 //! The list's focus starts on the version played last (the item standing for the film),
 //! else the first; Up and Down move, OK (or Play) plays the version from its own resume
-//! point, Back folds the list back into the capsule. The words of a row are [`row_words`];
+//! point, Back folds the list back into the capsule. More than [`VISIBLE`] versions scroll,
+//! with a scroll bar at their right (`crate::scrollbar`). The words of a row are [`row_words`];
 //! the motion and the drawing are `crate::view`'s and `crate::layout::versions`'.
 
 use tern_api::input::Key;
 use tern_api::library::{Item, ItemId, Title, Version};
 
 use crate::library::words;
+
+/// The rows shown at once (a longer list scrolls: `crate::scrollbar`).
+pub const VISIBLE: usize = 8;
 
 /// Where the Play capsule the list unfolds from is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

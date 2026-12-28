@@ -50,6 +50,59 @@ smoothness and responsiveness come before effects.
 - **Control:** the TV remote's direction keys, OK and Back over CEC, or a USB keyboard and
   mouse. No gamepads.
 
+## Scroll bars (the user, 2026-12-28)
+
+"Add scroll bars anywhere there are long lists that the user needs to go up and down
+through such that the scrollbar can be selected and moved up and down in larger steps. [...]
+clicking up or down once should move the list by the number of visible items on screen -1,
+so that one of the items of the last page is visible still so its easier to visually see the
+scroll."
+
+One piece for every list: what a bar does is decided in `ui/home/src/scrollbar.rs` (what is
+in sight, a page, the thumb) and `home/bars.rs` (its keys), drawn in `layout/scrollbar.rs`;
+each list only says how long it is and where its bar goes.
+
+- **Where:** the full library, Search's results, the folder browser, a show's episodes,
+  Settings' rows (a setup part's on the TV too), and every pop-up list that can be longer
+  than its panel: the player's Audio, Subtitles and languages, Settings' pick lists and time
+  zone, the seasons to request, a film's versions. Only while the list doesn't fit. Not on
+  the pages of rows (Home, Explore), nor on what goes sideways. Settings' column of sections
+  has one that only shows where it is, never the focus.
+- **Reached** by Right from the list's right edge: a row's end, in a grid its last tile (a
+  short last row's too). A fresh press: a held Right stops at the edge. **Left, Back or OK**
+  go back to the list, on an item in sight, the nearest to the row and column it was on; Back
+  there closes nothing.
+- **On it Up and Down move a page:** the last row in sight, even partly (a tenth of it, or
+  over half where a list fades out), becomes the first; going up, the first the last. A held
+  key goes on. At an end nothing moves and the focus stays on the bar. The page and channel
+  keys leave it and do what they always do; a digit types on Search; over a file the play and
+  skip keys keep their meaning; other keys do nothing.
+
+  | List | A press moves |
+  |---|---|
+  | The full library | 1 row of 7 (a row and most of the next are in sight) |
+  | Search | 1 or 2 rows of 4 (whether its heading is in sight) |
+  | The folder browser | 3 rows of 5 |
+  | A show's episodes | 4 |
+  | Settings' rows | what is in sight less one (rows and headings differ in height) |
+  | Settings' lists, a film's versions | 7 of the 8 showing |
+  | The seasons to request | 6 of 7 |
+  | The player's lists | 5 of 6 |
+
+- **Look:** at rest a thin white thumb (6 px) in a faint groove, with a soft shade round it so
+  it reads over a bright picture; with the focus it widens (14 px), lit as the focus is
+  everywhere, in a groove of smoke, and the list's own lens or grown tile goes: one focus on
+  the screen. The thumb is as long as the share in sight (56 px at least). It lies in the
+  frame's right margin, beside Search's results, or in a panel's rim: over no words, and the
+  list keeps its layout. While it has the focus a list's edge rows don't fade (the row a page
+  kept is there). Settings' line under the rows says "Up and Down move a page, Left returns
+  to the list".
+- **Motion:** the list's own scroll (the same spring) and the bar's widening, nothing else;
+  over video it fades instead of widening. It makes no capture (its glass samples nothing).
+- **A list left where the bar put it** stays there until the focus needs it moved. A list
+  that changes under its bar keeps it while it still doesn't fit; else the focus is back in
+  the list.
+
 ## Home
 
 Tern boots into Home with the Movies tab open.
@@ -235,8 +288,10 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
   first reaches the chooser, where Left and Right change the season at once, Left from the
   first season reaches the Options bubble, Up opens the season's options, and Down or OK
   return to the list. On the bubble OK opens the series' options, Right returns to the
-  chooser's first season, Down to the list. On an episode Left or Right (or Menu) open its
-  options; OK or Play plays it. Back closes an open menu, else returns to the full list.
+  chooser's first season, Down to the list. On an episode Left or Menu open its options, and
+  so does Right unless the list has a scroll bar (more than four episodes), which it then
+  goes onto ("Scroll bars"); OK or Play plays it. Back closes an open menu, else returns to
+  the full list.
 - **Options** (a menu of smoked glass, the film screen's):
   - the series' (under the bubble): mark the series watched or unwatched (every episode of
     every season, the specials among them; the show's item, one request; "Mark series as
@@ -278,8 +333,8 @@ were fetched the core answers "not yet", shown as "The list can't be shown" over
 ratings, which haven't been fetched yet. OK tries again; Back returns."
 
 - **Keys:** Left and Right along a row; Up and Down by a row in the same column (into a
-  shorter last row at its last tile); the page and channel keys by three rows; OK or Play
-  plays the tile. Up from the first row reaches the chooser: Left and Right move a lens of
+  shorter last row at its last tile); Right from a row's last tile onto the scroll bar
+  ("Scroll bars"); the page and channel keys by three rows; OK or Play plays the tile. Up from the first row reaches the chooser: Left and Right move a lens of
   brighter glass between the orders that can be chosen, OK chooses (the list is asked again,
   from its first tile), Down returns to the grid where it was. Back, from either, returns to
   the bar's icon.
@@ -321,7 +376,8 @@ plays it.").
 - **Keys:** on the keyboard the arrows move between keys (rows don't wrap round), OK presses;
   Right from a row's last key goes over to the results (to the one focused last), Up from the
   top row to the quad-bar. In the results Left and Right along a row (Left from its first back
-  to the keyboard), Up and Down by a row in the same column (as far as the row is long), Up
+  to the keyboard, Right from its last onto the scroll bar, "Scroll bars"), Up and Down by a
+  row in the same column (as far as the row is long), Up
   from the first row to the quad-bar. **OK on a result opens its screen, never plays it**,
   even for a film in progress: a library film its own screen (Play there plays the library's
   file, from where it stopped), a library show its seasons and episodes, a TMDB title its "Not
@@ -443,7 +499,8 @@ way. The button is on this screen only, not on a poster or a search result.
 its right: every season but the specials, and the seasons to come), then each season in
 order, the specials last (only when the show has any), its state at the right, dimmer. Up
 and Down move, seven rows showing (a longer list scrolls, its edge rows dimmed); OK asks for
-the row; Back, Left, Right or Menu close it. It hangs over the words above the button it came
+the row; Back, Left, Right or Menu close it (with more than seven rows Right goes onto its
+scroll bar instead, "Scroll bars"). It hangs over the words above the button it came
 from (Explore), or under the bubble (a show's screen).
 - **Request** on a show not on Sonarr opens it with every season TMDB counts ("Season 1"
   · "8 episodes"), so one season can be tried first; a show whose seasons aren't known yet
@@ -483,7 +540,8 @@ the path as a breadcrumb (where it began, the folders above, then the folder's n
 large type) and the folder's entries as a grid of tiles, five a row, scrolling to keep the
 focus whole and fading out under the breadcrumb; a folder's tile carries a small "Folder"
 capsule. OK on a folder opens it below; OK or Play on a video plays it; Back goes up a
-folder, and from the first back to the source's editor as it was. A listing that fails says
+folder, and from the first back to the source's editor as it was; Right from a row's last
+tile goes onto the scroll bar ("Scroll bars"). A listing that fails says
 why; OK asks again. When the file ends, Home is back in the browser where it was.
 
 ## The player
@@ -531,7 +589,8 @@ arranged them (2026-12-13):
   other, the others keeping their places, and a small round Info (an "i") at the bar's right
   end. No chapters button and no stop button: Up/Down still step chapters, Stop and Back still
   stop. Left/Right move along the controls; OK acts; Audio and Subtitles open a list above
-  the button (Up/Down move, OK chooses, Back closes; what plays is marked with a dot, what
+  the button (Up/Down move, OK chooses, Back closes, and Left; Right too, or it goes onto the
+  scroll bar of a list of more than six, "Scroll bars"; what plays is marked with a dot, what
   can't play is dimmed and says why). Subtitles' list is below. Choosing applies through the
   core and the overlay follows its answer.
   The remote's audio and subtitle keys (green, yellow) step the tracks and show the overlay
@@ -599,12 +658,14 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   glass that glides; the line under the rows says what the focused row does or why it can't
   be changed.
 - **Keys:** in the column Up/Down choose a section, Right or OK go into its rows, Back or Left
-  close Settings. In the rows Up/Down move, and **Left goes back to the column, Right does
-  nothing: neither ever changes a setting** (the user, 2026-12-15); Back returns to the
+  close Settings. In the rows Up/Down move, and **Left goes back to the column, Right goes
+  onto the rows' scroll bar when there is one ("Scroll bars"), else does nothing: neither
+  ever changes a setting** (the user, 2026-12-15); Back returns to the
   column too. OK changes the focused row:
   - a switch (an Auto switch too) toggles;
   - a choice, a text's suggestions or the allowed modes open a small glass list (Up/Down
-    move, OK picks or switches a mode, Back or Left close it);
+    move, OK picks or switches a mode, Back or Left close it, Right goes onto its scroll bar
+    if it is longer than eight);
   - a number (a slider shows where it is) starts **adjusting**: Left/Right step it live, OK
     or Back end it, Up/Down end it and move. While adjusting, the slider's track is thicker,
     its knob larger in a halo of light, its value in full ink, and the line under the rows
@@ -619,8 +680,8 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   one isn't listed under Inactive): the row shows "Automatic" for the core's empty name (the
   box looks its zone up) or the zone's name in words ("Europe / Paris"). OK opens a glass
   list in two steps: first Automatic, the zones of no region (UTC) and the regions (the
-  first part of the names the core suggests: Africa, America, Europe...); OK or Right on a
-  region lists its zones (the rest of the name: "Argentina / Buenos Aires"), Back or Left
+  first part of the names the core suggests: Africa, America, Europe...); OK on a region
+  (Right too while the regions have no scroll bar, which it else goes onto) lists its zones (the rest of the name: "Argentina / Buenos Aires"), Back or Left
   return to the regions on the one left, and Back there closes the list. Both steps scroll
   (eight items show); the zone held and its region carry the dot, and the list opens on
   them. OK on a zone or on Automatic sets it; a refusal goes back and says why.
@@ -1194,7 +1255,8 @@ Two candidates, off in what ships (`AUDIT_CANDIDATE`), to be measured on the box
 - ~~Left and Right on an episode move between seasons.~~ Replaced (the user, 2026-12-17):
   the bar is split, a lone Options bubble at its left with the film's options for the whole
   series. Left and Right change the season only while the bar of seasons has the focus;
-  Left or Right on an episode open that episode's options; Up on a season (on the bar)
+  Left or Right on an episode open that episode's options (since 2026-12-28 Right goes onto
+  the scroll bar of a season too long to fit); Up on a season (on the bar)
   opens that season's options. Up from the first episode still reaches the bar, Left past
   its first season reaches the bubble, Down or OK return to the list.
 
@@ -1494,7 +1556,8 @@ in place of (`tern-api`'s "Versions and collections"); the UI shows them. As bui
   menu does.
   - The focus starts on the version played last (the one the core gives the film by),
     else the first. Up and Down move; OK (or Play) plays that version from its own resume
-    point (its own item); **Back folds the list back into the capsule**, every frame a
+    point (its own item); of more than eight, Right goes onto the scroll bar ("Scroll
+    bars"); **Back folds the list back into the capsule**, every frame a
     function of how far open it is, so the fold is the unfolding's frames in reverse order
     (a test: `layout::versions`, the close mirroring the opening to a thousandth, the glass
     where the opening had it at the same openness). Nothing else takes a key while it shows.

@@ -2280,7 +2280,39 @@ fn all(r: &mut Rig) {
             r.rest();
         }
     });
+    // the last film's row ends there: Right went onto the scroll bar
+    if r.front.home.bar_on().is_some() {
+        r.press("the grid: off its scroll bar (Left)", Key::Left);
+    }
     r.press("the full list closes (Back)", Key::Back);
+}
+
+/// The full list's scroll bar: reached, paged down and up, left.
+fn scroll_bar(r: &mut Rig) {
+    start(r);
+    r.go(&[Key::Up]);
+    r.key(Key::Select);
+    r.rest();
+    r.wait(600);
+    r.rest();
+    r.go(&[Key::Right; 6]);
+    r.press("onto the bar (Right)", Key::Right);
+    r.part("the bar: Down x5, each to rest", |r| {
+        for _ in 0..5 {
+            r.key(Key::Down);
+            r.rest();
+        }
+    });
+    r.part("the bar: Up x8 held (a key every 6 frames)", |r| {
+        for _ in 0..8 {
+            r.key(Key::Up);
+            for _ in 0..6 {
+                r.frame();
+            }
+        }
+        r.rest();
+    });
+    r.press("off the bar (Left)", Key::Left);
 }
 
 fn search(r: &mut Rig) {
@@ -2455,7 +2487,7 @@ fn notice(r: &mut Rig) {
     });
 }
 
-const SCENARIOS: [Scenario; 11] = [
+const SCENARIOS: [Scenario; 12] = [
     ("Home: rest, rows, hero, tabs", home),
     ("Details: open, move, close; a tile's slide", details),
     ("A collection's view", collection),
@@ -2467,6 +2499,7 @@ const SCENARIOS: [Scenario; 11] = [
     ("Settings and the Power menu", settings),
     ("The player's overlay over video", player),
     ("The arrival notice", notice),
+    ("A list's scroll bar", scroll_bar),
 ];
 
 // ---- the tables ----

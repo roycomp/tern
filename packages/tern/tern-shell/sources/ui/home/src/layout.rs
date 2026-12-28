@@ -27,7 +27,7 @@ use crate::library::words;
 use crate::pictures::Pictures;
 use crate::scene::{Backdrop, Fit, GlyphQuad, Kind, Layer, PicKey, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
-use crate::versions::{PickerAt, VersionPicker};
+use crate::versions::PickerAt;
 use crate::view::{Morph, TitleScreen, View};
 
 /// The frame's side margins (inside a TV's overscan-safe area).
@@ -304,11 +304,6 @@ pub fn page_scroll(home: &Home) -> f32 {
     }
 }
 
-/// The Search tab's results' scroll (`layout::search`), for the focus as it is.
-pub fn search_scroll(home: &Home) -> f32 {
-    search::scroll(&home.search)
-}
-
 /// A film's hero from Movies' Recently added (OK on its film, `crate::view::Morph::SlideIn`)
 /// coming down to its place, or (Back, `SlideOut`) going back up into Movies: how far it has
 /// come (0: Movies with the focus on the row, as it was; 1: the film's hero). The hero's
@@ -558,26 +553,14 @@ pub(crate) fn dim_since(layer: &mut Layer, shapes: usize, glyphs: usize, a: f32)
     }
 }
 
-/// Where a player's list starts, in items (`crate::view`).
-pub fn popup_scroll(n: usize, focus: usize, current: f32) -> f32 {
-    player::popup_scroll(n, focus, current)
-}
-
-/// The browser grid's scroll for its focus (`crate::view`).
-pub fn grid_scroll(home: &Home) -> f32 {
-    browser::grid_scroll(home)
-}
-
-/// The full list's grid's scroll for its focus (`crate::view`).
-pub fn full_scroll(home: &Home) -> f32 {
-    home.all
-        .as_ref()
-        .map_or(0.0, |a| full::grid_scroll_for(a.focus))
-}
-
-/// A show's episode list's scroll for its focus (`crate::view`).
-pub fn episodes_scroll(focus: usize) -> f32 {
-    show::list_scroll(focus)
+/// A list as it is measured now: what is in sight of it, how far it goes (none while it
+/// doesn't show). Home asks it for the scroll bars' keys and the lists' scroll
+/// (`home/bars.rs`).
+pub fn list_extent(
+    home: &Home,
+    list: crate::scrollbar::ListId,
+) -> Option<crate::scrollbar::Extent> {
+    scrollbar::extent(home, list)
 }
 
 /// An item's width now: the icon's, and its word's as it opens.
@@ -2042,23 +2025,24 @@ pub(crate) fn hero_buttons(
 }
 
 /// A film's versions unfolding from (or folding back into) the Play capsule at `at`: the
-/// list and how far open it is; none while there are none.
-pub(crate) fn picker_on(view: &View, at: PickerAt) -> Option<(&VersionPicker, f32)> {
+/// list, how far open it is, and where it is scrolled to and how far its scroll bar has the
+/// focus; none while there are none.
+pub(crate) fn picker_on(view: &View, at: PickerAt) -> Option<versions::Unfolded<'_>> {
     let p = view.picker_shown.as_ref().filter(|p| p.at == at)?;
     let t = view.picker.value.clamp(0.0, 1.0);
-    (t > 0.0).then_some((p, t))
+    (t > 0.0).then_some((p, t, view.versions_list()))
 }
 
 /// A film's versions unfolding from the hero's Play (a shelf's, Explore's), where the hero
 /// has it as it rests with the focus on it: none while there are none.
 pub(crate) fn hero_picker(fonts: &Fonts, view: &View) -> Vec<Layer> {
-    let Some((p, t)) = picker_on(view, PickerAt::Hero) else {
+    let Some((p, t, list)) = picker_on(view, PickerAt::Hero) else {
         return Vec::new();
     };
     // the hero's word for a film: Resume while it is in progress
     let word = play_word(Some(&p.film));
     let by = HERO_BUTTONS + view.peek.value;
-    versions::picker(fonts, p, word, MARGIN, by, view.hero[0].value, t, 1.0)
+    versions::picker(fonts, p, word, MARGIN, by, view.hero[0].value, t, list, 1.0)
 }
 
 /// The hero's second button, and what it becomes on its film's screen.
@@ -2429,14 +2413,9 @@ fn shelf(
     riders
 }
 
-/// The targets of Settings' springs (`crate::view`): `scroll` and `col_scroll` their last.
-pub fn settings_targets(
-    home: &Home,
-    scroll: f32,
-    col_scroll: f32,
-    pop_scroll: f32,
-) -> settings_pane::Targets {
-    settings_pane::targets(home, scroll, col_scroll, pop_scroll)
+/// The targets of Settings' springs (`crate::view`): `col_scroll` its last.
+pub fn settings_targets(home: &Home, col_scroll: f32) -> settings_pane::Targets {
+    settings_pane::targets(home, col_scroll)
 }
 
 fn pane(layer: &mut Layer, fonts: &Fonts, title: &str, body: &str, y: f32, h: f32) {
@@ -2940,6 +2919,7 @@ mod detail;
 mod explore;
 mod full;
 mod player;
+mod scrollbar;
 mod search;
 mod settings_pane;
 mod show;

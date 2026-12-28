@@ -13,10 +13,11 @@
 //! digit key types its digit (wherever the focus is in the tab); Right from a row's last key
 //! goes over to the results (where the focus was last in them), Up from the top row to the
 //! quad-bar. In the results Left and Right move along a row (Left from its first back to the
-//! keyboard), Up and Down by a row (the column kept as far as the row is long; Up from the
-//! first to the quad-bar). OK on a result opens its screen, never plays it (the library's
-//! title its own screen, TMDB's its "Not in your library" one); Play plays a title the
-//! library has. Back, from either, leaves the tab with the query cleared.
+//! keyboard, Right from its last onto the scroll bar, `crate::scrollbar`), Up and Down by a row
+//! (the column kept as far as the row is long; Up from the first to the quad-bar). OK on a
+//! result opens its screen, never plays it (the library's title its own screen, TMDB's its "Not
+//! in your library" one); Play plays a title the library has. Back, from either, leaves the tab
+//! with the query cleared.
 //!
 //! The text typed is the user's: it is never logged, and this type's `Debug` doesn't show it.
 
@@ -218,6 +219,14 @@ impl SearchView {
                 .find(|i| cells[*i].1 == col)
                 .unwrap_or(last),
         )
+    }
+
+    /// The focus on the result at `row`, nearest `col` in it.
+    pub fn focus_cell(&mut self, row: usize, col: usize) {
+        if let Some(i) = self.at_cell(row, col) {
+            self.at = At::Result(i);
+            self.last = i;
+        }
     }
 
     /// The text changed: the results are of the text as it was until the answer comes;

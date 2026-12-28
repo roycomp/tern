@@ -23,13 +23,15 @@ use crate::library::words;
 use crate::options::Options;
 use crate::scene::{Fit, VIEW_H, VIEW_W};
 use crate::scene::{Kind, Layer, Shape};
-use crate::seasons::SeasonPicker;
+use crate::scrollbar::{Extent, ListId};
+use crate::seasons::{SeasonPicker, VISIBLE};
 use crate::text::{Face, Fonts};
 
 use crate::versions::PickerAt;
-use crate::versions::VersionPicker;
 use crate::view::View;
 
+use super::scrollbar::{Place, bar};
+use super::versions::Unfolded;
 use super::{
     Art, BAR_PAD, BUTTON_H, DETAILS, HERO_BUTTONS, HERO_HOLD, Icon, LENS, LOGO, MARGIN, OPTIONS,
     OVERVIEW_LINE, ROWS_PEEK, TINT, WHITE, Words, button, glass, grey, grown_text, morph_button,
@@ -112,7 +114,7 @@ pub(super) fn screen(
     a: f32,
     cluster: bool,
     drop: f32,
-    picker: Option<(&VersionPicker, f32)>,
+    picker: Option<Unfolded<'_>>,
 ) -> Vec<Layer> {
     let mut l = Layer {
         alpha: a,
@@ -130,7 +132,7 @@ pub(super) fn screen(
     if cluster {
         out.push(l);
     }
-    if let Some((pk, t)) = picker {
+    if let Some((pk, t, list)) = picker {
         let focus = if v.button == Button::Play && v.menu.is_none() {
             1.0
         } else {
@@ -138,7 +140,7 @@ pub(super) fn screen(
         };
         let word = play_word(Some(&v.item));
         out.extend(super::versions::picker(
-            fonts, pk, word, MARGIN, by, focus, t, a,
+            fonts, pk, word, MARGIN, by, focus, t, list, a,
         ));
     }
     // the pane only once something of it is in the frame
@@ -532,13 +534,27 @@ pub(super) fn seasons_size(fonts: &Fonts, p: &SeasonPicker) -> (f32, f32) {
         })
         .fold(0.0, f32::max);
     let w = MENU_W.max(words + 2.0 * 34.0);
-    (w, ROW_H * p.showing().len() as f32 + 2.0 * BAR_PAD)
+    (w, ROW_H * p.rows.len().min(VISIBLE) as f32 + 2.0 * BAR_PAD)
+}
+
+/// The seasons' list, `n` rows, as a list (`crate::scrollbar`).
+pub(super) fn seasons_extent(n: usize) -> Extent {
+    Extent::items(n, VISIBLE)
 }
 
 /// A show's seasons to request, its top left at `x`, `y`: an Options menu's smoked glass
 /// and lens, each season's name at the left and its state (dimmer) at the right; a list
-/// longer than it shows fades at the edge that has more.
-pub(super) fn seasons_menu(fonts: &Fonts, p: &SeasonPicker, x: f32, y: f32, a: f32) -> Layer {
+/// longer than it shows fades at the edge that has more, its scroll bar in its right rim.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seasons_menu(
+    fonts: &Fonts,
+    home: &Home,
+    view: &View,
+    p: &SeasonPicker,
+    x: f32,
+    y: f32,
+    a: f32,
+) -> Layer {
     let (w, h) = seasons_size(fonts, p);
     let mut l = Layer {
         alpha: a,
@@ -549,27 +565,34 @@ pub(super) fn seasons_menu(fonts: &Fonts, p: &SeasonPicker, x: f32, y: f32, a: f
     l.shapes
         .push(Shape::new(Kind::Fill, x, y, w, h, 40.0).color(grey(0.0, 0.72)));
     l.shapes.push(glass(x, y, w, h, 40.0, 0.0, TINT));
-    let showing = p.showing();
-    let (first, end) = (showing.start, showing.end);
-    for (n, i) in showing.enumerate() {
+    let e = seasons_extent(p.rows.len());
+    let scroll = home.list_scroll_of(ListId::Seasons, &e);
+    let lit = view.bar(ListId::Seasons);
+    let first = scroll.round().max(0.0) as usize;
+    let end = (first + VISIBLE).min(p.rows.len());
+    for (n, i) in (first..end).enumerate() {
         let Some(r) = p.rows.get(i) else {
             continue;
         };
         let iy = y + BAR_PAD + n as f32 * ROW_H;
-        if i == p.row {
-            l.shapes.push(glass(
-                x + BAR_PAD,
-                iy,
-                w - 2.0 * BAR_PAD,
-                ROW_H,
-                ROW_H * 0.5,
-                1.0,
-                LENS,
-            ));
+        if i == p.row && lit < 0.99 {
+            l.shapes.push(
+                glass(
+                    x + BAR_PAD,
+                    iy,
+                    w - 2.0 * BAR_PAD,
+                    ROW_H,
+                    ROW_H * 0.5,
+                    1.0 - lit,
+                    LENS,
+                )
+                .opacity(1.0 - lit),
+            );
         }
-        // more above or below: the edge row dimmer
+        // more above or below: the edge row dimmer, but not with the focus on the bar, which
+        // says so itself (and the row a page kept is there)
         let edge = (n == 0 && first > 0) || (i + 1 == end && end < p.rows.len());
-        let ink = if edge { 0.45 } else { 1.0 };
+        let ink = if edge { 0.45 + 0.55 * lit } else { 1.0 };
         let base = iy + ROW_H * 0.5 + 9.0;
         text(
             &mut l,
@@ -591,8 +614,13 @@ pub(super) fn seasons_menu(fonts: &Fonts, p: &SeasonPicker, x: f32, y: f32, a: f
             grey(1.0, 0.66 * ink),
         );
     }
+    let place = Place::rim(x + w, BAR_PAD, y + CORNER, y + h - CORNER);
+    bar(&mut l.shapes, place, &e, scroll, lit);
     l
 }
+
+/// The room a menu's corners take of its rim.
+const CORNER: f32 = 34.0;
 
 /// The chooser's rows: a title's baseline, its tiles' top, a tile's size.
 const ROWS: [(&str, f32, f32, (f32, f32)); 2] = [

@@ -1274,6 +1274,10 @@ impl Front {
         if !actions.is_empty() {
             self.act(actions);
         }
+        // an answer or an event may have changed a list under its bar
+        if self.dirty {
+            self.home.settle_lists();
+        }
         self.view.sync(&self.home, now);
         for t in self.painter.gpu_times() {
             self.window.gpu.push(t.total);

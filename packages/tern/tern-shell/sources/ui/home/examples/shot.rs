@@ -20,7 +20,9 @@
 //!      versions-<hero|detail>-<percent>|collection-card|collection-view|collection-view-<n>|
 //!      collection-info|
 //!      subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|
-//!      many|scrolled>]
+//!      many|scrolled>|
+//!      scroll-<movies|episodes|browser|search|settings|zones|subtitles|languages|seasons|
+//!      versions>[-<pages down>]]
 //!     [out.png] [frost percent]
 //! ```
 //!
@@ -242,7 +244,9 @@ fn main() -> ExitCode {
              versions-hero-<pct>|versions-detail-<pct>|collection-card|collection-view|\
              collection-view-<n>|collection-info|\
              subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|\
-             many|scrolled>] \
+             many|scrolled>|\
+             scroll-<movies|episodes|browser|search|settings|zones|subtitles|languages|\
+             seasons|versions>[-<pages down>]] \
              [out.png] [frost percent]"
         );
         return ExitCode::from(2);

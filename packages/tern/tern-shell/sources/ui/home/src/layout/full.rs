@@ -13,10 +13,12 @@ use crate::all::{Loading, SORTS, offered};
 use crate::home::Home;
 use crate::library::words;
 use crate::scene::{Kind, Layer, Shape, VIEW_H, VIEW_W};
+use crate::scrollbar::{Extent, ListId};
 use crate::text::{Face, Fonts};
 use crate::view::{FULL, View};
 
 use super::browser::{GRID_FADE, GRID_TOP};
+use super::scrollbar::{Place, bar};
 use super::{
     Art, BOTTOM_ROOM, CAPTION, COL, HERO_TOP, LENS, MARGIN, POSTER_H, ROW_GAP, TILE_GROW, TINT,
     WHITE, glass, grey, poster_tile, shadow, text,
@@ -25,12 +27,22 @@ use super::{
 /// The grid's rows: a poster, its caption's room, the gap.
 const GRID_PITCH: f32 = POSTER_H + CAPTION + ROW_GAP;
 
-/// The grid's scroll for its tile `focus`: enough for the focused row's posters (grown) and
-/// caption to end above the frame's bottom.
-pub fn grid_scroll_for(focus: usize) -> f32 {
-    let row = (focus / crate::all::COLUMNS) as f32;
-    let bottom = GRID_TOP + row * GRID_PITCH + POSTER_H * (1.0 + TILE_GROW * 0.5) + CAPTION;
-    (bottom - (VIEW_H - BOTTOM_ROOM * 0.5)).max(0.0)
+/// Where the focused row ends at the lowest: its posters (grown) and caption whole.
+const GRID_FOOT: f32 = VIEW_H - BOTTOM_ROOM * 0.5;
+/// The grid's scroll bar, in the right margin.
+const BAR: Place = Place::margin(GRID_TOP, GRID_FOOT);
+
+/// The grid of `n` titles as a list (`crate::scrollbar`): its rows of posters.
+pub fn extent(n: usize) -> Extent {
+    Extent::even(
+        n.div_ceil(crate::all::COLUMNS),
+        GRID_PITCH,
+        POSTER_H,
+        VIEW_H - GRID_TOP,
+        POSTER_H * (1.0 + TILE_GROW * 0.5) + CAPTION,
+        GRID_FOOT - GRID_TOP,
+    )
+    .in_frame(GRID_TOP)
 }
 
 /// The chooser: its height, a choice's height inside it, the room round a choice's word.
@@ -283,5 +295,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     {
         poster_tile(&mut grid, fonts, art, item, x, y, f);
     }
+    let e = extent(all.items.len());
+    bar(&mut head.shapes, BAR, &e, scroll, view.bar(ListId::Full));
     vec![head, grid, chooser]
 }

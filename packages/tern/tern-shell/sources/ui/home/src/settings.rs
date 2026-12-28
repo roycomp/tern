@@ -16,14 +16,15 @@
 //!
 //! Keys, remote first. In the column: Up and Down choose a section (its rows show at once),
 //! Right or OK go into its rows, Back or Left leave Settings. In the rows: Up and Down move;
-//! Left or Back return to the column and Right does nothing: neither changes a setting (the
-//! user, 2026-12-15). OK changes: a switch (an Auto switch too) toggles; a choice, a text's
-//! suggestions and the allowed modes open their list; a number (the glass frost too) starts
-//! adjusting, where Left and Right step it live, OK or Back end it, and Up or Down end it and
-//! move. In a list: Up and Down move, OK picks (a mode: switches it), Back or Left closes it.
-//! The time zone's list has two steps: Automatic, the zones of no region (UTC) and the regions
-//! first; OK (or Right) on a region lists its zones, Back or Left return to the regions. A
-//! service's key (a secret) and a text with nothing to suggest open the on-screen keyboard
+//! Left or Back return to the column and Right does nothing but go onto the rows' scroll bar
+//! (`crate::scrollbar`): neither changes a setting (the user, 2026-12-15). OK changes: a switch
+//! (an Auto switch too) toggles; a choice, a text's suggestions and the allowed modes open
+//! their list; a number (the glass frost too) starts adjusting, where Left and Right step it
+//! live, OK or Back end it, and Up or Down end it and move. In a list: Up and Down move, OK
+//! picks (a mode: switches it), Back or Left closes it. The time zone's list has two steps:
+//! Automatic, the zones of no region (UTC) and the regions first; OK on a region lists its
+//! zones (Right too, where the regions have no scroll bar), Back or Left return to the regions.
+//! A service's key (a secret) and a text with nothing to suggest open the on-screen keyboard
 //! ([`crate::keyboard`]): Back or its Cancel leave it without a change, its Done asks for the
 //! text; a key is typed masked, and Done with nothing typed keeps the key set. Explore's
 //! country opens its suggestions with "Another country…" last, which opens the keyboard (the
@@ -365,7 +366,8 @@ pub struct SettingsView {
     pub popup: Option<Popup>,
     /// The focused row, a number, is being adjusted: OK on it began this, and until OK, Back,
     /// Up or Down ends it Left and Right step the value. Otherwise Left and Right never change
-    /// a setting (the user, 2026-12-15): Left goes back to the column, Right does nothing.
+    /// a setting (the user, 2026-12-15): Left goes back to the column, Right at most onto the
+    /// rows' scroll bar.
     pub adjust: bool,
     /// The on-screen keyboard, open over the rows for a key or a text.
     pub keyboard: Option<Entry>,
@@ -1583,6 +1585,15 @@ impl SettingsView {
         {
             self.adjust = false;
         }
+    }
+
+    /// What a row asked about once (the reset of the artwork, WireGuard's Remove) let be: the
+    /// focus went elsewhere.
+    pub fn let_be(&mut self) {
+        if self.reset == Reset::Sure {
+            self.reset = Reset::Idle;
+        }
+        self.wireguard.sure = false;
     }
 
     fn first_row(rows: &[Row]) -> usize {

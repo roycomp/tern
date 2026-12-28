@@ -210,6 +210,7 @@ fn playing(h: &mut Home) {
     }
 }
 
+mod bars;
 mod online;
 
 /// White fills a bar's part done is drawn with, by width.
@@ -836,7 +837,8 @@ fn the_full_list_keeps_its_focus_whole_and_its_chooser_inside_the_margins() {
             let all = h.all.as_ref().map_or(0, |a| a.focus);
             assert!(a.x >= 0.0 && a.x + a.w <= VIEW_W, "{all}");
             assert!(a.y >= 300.0 && a.y + a.h <= VIEW_H, "{all}: y {}", a.y);
-            h.key(Key::Right, false, NOW);
+            // held: it stops at the row's end, short of the scroll bar
+            h.key(Key::Right, true, NOW);
         }
         h.key(Key::Down, false, NOW);
         for _ in 0..5 {
@@ -1513,7 +1515,7 @@ fn search_s_keyboard_and_results_fit_the_frame_and_the_focused_result_is_whole()
     h.key(Key::Down, false, NOW);
     h.key(Key::Down, false, NOW);
     assert_eq!(h.search.at, crate::search::At::Result(5));
-    assert!(super::search::scroll(&h.search) > 0.0);
+    assert!(h.list_scroll(crate::scrollbar::ListId::Search) > 0.0);
 }
 
 /// Every text a scene of `h` draws.

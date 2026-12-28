@@ -11,9 +11,11 @@
 //! draws the opening's frames in reverse order.
 
 use crate::scene::{Kind, Layer, Shape};
+use crate::scrollbar::Extent;
 use crate::text::{Face, Fonts};
-use crate::versions::{VersionPicker, row_words};
+use crate::versions::{VISIBLE, VersionPicker, row_words};
 
+use super::scrollbar::{Place, bar};
 use super::{
     BAR_PAD, BUTTON_H, Icon, IconSize, LENS, TINT, WHITE, button, glass, grey, icon, scale, shadow,
     smooth, text,
@@ -45,8 +47,17 @@ pub(crate) fn panel_rect(fonts: &Fonts, p: &VersionPicker, x: f32, y: f32) -> [f
         })
         .fold(0.0, f32::max);
     let w = MIN_W.max(words + 2.0 * INSET + 2.0 * BAR_PAD);
-    let h = ROW_H * p.versions.len() as f32 + 2.0 * BAR_PAD;
+    let h = ROW_H * p.versions.len().min(VISIBLE) as f32 + 2.0 * BAR_PAD;
     [x, y + BUTTON_H - h, w, h]
+}
+
+/// The versions a Play capsule unfolds into, how far open they are (0 to 1), and their
+/// list's scroll (in rows) and how far its scroll bar has the focus.
+pub(crate) type Unfolded<'a> = (&'a VersionPicker, f32, (f32, f32));
+
+/// The list of `n` versions as a list (`crate::scrollbar`).
+pub(crate) fn extent(n: usize) -> Extent {
+    Extent::items(n, VISIBLE)
 }
 
 /// The capsule grown by its focus, as `super::capsule` draws it.
@@ -91,7 +102,8 @@ pub(crate) fn glass_at(
 /// The versions' list `t` of the way open (0: the Play capsule as the button draws it, its
 /// word `play`, lit by `focus`), the capsule's top left at `x`, `y`, at opacity `a`: the
 /// glass and what is on it, the lens on the focused row in a layer of its own (it fades with
-/// its row) and the rows' words over it.
+/// its row) and the rows' words over it. `list`: its first row shown (its scroll, in rows) and
+/// how far its scroll bar has the focus; the bar comes with the rows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn picker(
     fonts: &Fonts,
@@ -101,6 +113,7 @@ pub(crate) fn picker(
     y: f32,
     focus: f32,
     t: f32,
+    list: (f32, f32),
     a: f32,
 ) -> Vec<Layer> {
     let mut l = Layer {
@@ -157,22 +170,28 @@ pub(crate) fn picker(
         );
     }
     // the rows, from the bottom one up, each as the glass reaches it
-    let n = p.versions.len();
+    let shown = p.versions.len().min(VISIBLE);
+    let (first, lit) = list;
     let rest = panel_rect(fonts, p, x, y);
     let mut words = Layer::new();
     let mut lens: Option<Layer> = None;
     for (i, v) in p.versions.iter().enumerate() {
-        let top = rest[1] + BAR_PAD + i as f32 * ROW_H;
-        let k = (n - 1 - i) as f32;
-        let from = 0.3 + 0.25 * k / n as f32;
+        // only whole rows as the list scrolls
+        let at = i as f32 - first;
+        if at < -0.01 || at > (shown - 1) as f32 + 0.01 {
+            continue;
+        }
+        let top = rest[1] + BAR_PAD + at * ROW_H;
+        let k = (shown - 1) as f32 - at;
+        let from = 0.3 + 0.25 * k / shown as f32;
         let covered = ((top + ROW_H - rect[1]) / ROW_H).clamp(0.0, 1.0);
         let ink = smooth(from, from + 0.45, t) * covered;
         if ink <= 0.0 {
             continue;
         }
-        if i == p.row {
+        if i == p.row && lit < 0.99 {
             let mut on = Layer {
-                alpha: a * ink,
+                alpha: a * ink * (1.0 - lit),
                 ..Layer::new()
             };
             on.shapes.push(glass(
@@ -213,6 +232,21 @@ pub(crate) fn picker(
         }
     }
     words.alpha = a;
+    let e = extent(p.versions.len());
+    let come = smooth(0.7, 1.0, t);
+    if e.scrolls() && come > 0.0 {
+        let place = Place::rim(
+            rest[0] + rest[2],
+            BAR_PAD,
+            rest[1] + R_PANEL - 6.0,
+            rest[1] + rest[3] - R_PANEL + 6.0,
+        );
+        let from = words.shapes.len();
+        bar(&mut words.shapes, place, &e, first, lit);
+        for s in &mut words.shapes[from..] {
+            s.opacity *= come;
+        }
+    }
     let mut out = vec![l];
     out.extend(lens);
     if !words.is_empty() {

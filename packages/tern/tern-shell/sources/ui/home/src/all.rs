@@ -7,13 +7,14 @@
 //! in a capsule (Title, Year, Date added, Rating, Runtime; by rating, the core says "not yet"
 //! while no ratings were fetched, shown as the list's failure). It opens on OK on the Movies or TV icon, sorted as it was last.
 //!
-//! Keys: in the grid Left and Right move along a row, Up and Down by a row keeping the
-//! column (into a shorter last row at its last tile), the page and channel keys by three
-//! rows; Up from the first row reaches the chooser, where Left and Right move between the
-//! sorts that can be chosen and OK chooses (the list is asked again in that order), Down
-//! returns to the grid where it was. OK or Play on a tile plays it, except OK on a show, which
-//! opens its seasons and episodes (`crate::show`; Play plays its next episode). Back, from
-//! either, closes the list.
+//! Keys: in the grid Left and Right move along a row, Up and Down by a row keeping the column
+//! (into a shorter last row at its last tile), the page and channel keys by three rows; Up from
+//! the first row reaches the chooser, where Left and Right move between the sorts that can be
+//! chosen and OK chooses (the list is asked again in that order), Down returns to the grid
+//! where it was. Right from a row's last tile goes onto the scroll bar of a list too long to
+//! fit (`crate::scrollbar`). OK or Play on a tile plays it, except OK on a show, which opens
+//! its seasons and episodes (`crate::show`; Play plays its next episode). Back, from either,
+//! closes the list.
 
 use tern_api::input::Key;
 use tern_api::library::{Item, Kind, LibraryError, List, Sort};

@@ -22,6 +22,7 @@ use crate::layout;
 use crate::motion::{Spring, speed};
 use crate::player::{Control, ListKind};
 use crate::scene::{Layer, Scene, Shape};
+use crate::scrollbar::ListId;
 
 /// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
 /// index), the full list's (`FULL`, 0, its index).
@@ -90,7 +91,7 @@ impl SearchSprings {
                 && s.at == crate::search::At::Keys
                 && home.overlay.is_none(),
         );
-        self.scroll.to(layout::search_scroll(home));
+        self.scroll.to(home.list_scroll(ListId::Search));
     }
 }
 
@@ -172,14 +173,7 @@ impl PlaySprings {
         let kind = p.popup.map(|q| q.kind);
         target(&mut self.popup, kind.is_some());
         if let Some(q) = p.popup {
-            let n = p.items(q.kind).len();
-            // a list just opened starts from its top
-            let from = if kind == self.popup_kind {
-                self.pop_scroll.target
-            } else {
-                0.0
-            };
-            let scroll = layout::popup_scroll(n, q.focus, from);
+            let scroll = home.list_scroll(ListId::Player(q.kind));
             let focus = q.focus as f32;
             if kind != self.popup_kind {
                 self.pop_was = focus;
@@ -293,12 +287,7 @@ impl SetSprings {
 
     /// The targets for Settings as it is now.
     fn sync(&mut self, home: &Home) {
-        let t = layout::settings_targets(
-            home,
-            self.scroll.target,
-            self.col_scroll.target,
-            self.pop_scroll.target,
-        );
+        let t = layout::settings_targets(home, self.col_scroll.target);
         self.col_lens.to(t.col_lens);
         self.col_scroll.to(t.col_scroll);
         self.scroll.to(t.scroll);
@@ -742,6 +731,10 @@ pub struct View {
     /// back.
     pub picker: Spring,
     pub picker_shown: Option<crate::versions::VersionPicker>,
+    /// Its scroll, in rows (a list of more than it shows).
+    pub picker_scroll: Spring,
+    /// Each list's scroll bar's focus (0 to 1), by [`ListId::index`].
+    pub bars: [Spring; ListId::COUNT],
     /// A collection's view: its hero's title (the collection's entry or a film's), the one
     /// before it and the change from it (0 to 1, the words and backdrop cross-fading); its
     /// row's scroll (pixels); its Play's focus (0 to 1).
@@ -865,6 +858,8 @@ impl View {
             backdrops: Default::default(),
             picker: Spring::fraction(0.0, speed::HERO_MOVE),
             picker_shown: None,
+            picker_scroll: Spring::new(0.0, speed::MOVE),
+            bars: springs(speed::FADE),
             coll_now: None,
             coll_was: None,
             coll_mix: Spring::new(1.0, speed::HERO_FADE),
@@ -939,10 +934,12 @@ impl View {
                 &mut self.half_in,
                 &mut self.explore_mix,
                 &mut self.picker,
+                &mut self.picker_scroll,
                 &mut self.coll_mix,
                 &mut self.coll_row,
                 &mut self.coll_play,
             ])
+            .chain(&mut self.bars)
             .chain(&mut self.window_lens)
             .chain(&mut self.top_lens)
             .chain(self.explore_rows.iter_mut().flatten())
@@ -1296,6 +1293,11 @@ impl View {
                 self.hero_mix[k].to(1.0);
             }
         }
+        // a list's scroll bar has the focus: none of its tiles does
+        let bar = home.bar_on();
+        for (i, s) in self.bars.iter_mut().enumerate() {
+            target(s, bar.is_some_and(|l| l.index() == i));
+        }
         let browsing = home.browser.as_ref().and_then(|b| {
             let depth = b.levels.len();
             b.level().map(|l| (BROWSER, depth, l.focus))
@@ -1329,6 +1331,7 @@ impl View {
                     _,
                 ) => None,
             });
+        let focused = focused.filter(|_| bar.is_none());
         for (id, s) in self.tiles.iter_mut() {
             target(s, Some(*id) == focused);
         }
@@ -1422,14 +1425,14 @@ impl View {
             // a folder opened or left: it comes in where it is, its grid at its place
             self.shown_depth = depth;
             if depth > 0 {
-                self.grid.snap(layout::grid_scroll(home));
+                self.grid.snap(home.list_scroll(ListId::Browser));
             }
         }
-        self.grid.to(layout::grid_scroll(home));
+        self.grid.to(home.list_scroll(ListId::Browser));
         match &home.all {
             Some(a) => {
                 let lens = crate::all::sort_index(a.chooser.unwrap_or(a.sort)) as f32;
-                let scroll = layout::full_scroll(home);
+                let scroll = home.list_scroll(ListId::Full);
                 if !self.full_open {
                     // opened: it comes in where it is
                     self.full_open = true;
@@ -1447,7 +1450,7 @@ impl View {
         }
         match &home.show {
             Some(v) => {
-                let scroll = layout::episodes_scroll(v.focus);
+                let scroll = home.list_scroll(ListId::Episodes);
                 if !self.show_open {
                     // opened: it comes in where it is
                     self.show_open = true;
@@ -1477,6 +1480,12 @@ impl View {
     fn sync_picker(&mut self, home: &Home) {
         match &home.versions {
             Some(p) => {
+                let scroll = home.list_scroll(ListId::Versions);
+                if self.picker_shown.is_none() {
+                    // unfolding: its rows where they are
+                    self.picker_scroll.snap(scroll);
+                }
+                self.picker_scroll.to(scroll);
                 self.picker_shown = Some(p.clone());
                 self.picker.to(1.0);
             }
@@ -1582,10 +1591,12 @@ impl View {
                 &mut self.half_in,
                 &mut self.explore_mix,
                 &mut self.picker,
+                &mut self.picker_scroll,
                 &mut self.coll_mix,
                 &mut self.coll_row,
                 &mut self.coll_play,
             ])
+            .chain(&mut self.bars)
             .chain(&mut self.window_lens)
             .chain(&mut self.top_lens)
             .chain(self.explore_rows.iter_mut().flatten())
@@ -1638,10 +1649,12 @@ impl View {
                 &self.half_in,
                 &self.explore_mix,
                 &self.picker,
+                &self.picker_scroll,
                 &self.coll_mix,
                 &self.coll_row,
                 &self.coll_play,
             ])
+            .chain(&self.bars)
             .chain(&self.window_lens)
             .chain(&self.top_lens)
             .chain(self.explore_rows.iter().flatten())
@@ -1651,6 +1664,16 @@ impl View {
             .chain(self.search.all())
             .chain(self.wiz.all());
         all.into_iter().any(|s| !s.settled())
+    }
+
+    /// How far a list's scroll bar has the focus (0 to 1).
+    pub fn bar(&self, list: ListId) -> f32 {
+        self.bars[list.index()].value.clamp(0.0, 1.0)
+    }
+
+    /// A film's versions' list: its scroll, in rows, and how far its scroll bar has the focus.
+    pub fn versions_list(&self) -> (f32, f32) {
+        (self.picker_scroll.value, self.bar(ListId::Versions))
     }
 
     /// A tile's focus now (0 to 1).

@@ -27,7 +27,8 @@
 //! `wizard` (the first-start wizard's decisions, ADR-0017), `ssh` (SSH's choice and the new
 //! password typed twice, the wizard's and Settings'), `wireguard` (WireGuard's state asked
 //! while it shows, and its words, ADR-0020),
-//! `folders` (the browser's listings), `view` and `motion` (what
+//! `scrollbar` (the scroll bar of a list that doesn't fit: its pages, its thumb, what is
+//! remembered of the lists), `folders` (the browser's listings), `view` and `motion` (what
 //! glides, on springs), `layout` (where
 //! everything goes, as data: `scene`), `levels` (what each piece of glass has beneath it:
 //! the captures it samples, as data), `text` (the baked fonts and icons, the atlas), `front` (the
@@ -81,6 +82,7 @@ mod render;
 mod requests;
 mod rotation;
 mod scene;
+mod scrollbar;
 mod search;
 mod seasons;
 mod settings;

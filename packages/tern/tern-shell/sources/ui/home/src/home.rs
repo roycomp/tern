@@ -626,6 +626,9 @@ pub struct Home {
     /// A film's versions to choose from, unfolded from the Play capsule it was played by
     /// (`crate::versions`): it takes the keys while it shows.
     pub versions: Option<VersionPicker>,
+    /// The lists' scroll bars (`crate::scrollbar`): the one with the focus, where the lists
+    /// are that remember it.
+    pub bars: crate::scrollbar::Bars,
     /// The Explore tab's halves and titles (`crate::explore`).
     pub explore: ExploreView,
     /// An Explore title not in the library, on its own screen (a TMDB search result's too).
@@ -839,6 +842,7 @@ impl Home {
             debug_overlay,
             hero_every: crate::frost::hero_every(&settings),
             settings: SettingsView::new(settings),
+            bars: crate::scrollbar::Bars::default(),
             requests: crate::requests::Requests::default(),
             going_down: None,
             last_content: [None; 2],
@@ -2051,7 +2055,13 @@ impl Home {
     /// into view (another tab, Explore's other half) stays its interval from now.
     pub fn key(&mut self, key: Key, repeat: bool, now: Duration) -> Vec<Action> {
         let was = (self.tab, self.explore.half);
-        let out = self.key_on(key, repeat, now);
+        // on a list's scroll bar the key is the bar's (`home/bars.rs`)
+        let out = if self.bar_key(key, repeat, now) {
+            Vec::new()
+        } else {
+            self.key_on(key, repeat, now)
+        };
+        self.settle_lists();
         if (self.tab, self.explore.half) != was {
             if let Some(k) = self.tab.shelf() {
                 self.content[k].rot.since = now;
@@ -3617,6 +3627,7 @@ impl Home {
     }
 }
 
+mod bars;
 mod setup;
 pub use setup::wants_wizard;
 
@@ -3639,3 +3650,6 @@ mod seasons_tests;
 
 #[cfg(test)]
 mod versions_tests;
+
+#[cfg(test)]
+mod bars_tests;

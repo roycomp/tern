@@ -17,11 +17,13 @@ use crate::all::Loading;
 use crate::home::Home;
 use crate::library::words;
 use crate::scene::{Layer, VIEW_H, VIEW_W};
+use crate::scrollbar::{Extent, ListId};
 use crate::text::{Face, Fonts};
 use crate::view::{EPISODES, View};
 
 use super::detail::{chooser, options_menu, options_size};
 use super::full::{CHOICE_H, CHOICE_PAD, CHOOSER_H};
+use super::scrollbar::{Place, bar};
 use super::{
     Art, LENS, MARGIN, TILE_GROW, TINT, WHITE, glass, grey, plain_ground, plain_picture, shadow,
     text, tile_state,
@@ -51,11 +53,22 @@ const STILL_H: f32 = 144.0;
 const WORDS_X: f32 = MARGIN + STILL_W + 40.0;
 const WORDS_W: f32 = VIEW_W - MARGIN - WORDS_X - 24.0;
 
-/// The list's scroll for its focused episode: enough for its row to end above the frame's
-/// bottom.
-pub fn list_scroll(focus: usize) -> f32 {
-    let bottom = LIST_TOP + focus as f32 * PITCH + ROW_H + 8.0;
-    (bottom - (VIEW_H - 40.0)).max(0.0)
+/// Where the focused episode's row ends at the lowest.
+const LIST_FOOT: f32 = VIEW_H - 40.0;
+/// The list's scroll bar, in the right margin.
+const BAR: Place = Place::margin(LIST_TOP, LIST_FOOT);
+
+/// A season's `n` episodes as a list (`crate::scrollbar`).
+pub fn extent(n: usize) -> Extent {
+    Extent::even(
+        n,
+        PITCH,
+        ROW_H - 12.0,
+        VIEW_H - LIST_TOP,
+        ROW_H + 8.0,
+        LIST_FOOT - LIST_TOP,
+    )
+    .in_frame(LIST_TOP)
 }
 
 /// The show's episodes: the head's layer, the chooser's and the list's, at opacity `a`.
@@ -165,7 +178,7 @@ pub fn screen(
     let shown = view.more_shown.value.clamp(0.0, 1.0);
     let more_w = bubble_w(fonts, REQUEST_MORE);
     let bar_end = VIEW_W - MARGIN - (more_w + BUBBLE_GAP) * shown;
-    let seasons = season_bar(
+    let mut seasons = season_bar(
         fonts,
         &names,
         bar_x,
@@ -203,6 +216,15 @@ pub fn screen(
     if !whole {
         return vec![list];
     }
+    // the list's bar, beside it (it stays where it is as the list comes up)
+    let e = extent(v.episodes().len());
+    bar(
+        &mut seasons.shapes,
+        BAR,
+        &e,
+        scroll,
+        view.bar(ListId::Episodes),
+    );
     let mut out = vec![list, options, seasons];
     if shown > 0.01 {
         let more_x = VIEW_W - MARGIN - more_w;
@@ -218,6 +240,8 @@ pub fn screen(
             let (w, _) = super::detail::seasons_size(fonts, p);
             out.push(super::detail::seasons_menu(
                 fonts,
+                home,
+                view,
                 p,
                 VIEW_W - MARGIN - w,
                 BAR_Y + CHOOSER_H * 0.5 + MENU_GAP,

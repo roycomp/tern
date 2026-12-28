@@ -188,7 +188,7 @@ pub enum Shot {
     ArtShow,
     /// The same, the focus on the series' Options bubble.
     ArtShowBubble,
-    /// The same, an episode's options open (Right on it).
+    /// The same, an episode's options open (Left on it, or Right while the list fits).
     ArtShowEpisode,
     /// The show's screen, Sonarr having seasons of it not all there: Request more at the
     /// bar's right (`true`: OK on it, the seasons listed).
@@ -249,6 +249,8 @@ pub enum Shot {
     Setup(SetupShot),
     /// Subtitles got online ([`subtitles::SubtitlesShot`]).
     Subtitles(subtitles::SubtitlesShot),
+    /// A list's scroll bar, over the scene that has the list.
+    Bars(bars::BarsShot),
 }
 
 /// Where `Shot::ArtRow` has the focus.
@@ -364,6 +366,9 @@ impl Shot {
         }
         if let Some(v) = subtitles::SubtitlesShot::parse(s) {
             return Some(Shot::Subtitles(v));
+        }
+        if let Some(v) = bars::BarsShot::parse(s) {
+            return Some(Shot::Bars(v));
         }
         // slide-<place>-<open|close>-<percent>
         if let Some(rest) = s.strip_prefix("slide-") {
@@ -1394,6 +1399,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::SearchNoKey
         | Shot::Setup(_)
         | Shot::Subtitles(_)
+        | Shot::Bars(_)
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -1718,6 +1724,12 @@ pub fn png(
     pictures: PictureSource,
 ) -> Result<(Vec<u8>, String), String> {
     let fonts = Fonts::load()?;
+    // a list's bar: over the scene that has the list
+    let (shot, bars) = if let Shot::Bars(b) = shot {
+        (b.scene(), Some(b))
+    } else {
+        (shot, None)
+    };
     let reference = match shot {
         Shot::GlassRef => Some(glass_reference as fn(&Fonts, f32, Transfer) -> Scene),
         Shot::GlassRef2 => Some(glass_reference_2 as fn(&Fonts, f32, Transfer) -> Scene),
@@ -1773,13 +1785,123 @@ pub fn png(
         | Shot::Search
         | Shot::SearchNoKey
         | Shot::Setup(_)
-        | Shot::Subtitles(_) => None,
+        | Shot::Subtitles(_)
+        | Shot::Bars(_) => None,
     };
     if let Some(make) = reference {
         let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
         return draw(&fonts, &make(&fonts, f32::from(p) / 100.0, Transfer::Sdr))
             .map(|b| (b, String::new()));
     }
+    let (mut home, now) = posed(shot, bars, frost, settings, playback, setup_session);
+    if let Shot::Versions(v) = shot {
+        return versions::png(home, v, &fonts, pictures);
+    }
+    let mut view = View::new(&home);
+    view.sync(&home, now);
+    view.settle();
+    if shot == Shot::ArtRow(RowAt::Both) {
+        view.more = [crate::motion::Spring::new(1.0, 1.0); 2];
+    }
+    let (mut r, _) = Renderer::new(&fonts)?;
+    let mut pics = Pictures::new();
+    fetch(&mut pics, &home, &view, &fonts, now, pictures, &mut r)?;
+    // the pictures' fades over
+    let at = if pics.textures() > 0 {
+        now + Duration::from_secs(5)
+    } else {
+        now
+    };
+    let mut scene = layout::scene_with(&home, &view, &fonts, &pics, at, Transfer::Sdr);
+    pics.resolve(&mut scene);
+    if let Shot::HeroMorph(p) = shot
+        && p > 0
+    {
+        // the card as shown, then Details chosen: the film's screen comes over it, the
+        // view's clock stepped a millisecond at a time to the morph's `p` percent
+        view.step(at);
+        home.key(Key::Select, false, at);
+        read_file(&mut home);
+        if let Some(details) = home.detail.as_mut().and_then(|d| d.item.details.as_mut()) {
+            people(details);
+            // an overview that opens over several lines (the card shows its first two)
+            details.overview = Some(MEDIUM_PLOT.to_string());
+        }
+        view.sync(&home, at);
+        fetch(&mut pics, &home, &view, &fonts, at, pictures, &mut r)?;
+        view.leave(Some(scene));
+        let want = f32::from(p.min(100)) / 100.0;
+        let mut t = at;
+        for _ in 0..5000 {
+            if want < 1.0 && view.morphing(crate::view::Morph::ToDetail) >= want {
+                break;
+            }
+            t += Duration::from_millis(1);
+            view.step(t);
+        }
+        scene = view.blend(layout::scene_with(
+            &home,
+            &view,
+            &fonts,
+            &pics,
+            at,
+            Transfer::Sdr,
+        ));
+        pics.resolve(&mut scene);
+    }
+    if let Shot::Slide(place, pct, back) = shot {
+        scene = slide(
+            &mut home,
+            &mut view,
+            &fonts,
+            &mut pics,
+            at,
+            scene,
+            (place, pct, back),
+            (pictures, &mut r),
+        )?;
+    }
+    if let Shot::LateBackdrop(n) = shot {
+        let (late, s) = late_backdrops(&mut home, &fonts, pictures, &mut r, n, at)?;
+        pics = late;
+        scene = s;
+    }
+    if home.playing.is_some() {
+        scene.layers.insert(0, picture());
+    }
+    // at 2160p when asked (`TERN_SHOT_SCALE=2`): the same scene, every 1080p pixel two
+    let k = match std::env::var("TERN_SHOT_SCALE").as_deref() {
+        Ok("2") => 2,
+        _ => 1,
+    };
+    let size = (VIEW_W as u32 * k, VIEW_H as u32 * k);
+    let px = r.offscreen(&scene, size)?;
+    let stats = pics.take_stats();
+    let mut ms = stats.upload_ms.clone();
+    ms.sort_by(f64::total_cmp);
+    let line = format!(
+        "pictures: {} uploaded, cpu ms each min {:.2} median {:.2} max {:.2}; {:.1} MB in {} \
+         textures",
+        stats.uploads,
+        ms.first().copied().unwrap_or(0.0),
+        ms.get(ms.len() / 2).copied().unwrap_or(0.0),
+        ms.last().copied().unwrap_or(0.0),
+        pics.bytes() as f64 / (1024.0 * 1024.0),
+        pics.textures(),
+    );
+    Ok((crate::png::encode(size.0, size.1, &px)?, line))
+}
+
+/// Home as the scene shows it, and the time it is then: its rows stocked, its answers and
+/// keys in; `bars`: a list's scroll bar over it.
+fn posed(
+    shot: Shot,
+    bars: Option<bars::BarsShot>,
+    frost: Option<u8>,
+    settings: Snapshot,
+    playback: &[PlaybackEvent],
+    setup_session: Option<&SetupSession>,
+) -> (Home, Duration) {
     let mut settings = settings;
     if shot == Shot::ExploreMono {
         for s in &mut settings.settings {
@@ -1797,8 +1919,10 @@ pub fn png(
             fixed: false,
         });
     }
-    if let Shot::Versions(v) = shot {
-        return versions::png(home, v, &fonts, pictures);
+    let mut now = Duration::from_secs(100);
+    // these stock their own (`versions`)
+    if matches!(shot, Shot::Versions(_)) {
+        return (home, now);
     }
     if shot == Shot::LibraryScanning {
         for kind in crate::library::KINDS {
@@ -1856,7 +1980,6 @@ pub fn png(
     {
         home.focus = crate::home::Focus::Hero(crate::home::HeroButton::Play);
     }
-    let mut now = Duration::from_secs(100);
     let keys: &[Key] = match shot {
         Shot::Row => &[Key::Down, Key::Right],
         Shot::LibraryRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
@@ -1876,7 +1999,8 @@ pub fn png(
         | Shot::Search
         | Shot::SearchNoKey
         | Shot::Setup(_)
-        | Shot::Subtitles(_) => &[],
+        | Shot::Subtitles(_)
+        | Shot::Bars(_) => &[],
         Shot::ArtRow(RowAt::Last) => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::TopWindow) => &[Key::Down, Key::Down, Key::Right, Key::Up],
@@ -2303,7 +2427,8 @@ pub fn png(
         | Shot::SettingsSystem
         | Shot::SettingsAdjust
         | Shot::GlassRef
-        | Shot::GlassRef2 => {}
+        | Shot::GlassRef2
+        | Shot::Bars(_) => {}
         Shot::SettingsKeyboard => {
             settings_row(&mut home, "library.tmdb_key");
             home.key(Key::Select, false, now);
@@ -2433,99 +2558,10 @@ pub fn png(
             }
         }
     }
-    let mut view = View::new(&home);
-    view.sync(&home, now);
-    view.settle();
-    if shot == Shot::ArtRow(RowAt::Both) {
-        view.more = [crate::motion::Spring::new(1.0, 1.0); 2];
+    if let Some(b) = bars {
+        b.show(&mut home, now);
     }
-    let (mut r, _) = Renderer::new(&fonts)?;
-    let mut pics = Pictures::new();
-    fetch(&mut pics, &home, &view, &fonts, now, pictures, &mut r)?;
-    // the pictures' fades over
-    let at = if pics.textures() > 0 {
-        now + Duration::from_secs(5)
-    } else {
-        now
-    };
-    let mut scene = layout::scene_with(&home, &view, &fonts, &pics, at, Transfer::Sdr);
-    pics.resolve(&mut scene);
-    if let Shot::HeroMorph(p) = shot
-        && p > 0
-    {
-        // the card as shown, then Details chosen: the film's screen comes over it, the
-        // view's clock stepped a millisecond at a time to the morph's `p` percent
-        view.step(at);
-        home.key(Key::Select, false, at);
-        read_file(&mut home);
-        if let Some(details) = home.detail.as_mut().and_then(|d| d.item.details.as_mut()) {
-            people(details);
-            // an overview that opens over several lines (the card shows its first two)
-            details.overview = Some(MEDIUM_PLOT.to_string());
-        }
-        view.sync(&home, at);
-        fetch(&mut pics, &home, &view, &fonts, at, pictures, &mut r)?;
-        view.leave(Some(scene));
-        let want = f32::from(p.min(100)) / 100.0;
-        let mut t = at;
-        for _ in 0..5000 {
-            if want < 1.0 && view.morphing(crate::view::Morph::ToDetail) >= want {
-                break;
-            }
-            t += Duration::from_millis(1);
-            view.step(t);
-        }
-        scene = view.blend(layout::scene_with(
-            &home,
-            &view,
-            &fonts,
-            &pics,
-            at,
-            Transfer::Sdr,
-        ));
-        pics.resolve(&mut scene);
-    }
-    if let Shot::Slide(place, pct, back) = shot {
-        scene = slide(
-            &mut home,
-            &mut view,
-            &fonts,
-            &mut pics,
-            at,
-            scene,
-            (place, pct, back),
-            (pictures, &mut r),
-        )?;
-    }
-    if let Shot::LateBackdrop(n) = shot {
-        let (late, s) = late_backdrops(&mut home, &fonts, pictures, &mut r, n, at)?;
-        pics = late;
-        scene = s;
-    }
-    if home.playing.is_some() {
-        scene.layers.insert(0, picture());
-    }
-    // at 2160p when asked (`TERN_SHOT_SCALE=2`): the same scene, every 1080p pixel two
-    let k = match std::env::var("TERN_SHOT_SCALE").as_deref() {
-        Ok("2") => 2,
-        _ => 1,
-    };
-    let size = (VIEW_W as u32 * k, VIEW_H as u32 * k);
-    let px = r.offscreen(&scene, size)?;
-    let stats = pics.take_stats();
-    let mut ms = stats.upload_ms.clone();
-    ms.sort_by(f64::total_cmp);
-    let line = format!(
-        "pictures: {} uploaded, cpu ms each min {:.2} median {:.2} max {:.2}; {:.1} MB in {} \
-         textures",
-        stats.uploads,
-        ms.first().copied().unwrap_or(0.0),
-        ms.get(ms.len() / 2).copied().unwrap_or(0.0),
-        ms.last().copied().unwrap_or(0.0),
-        pics.bytes() as f64 / (1024.0 * 1024.0),
-        pics.textures(),
-    );
-    Ok((crate::png::encode(size.0, size.1, &px)?, line))
+    (home, now)
 }
 
 /// The hero whose Details a [`Shot::Slide`] chooses, the focus on its Details: Explore's
@@ -3066,6 +3102,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
     }
 }
 
+pub(crate) mod bars;
 mod subtitles;
 #[cfg(test)]
 mod tests;

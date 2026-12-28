@@ -10,7 +10,7 @@ use tern_api::subtitles::{
     SubtitlesRequest, Timing, languages,
 };
 
-use super::super::player::{POP_MAX, Panel, SAID_LINES, popup_place, popup_scroll};
+use super::super::player::{POP_MAX, Panel, SAID_LINES, extent, popup_place};
 use super::*;
 use crate::player::online::{Page, Trouble};
 use crate::player::{ListKind, Pick, Player, Popup};
@@ -181,14 +181,16 @@ fn goes_on(h: &Home, v: &View, f: &Fonts) -> (bool, bool) {
     let n = p.items(q.kind).len();
     let ([_, y, _, hh], _) = popup_place(f, p, q, n);
     let s = scene(h, v, f, NOW, Transfer::Sdr);
-    let l = s.layers.last().expect("a layer");
-    if l.shapes.iter().any(|s| s.kind != Kind::Fill) {
-        return (false, false);
-    }
-    assert!(l.glyphs.is_empty());
     let (top, end) = (y + 56.0 + 10.0, y + hh - 10.0);
     let above = |s: &Shape| s.y >= top - 0.01 && s.y + s.h <= top + 74.0;
     let below = |s: &Shape| s.y >= end - 74.0 && s.y + s.h <= end + 0.01;
+    // the fade's layer: strips alone (the scroll bar's is over it, with a shade)
+    let strips = |l: &&Layer| {
+        !l.shapes.is_empty() && l.glyphs.is_empty() && l.shapes.iter().all(|s| s.kind == Kind::Fill)
+    };
+    let Some(l) = s.layers.iter().rfind(strips) else {
+        return (false, false);
+    };
     assert!(l.shapes.iter().all(|s| above(s) || below(s)));
     (l.shapes.iter().any(above), l.shapes.iter().any(below))
 }
@@ -227,6 +229,16 @@ fn a_list_that_goes_on_fades_at_that_edge_never_over_the_focus() {
             checked(&h, &f);
             h.key(Key::Down, true, NOW);
         }
+        // on its scroll bar the edge rows are whole: the bar says it goes on
+        if n > POP_MAX {
+            h.key(Key::Right, false, NOW);
+            h.key(Key::Up, false, NOW);
+            assert!(h.bar_on().is_some());
+            v.sync(&h, NOW);
+            v.settle();
+            assert_eq!(goes_on(&h, &v, &f), (false, false));
+            h.key(Key::Left, false, NOW);
+        }
         h.key(Key::Back, false, NOW);
         h.key(Key::Left, false, NOW);
     }
@@ -235,10 +247,10 @@ fn a_list_that_goes_on_fades_at_that_edge_never_over_the_focus() {
 #[test]
 fn a_list_opened_anew_starts_from_its_top_whatever_was_scrolled_before() {
     // Get more subs… in sight with a track of the first ones on
-    assert_eq!(popup_scroll(12, 4, 0.0), 0.0);
-    assert_eq!(popup_scroll(12, 5, 0.0), 1.0);
-    assert_eq!(popup_scroll(12, 11, 0.0), 6.0);
-    assert_eq!(popup_scroll(6, 5, 0.0), 0.0);
+    assert_eq!(extent(12).rest(4, 0.0), 0.0);
+    assert_eq!(extent(12).rest(5, 0.0), 1.0);
+    assert_eq!(extent(12).rest(11, 0.0), 6.0);
+    assert_eq!(extent(6).rest(5, 0.0), 0.0);
     let mut h = film(&["eng"]);
     h.key(Key::Right, false, NOW);
     h.key(Key::Select, false, NOW);

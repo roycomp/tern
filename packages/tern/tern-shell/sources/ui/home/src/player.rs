@@ -20,7 +20,8 @@
 //!   playing. Its controls are Audio, Play/Pause and Subtitles (those the file has; Play/Pause
 //!   in the middle) and Info at the row's end, reached with Left and Right; OK acts:
 //!   Play/Pause toggles, Audio and Subtitles open a list above the button (Up and Down move,
-//!   OK chooses, Back closes it), Info shows or hides the file's facts (its video, audio,
+//!   OK chooses, Back closes it, Right goes onto a long one's scroll bar,
+//!   `crate::scrollbar`), Info shows or hides the file's facts (its video, audio,
 //!   subtitles, the TV's mode, the decoder, the frames) in a panel of their own. The remote's
 //!   Info or Menu shows or hides the overlay without pausing; the subtitle and audio keys (or
 //!   yellow and green) step the tracks and show it on the button they changed. Opening a file
@@ -623,14 +624,19 @@ impl Player {
         }
     }
 
-    /// A key with a list open: Up and Down move, OK chooses, Back closes it (the languages go
-    /// back to the subtitles, how a search goes or went to the languages); the transport keys
-    /// keep their meaning.
-    fn key_list(&mut self, key: Key, repeat: bool, p: Popup, now: Duration) -> Out {
+    /// A key came with a list open (on its scroll bar too): it stays up.
+    pub fn list_key(&mut self, now: Duration) {
         self.overlay_from = now;
         if let Some(t) = &mut self.online.until {
             *t = now + online::LIKELY_FOR;
         }
+    }
+
+    /// A key with a list open: Up and Down move, OK chooses, Back closes it (the languages go
+    /// back to the subtitles, how a search goes or went to the languages); the transport keys
+    /// keep their meaning.
+    fn key_list(&mut self, key: Key, repeat: bool, p: Popup, now: Duration) -> Out {
+        self.list_key(now);
         if repeat && !held_acts(key) {
             return Out::default();
         }

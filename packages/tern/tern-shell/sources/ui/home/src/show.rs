@@ -9,7 +9,8 @@
 //! watched), that episode focused.
 //!
 //! Keys: in the list Up and Down move (the page and channel keys by three), Up from the first
-//! episode reaches the bar of seasons; Left or Right (or Menu) open the episode's options.
+//! episode reaches the bar of seasons; Left or Menu open the episode's options, and Right too
+//! unless the season is too long to fit: then it goes onto its scroll bar (`crate::scrollbar`).
 //! On the bar Left and Right show the season before or after at once, Left from the first
 //! reaches the Options bubble, Up opens the season's options, Down or OK return to its list.
 //! On the bubble OK opens the series' options, Right returns to the bar, Down to the list.

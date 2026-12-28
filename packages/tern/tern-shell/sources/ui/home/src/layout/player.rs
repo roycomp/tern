@@ -21,9 +21,11 @@ use tern_api::playback::status::{PlayState, Progress};
 use crate::home::Home;
 use crate::player::{Control, Player, Popup, words};
 use crate::scene::{Fit, Kind, Layer, Shape, VIEW_H, VIEW_W};
+use crate::scrollbar::{Extent, ListId};
 use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
 
+use super::scrollbar::{Place, bar};
 use super::{Art, MARGIN, WHITE, clock, grey, icon, picture, scale, shadow, text};
 
 /// The bottom panel: its sides, its bottom, its padding, its corners.
@@ -88,18 +90,10 @@ fn video_glass(x: f32, y: f32, w: f32, h: f32, r: f32, focus: f32, tint: [f32; 4
         .color(tint)
 }
 
-/// Where a list's window starts, in items, to keep `focus` in it (the last start `current`),
-/// and off the edge rows while there is more past them: those fade ([`more`]).
-pub fn popup_scroll(n: usize, focus: usize, current: f32) -> f32 {
-    let max = n.saturating_sub(POP_MAX) as f32;
-    let mut top = current.round().clamp(0.0, max);
-    let f = focus as f32;
-    if f - 1.0 < top {
-        top = f - 1.0;
-    } else if f + 2.0 > top + POP_MAX as f32 {
-        top = f + 2.0 - POP_MAX as f32;
-    }
-    top.clamp(0.0, max)
+/// An open list of `n` items as a list (`crate::scrollbar`): the focus is kept off the edge
+/// rows while there is more past them: those fade ([`more`]).
+pub fn extent(n: usize) -> Extent {
+    Extent::items_off_edges(n, POP_MAX)
 }
 
 /// How much of an edge row fades, and in how many steps.
@@ -854,10 +848,12 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Vec<Layer> {
     let first = view.play.pop_scroll.value;
     let item_y = |i: f32| top + (i - first) * POP_ITEM;
     // the focus's lens fades from the item it left to the one it is on (it doesn't glide)
+    // and fades away while the list's scroll bar has the focus
+    let lit = view.bar(ListId::Player(q.kind));
     let fade = view.play.pop_fade.value.clamp(0.0, 1.0);
     let lenses = [
-        (view.play.pop_was, 1.0 - fade),
-        (view.play.pop_lens.value, fade),
+        (view.play.pop_was, (1.0 - fade) * (1.0 - lit)),
+        (view.play.pop_lens.value, fade * (1.0 - lit)),
     ];
     for (at, o) in lenses {
         let ly = item_y(at);
@@ -941,7 +937,30 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Vec<Layer> {
     ];
     let below = first + (shown as f32) < items.len() as f32 - 0.5;
     let mut out = vec![l];
-    out.extend(more(rows, first > 0.5, below, a * t));
+    // the bar with the focus says it goes on, and the row a page kept is at the edge: whole
+    if lit < 0.99 {
+        out.extend(more(rows, first > 0.5, below, a * t * (1.0 - lit)));
+    }
+    // the scroll bar, over the edge rows' fade; over video it fades from thin to lit in its
+    // place, as the lens does
+    let e = extent(items.len());
+    if e.scrolls() {
+        let place = Place::rim(x + POP_W, POP_PAD, top + 4.0, top + rows[3] - 26.0);
+        let mut b = Layer {
+            alpha: a * t,
+            ..Layer::new()
+        };
+        for (look, o) in [(0.0, 1.0 - lit), (1.0, lit)] {
+            if o > 0.01 {
+                let from = b.shapes.len();
+                bar(&mut b.shapes, place, &e, first, look);
+                for s in &mut b.shapes[from..] {
+                    s.opacity *= o;
+                }
+            }
+        }
+        out.push(b);
+    }
     out
 }
 

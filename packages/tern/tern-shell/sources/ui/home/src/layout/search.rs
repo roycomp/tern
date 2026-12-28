@@ -14,10 +14,12 @@ use tern_api::library::SearchEntry;
 
 use crate::home::Home;
 use crate::scene::{Kind, Layer, Shape, VIEW_H};
+use crate::scrollbar::{Extent, ListId, Row, Rows, SLIVER};
 use crate::search::{At, SearchView, entry_detail, entry_title};
 use crate::text::{Face, Fonts};
 use crate::view::{SEARCH, View};
 
+use super::scrollbar::{Place, bar};
 use super::settings_pane::{KB_CAP, KB_FIELD, KB_GAP, KB_PAD, KB_UNIT, keys, tail};
 use super::{
     Art, BOTTOM_ROOM, CAPTION, COL, FADE, HERO_TOP, MARGIN, POSTER_ASK, POSTER_H, POSTER_W,
@@ -50,18 +52,43 @@ pub fn row_top(view: &SearchView, row: usize) -> f32 {
     RESULTS_TOP + row as f32 * PITCH + if heading { HEADING } else { 0.0 }
 }
 
-/// The results' scroll: enough for the focused row's posters (grown) and captions to end
-/// above the frame's bottom; on the keyboard, where it was left (the last result's row).
-pub fn scroll(view: &SearchView) -> f32 {
-    let i = match view.at {
-        At::Result(i) => i,
-        At::Keys => view.last,
-    };
-    let Some(&(row, _)) = view.cells().get(i) else {
-        return 0.0;
-    };
-    let bottom = row_top(view, row) + POSTER_H * (1.0 + TILE_GROW * 0.5) + CAPTION;
-    (bottom - (VIEW_H - BOTTOM_ROOM * 0.5)).max(0.0)
+/// Where the focused row ends at the lowest: its posters (grown) and captions whole.
+const FOOT: f32 = VIEW_H - BOTTOM_ROOM * 0.5;
+/// The results' scroll bar, beside them.
+const BAR: Place = Place::beside(BAR_X, RESULTS_TOP, FOOT);
+const BAR_X: f32 = RESULTS_X + 4.0 * COL + 14.0;
+
+/// The results as a list (`crate::scrollbar`): their rows of posters, TMDB's under their
+/// heading. While the keyboard has the focus they stay where they were left (the last
+/// result's row).
+pub fn extent(view: &SearchView) -> Extent {
+    let rows = view.cells().last().map_or(0, |c| c.0 + 1);
+    let rows: Vec<Row> = (0..rows)
+        .map(|r| {
+            let top = row_top(view, r) - RESULTS_TOP;
+            Row {
+                top,
+                height: POSTER_H,
+                lead: if view.remote_row() == Some(r) {
+                    top - HEADING
+                } else {
+                    top
+                },
+                stop: true,
+            }
+        })
+        .collect();
+    let reach = POSTER_H * (1.0 + TILE_GROW * 0.5) + CAPTION;
+    Extent {
+        rows: Rows::Each(rows),
+        window: VIEW_H - RESULTS_TOP,
+        reach,
+        room: FOOT - RESULTS_TOP,
+        origin: 0.0,
+        part: SLIVER,
+        end: 0.0,
+    }
+    .in_frame(RESULTS_TOP)
 }
 
 /// The tab's content: its words in `layer`; the keyboard's panel and the grid as layers of
@@ -131,6 +158,13 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
     if let Some((e, x, y, f)) = focused {
         tile(&mut grid, fonts, art, e, x, y, f);
     }
+    bar(
+        &mut layer.shapes,
+        BAR,
+        &extent(s),
+        scroll,
+        view.bar(ListId::Search),
+    );
     out.push(grid);
     out
 }

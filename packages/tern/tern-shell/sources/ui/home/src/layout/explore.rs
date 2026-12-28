@@ -760,7 +760,9 @@ pub fn title_screen(
         } else {
             y + BUTTON_H + 16.0
         };
-        out.push(super::detail::seasons_menu(fonts, pick, menu_x, my, a));
+        out.push(super::detail::seasons_menu(
+            fonts, home, view, pick, menu_x, my, a,
+        ));
     }
     out
 }

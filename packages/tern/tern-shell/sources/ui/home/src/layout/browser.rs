@@ -10,9 +10,11 @@
 use crate::browser::{COLUMNS, Loading};
 use crate::home::{Home, list_error_text, title_of};
 use crate::scene::{Layer, VIEW_H, VIEW_W};
+use crate::scrollbar::{Extent, ListId};
 use crate::text::{Face, Fonts};
 use crate::view::{BROWSER, View};
 
+use super::scrollbar::{Place, bar};
 use super::{
     BOTTOM_ROOM, HERO_TOP, MARGIN, PITCH, TILE_GROW, TILE_H, TILE_W, WHITE, grey, mark, text, tile,
 };
@@ -22,20 +24,22 @@ use super::{
 pub(super) const GRID_TOP: f32 = 340.0;
 pub(super) const GRID_PITCH: f32 = 232.0;
 pub(super) const GRID_FADE: (f32, f32) = (300.0, 336.0);
-/// The grid's scroll for the browser's focus: enough for the focused row's tiles (grown) to
-/// end above the frame's bottom.
-pub fn grid_scroll(home: &Home) -> f32 {
-    let Some(l) = home.browser.as_ref().and_then(|b| b.level()) else {
-        return 0.0;
-    };
-    grid_scroll_for(l.focus)
-}
+/// Where the focused row ends at the lowest: its tiles (grown) whole.
+const GRID_FOOT: f32 = VIEW_H - BOTTOM_ROOM;
+/// The grid's scroll bar, in the right margin.
+const BAR: Place = Place::margin(GRID_TOP, GRID_FOOT);
 
-/// A grid's scroll for its tile `focus`.
-pub fn grid_scroll_for(focus: usize) -> f32 {
-    let row = (focus / COLUMNS) as f32;
-    let bottom = GRID_TOP + row * GRID_PITCH + TILE_H * (1.0 + TILE_GROW * 0.5);
-    (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
+/// A folder's grid of `n` entries as a list (`crate::scrollbar`): its rows of tiles.
+pub fn extent(n: usize) -> Extent {
+    Extent::even(
+        n.div_ceil(COLUMNS),
+        GRID_PITCH,
+        TILE_H,
+        VIEW_H - GRID_TOP,
+        TILE_H * (1.0 + TILE_GROW * 0.5),
+        GRID_FOOT - GRID_TOP,
+    )
+    .in_frame(GRID_TOP)
 }
 
 /// A small capsule marking a folder's tile.
@@ -160,5 +164,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, a: f32) -> Vec<Layer> {
             );
         }
     }
+    let e = extent(level.entries.len());
+    bar(&mut head.shapes, BAR, &e, scroll, view.bar(ListId::Browser));
     vec![head, grid]
 }

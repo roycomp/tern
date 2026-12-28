@@ -26,11 +26,13 @@ use crate::home::Home;
 use crate::keyboard::Cap;
 use crate::requests::{HookDialog, LineKind};
 use crate::scene::{Kind, Layer, Shape, VIEW_W};
-use crate::settings::{Control, ItemKind, Pane, Row, RowKind};
+use crate::scrollbar::{self, Extent, ListId, Rows};
+use crate::settings::{Control, ItemKind, Pane, PopupList, Row, RowKind};
 use crate::sources::{self as media, Dot, Field};
 use crate::text::{Face, Fonts};
 use crate::view::View;
 
+use super::scrollbar::{Place, bar};
 use super::{LENS, MARGIN, R_PANE, TINT, WHITE, glass, grey, scale, shadow, text};
 
 /// The pane: its top when shown, its height.
@@ -126,60 +128,88 @@ pub fn tops(rows: &[Row]) -> (Vec<f32>, f32) {
     (out, y)
 }
 
-/// The list's scroll for the focus on row `at`: kept from `current` while the row shows
-/// whole; the headings just above it come into view with it.
-pub fn scroll_for(rows: &[Row], at: usize, current: f32) -> f32 {
+/// The rows as a list (`crate::scrollbar`): the headings just above a row come into view
+/// with it, the first row's to the list's start.
+pub fn extent(rows: &[Row]) -> Extent {
     let (tops, total) = tops(rows);
-    let Some(&top) = tops.get(at) else {
-        return 0.0;
-    };
     let first = rows.iter().position(Row::focusable).unwrap_or(0);
-    let mut above = top;
-    let mut j = at;
-    while j > 0 && !rows[j - 1].focusable() {
-        j -= 1;
-        above = tops[j];
+    let mut lead = 0.0;
+    let mut led = false;
+    let out = rows
+        .iter()
+        .zip(tops)
+        .enumerate()
+        .map(|(i, (r, top))| {
+            // the first of the headings above what follows them
+            if !led {
+                lead = top;
+            }
+            led = !r.focusable();
+            scrollbar::Row {
+                top,
+                height: height(r),
+                lead: if i <= first { 0.0 } else { lead },
+                stop: r.focusable(),
+            }
+        })
+        .collect();
+    Extent {
+        rows: Rows::Each(out),
+        window: LIST_H,
+        reach: ROW_PITCH,
+        room: LIST_H - EDGE,
+        origin: 0.0,
+        // the rows fade out over half a row past the bottom
+        part: 0.6,
+        end: (total - LIST_H + EDGE).max(0.0),
     }
-    if at == first {
-        above = 0.0;
-    }
-    let bottom = top + ROW_PITCH;
-    let mut s = current;
-    if above < s {
-        s = above;
-    }
-    if bottom - s > LIST_H - EDGE {
-        s = bottom - LIST_H + EDGE;
-    }
-    s.clamp(0.0, (total - LIST_H + EDGE).max(0.0))
 }
 
-/// The first item a list of `n` shows for the focus on `at`, kept from `current` while it
-/// shows.
-fn window(n: usize, at: usize, current: f32, max: usize) -> f32 {
-    let mut s = current.round().max(0.0) as usize;
-    if at < s {
-        s = at;
-    }
-    if at >= s + max {
-        s = at + 1 - max;
-    }
-    s.min(n.saturating_sub(max)) as f32
+/// The list over the rows as a list: the focus stops on what OK acts on.
+pub fn popup_extent(l: &PopupList) -> Extent {
+    let mut e = Extent::items(l.items.len(), POP_MAX);
+    e.rows = Rows::Each(
+        l.items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| scrollbar::Row {
+                top: i as f32,
+                height: 1.0,
+                lead: i as f32,
+                stop: item.kind == ItemKind::Choice,
+            })
+            .collect(),
+    );
+    e
 }
 
-/// The springs' targets for Settings as it is; `scroll`, `col_scroll` and `pop_scroll` their
-/// last.
-pub fn targets(home: &Home, scroll: f32, col_scroll: f32, pop_scroll: f32) -> Targets {
+/// The column of `n` sections as a list.
+fn column_extent(n: usize) -> Extent {
+    let shown = ((COL_BOTTOM - COL_TOP) / COL_PITCH).floor().max(1.0) as usize;
+    Extent::items(n, shown)
+}
+
+/// The rows' scroll bar, in the pane's right rim, and the column's, between it and the rows:
+/// it only shows where the column is (Right goes into the rows, Left closes Settings).
+const BAR: Place = Place::beside(LIST_X + LIST_W + PAD * 0.5, LIST_TOP, LIST_BOTTOM);
+const COL_BAR: Place = Place::beside(COL_X + COL_W + PAD * 0.5, COL_TOP, COL_BOTTOM);
+/// The column's is quieter still: it is never reached.
+const COL_BAR_INK: f32 = 0.55;
+
+/// What the line under the rows says while their scroll bar, or a list's over them, has the
+/// focus.
+pub const BAR_NOTE: &str = "Up and Down move a page, Left returns to the list";
+
+/// The springs' targets for Settings as it is; `col_scroll` its last.
+pub fn targets(home: &Home, col_scroll: f32) -> Targets {
     let s = &home.settings;
     let rows = s.rows(home.frost_now());
     let (tops, _) = tops(&rows);
-    let sections = s.section_names().len();
-    let col_rows = ((COL_BOTTOM - COL_TOP) / COL_PITCH).floor().max(1.0) as usize;
     let mut t = Targets {
         col_lens: s.section as f32,
-        col_scroll: window(sections, s.section, col_scroll, col_rows),
+        col_scroll: column_extent(s.section_names().len()).rest(s.section, col_scroll.round()),
         row_lens: tops.get(s.row).copied().unwrap_or(0.0),
-        scroll: scroll_for(&rows, s.row, scroll),
+        scroll: home.list_scroll_of(ListId::SetRows, &extent(&rows)),
         side: match s.pane {
             Pane::Sections => 0.0,
             Pane::Rows => 1.0,
@@ -188,7 +218,7 @@ pub fn targets(home: &Home, scroll: f32, col_scroll: f32, pop_scroll: f32) -> Ta
     };
     if let Some(list) = s.popup_list() {
         t.pop_lens = list.focus as f32;
-        t.pop_scroll = window(list.items.len(), list.focus, pop_scroll, POP_MAX);
+        t.pop_scroll = home.list_scroll_of(ListId::SetPopup, &popup_extent(&list));
     }
     if let Some(typing) = s.typing() {
         let (col, w) = typing.kb.focus_span();
@@ -986,7 +1016,9 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
             ink,
         );
     }
+    let on_bar = home.on_bar(ListId::SetRows) || home.on_bar(ListId::SetPopup);
     let note = match s.pane {
+        Pane::Rows if on_bar => BAR_NOTE.to_string(),
         Pane::Rows => s.note(&rows),
         Pane::Sections => {
             "Up and Down choose a section, Right shows its settings, Back returns to Home"
@@ -1018,6 +1050,34 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                 y + PANE_H - first + i as f32 * 28.0,
                 grey(1.0, 0.72),
             );
+        }
+    }
+
+    // the scroll bars: the column's, and the rows' own unless a list, an editor or a keyboard
+    // is over them
+    let from = pane.shapes.len();
+    let column = column_extent(sections.len());
+    bar(&mut pane.shapes, COL_BAR.down(dy), &column, col_scroll, 0.0);
+    for s in &mut pane.shapes[from..] {
+        s.opacity *= COL_BAR_INK;
+    }
+    let lit = view.bar(ListId::SetRows);
+    let over = [springs.popup.value, springs.ed.value, springs.kb.value]
+        .into_iter()
+        .fold(0.0, f32::max)
+        .clamp(0.0, 1.0);
+    if over < 0.99 {
+        let from = pane.shapes.len();
+        let e = extent(&rows);
+        bar(
+            &mut pane.shapes,
+            BAR.down(dy),
+            &e,
+            springs.scroll.value,
+            lit,
+        );
+        for s in &mut pane.shapes[from..] {
+            s.opacity *= 1.0 - over;
         }
     }
 
@@ -1233,11 +1293,12 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
             }
         }
     }
-    if side > 0.01 && rows.iter().any(Row::focusable) {
+    if side * (1.0 - lit) > 0.01 && rows.iter().any(Row::focusable) {
         let ly = top_of(springs.row_lens.value) + 3.0;
         let lw = LIST_X + LIST_W - lens_x;
-        // the focused row is always whole (the scroll keeps it so): its lens never fades
-        let la = side;
+        // the focused row is always whole (the scroll keeps it so): its lens fades only while
+        // the rows' scroll bar has the focus
+        let la = side * (1.0 - lit);
         list.shapes.push(shadow(
             [lens_x, ly, lw, ROW_H],
             ROW_H * 0.5,
@@ -1301,21 +1362,27 @@ fn popup(fonts: &Fonts, home: &Home, view: &View, rows: &[Row], dy: f32, a: f32)
     let item_y = |i: f32| y + POP_HEAD + POP_PAD + (i - first) * POP_ITEM;
     let ink_a = if list.dim { 0.5 } else { 1.0 };
     // the lens on what OK acts on only (a pick list's "Loading…" has none)
+    // and none while the list's scroll bar has the focus
+    let lit = view.bar(ListId::SetPopup);
     let ly = item_y(springs.pop_lens.value);
-    if list
-        .items
-        .get(list.focus)
-        .is_some_and(|i| i.kind == ItemKind::Choice)
+    if lit < 0.99
+        && list
+            .items
+            .get(list.focus)
+            .is_some_and(|i| i.kind == ItemKind::Choice)
     {
-        l.shapes.push(glass(
-            x + POP_PAD,
-            ly,
-            POP_W - 2.0 * POP_PAD,
-            POP_ITEM,
-            POP_ITEM * 0.5,
-            1.0,
-            LENS,
-        ));
+        l.shapes.push(
+            glass(
+                x + POP_PAD,
+                ly,
+                POP_W - 2.0 * POP_PAD,
+                POP_ITEM,
+                POP_ITEM * 0.5,
+                1.0 - lit,
+                LENS,
+            )
+            .opacity(1.0 - lit),
+        );
     }
     let mut controls = Vec::new();
     for (i, item) in list.items.iter().enumerate() {
@@ -1356,5 +1423,13 @@ fn popup(fonts: &Fonts, home: &Home, view: &View, rows: &[Row], dy: f32, a: f32)
         );
     }
     l.shapes.extend(controls);
+    let top = y + POP_HEAD + POP_PAD;
+    let place = Place::rim(
+        x + POP_W,
+        POP_PAD,
+        top + 4.0,
+        top + shown as f32 * POP_ITEM - 26.0,
+    );
+    bar(&mut l.shapes, place, &popup_extent(&list), first, lit);
     Some(l)
 }

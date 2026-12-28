@@ -5,8 +5,9 @@
 //! decisions: the short list a show's Request opens (every season the show has, as Sonarr or
 //! TMDB counts them), or its Request more (only the seasons not all there, each with its
 //! state). "All seasons" first, then each season in order, the specials last. OK on a row
-//! asks for it; Back, Left, Right or Menu close the list. Up and Down move, [`VISIBLE`] rows
-//! showing at a time.
+//! asks for it; Back, Left, Right or Menu close the list (Right goes onto the scroll bar of
+//! one longer than it shows: `crate::scrollbar`). Up and Down move, [`VISIBLE`] rows showing
+//! at a time.
 
 use tern_api::input::Key;
 use tern_api::library::{ArrSeason, SeasonPick};
@@ -28,10 +29,8 @@ pub struct SeasonRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeasonPicker {
     pub rows: Vec<SeasonRow>,
-    /// The focused row.
+    /// The focused row (which rows show round it: `crate::scrollbar`).
     pub row: usize,
-    /// The first row showing.
-    pub first: usize,
     /// Opened by Request more: only the seasons not all there.
     pub more: bool,
 }
@@ -114,14 +113,8 @@ impl SeasonPicker {
         Some(SeasonPicker {
             rows: std::iter::once(all).chain(rows).collect(),
             row: 0,
-            first: 0,
             more,
         })
-    }
-
-    /// The rows showing, by their index.
-    pub fn showing(&self) -> std::ops::Range<usize> {
-        self.first..(self.first + VISIBLE).min(self.rows.len())
     }
 
     pub fn key(&mut self, key: Key) -> PickerOut {
@@ -157,12 +150,6 @@ impl SeasonPicker {
             | Key::Subtitle
             | Key::Audio
             | Key::Power => return PickerOut::Nothing,
-        }
-        // the focused row in sight
-        if self.row < self.first {
-            self.first = self.row;
-        } else if self.row >= self.first + VISIBLE {
-            self.first = self.row + 1 - VISIBLE;
         }
         PickerOut::Nothing
     }
@@ -238,22 +225,20 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_move_choose_and_close_and_a_long_list_scrolls() {
+    fn the_keys_move_choose_and_close() {
         let s: Vec<ArrSeason> = (1..=12).map(|n| season(n, 10, 0, false, 0)).collect();
         let mut p = SeasonPicker::new(&s, false).expect("seasons");
-        assert_eq!(p.showing(), 0..VISIBLE);
         for _ in 0..9 {
             assert_eq!(p.key(Key::Down), PickerOut::Nothing);
         }
         assert_eq!(p.row, 9);
-        assert!(p.showing().contains(&9) && p.showing().len() == VISIBLE);
         assert_eq!(
             p.key(Key::Select),
             PickerOut::Chose(SeasonPick::Only(vec![9]))
         );
         p.key(Key::PageUp);
         p.key(Key::PageUp);
-        assert_eq!((p.row, p.first), (0, 0));
+        assert_eq!(p.row, 0);
         assert_eq!(p.key(Key::Select), PickerOut::Chose(SeasonPick::All));
         assert_eq!(p.key(Key::Play), PickerOut::Nothing);
         for k in [Key::Back, Key::Left, Key::Right, Key::Menu] {
