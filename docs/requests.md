@@ -1040,3 +1040,6 @@ After trying image `bac9910-home`:
 - Explore's hero shows only Play and Details for the highlighted title, while the next screen has the right request
   details and "not in library" tags: show all of those in the hero.
 - "fix all this, build it and update the pi": an image and one install are approved.
+- Added the same evening, Explore: the Movies/TV switch covers the top of the logo; the name, year and "In your
+  library" under the poster row aren't needed (the hero has them): "move everything down a bit so that the movies/tv
+  bubble doesnt cover the top of the clearlogo and everything fits nicely".
