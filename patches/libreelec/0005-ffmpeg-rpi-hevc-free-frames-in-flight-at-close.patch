@@ -1,5 +1,5 @@
 SPDX-License-Identifier: MIT
-Copyright (C) 2024 John Cox (john.cox@raspberrypi.com)
+Copyright (C) 2018 Paul Kocialkowski
 Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 A change to libavcodec/v4l2_req_media.c, the buffer pools of the Raspberry Pi's V4L2-request
 HEVC decoder that LibreELEC's packages/multimedia/ffmpeg/patches/rpi/0001-rpi.patch adds to
@@ -21,6 +21,7 @@ Raspberry Pi's FFmpeg has the fix.
 
 diff --git a/packages/multimedia/ffmpeg/patches/rpi/0003-v4l2_req_media-drop-the-ref-taken-to-wait-for-a-dst-buffer.patch b/packages/multimedia/ffmpeg/patches/rpi/0003-v4l2_req_media-drop-the-ref-taken-to-wait-for-a-dst-buffer.patch
 new file mode 100644
+index 0000000..2837108
 --- /dev/null
 +++ b/packages/multimedia/ffmpeg/patches/rpi/0003-v4l2_req_media-drop-the-ref-taken-to-wait-for-a-dst-buffer.patch
 @@ -0,0 +1,30 @@

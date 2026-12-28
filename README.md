@@ -88,9 +88,9 @@ each says so in its header and names the LibreELEC file it comes from:
   `tern-share-wait.service` in `packages/tern/tern-sources/system.d/`: GPL-2.0-only, because
   their LibreELEC files carry no licence header of their own.
 
-`patches/libreelec/0004-…` adds an FFmpeg patch to LibreELEC's ffmpeg package; it changes a
-file of the Raspberry Pi's FFmpeg code that is MIT-licensed (John Cox's), and stays MIT with
-that file's copyright line.
+`patches/libreelec/0004-…` and `0005-…` each add an FFmpeg patch to LibreELEC's ffmpeg package;
+each changes a file of the Raspberry Pi's FFmpeg code that is MIT-licensed (John Cox's and Paul
+Kocialkowski's), and stays MIT with that file's copyright line.
 
 The image a build produces contains LibreELEC's packages under their own licences; FFmpeg,
 which `tern-shell` links, is built there as GPL-3.0-or-later.
