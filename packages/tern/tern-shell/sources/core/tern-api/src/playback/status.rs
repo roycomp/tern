@@ -108,6 +108,10 @@ pub struct Media {
     /// The file's chapters, in order, on the position's timeline (at most 999); empty when it
     /// has none.
     pub chapters: Vec<Chapter>,
+    /// How far a chapter step ([`super::PlaybackRequest::Chapter`]) goes in this file when it
+    /// has fewer than two chapters: the setting `player.skip_without_chapters` as the file
+    /// opened.
+    pub step_without_chapters: Duration,
     /// The audio tracks, in file order.
     pub audio: Vec<AudioTrack>,
     /// The subtitle tracks, in file order, then the files beside the media, then those got

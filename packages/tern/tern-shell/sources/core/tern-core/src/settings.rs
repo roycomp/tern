@@ -199,6 +199,9 @@ pub struct Settings {
     /// Dynamic range compression in the decoders that apply it by default (AC-3, E-AC-3;
     /// `TERN_AUDIO_DRC`, a test variable): off, the track as mastered.
     pub audio_drc: bool,
+    /// How far a chapter step goes in a file with fewer than two chapters (the setting
+    /// `player.skip_without_chapters`).
+    pub step_without_chapters: Duration,
     pub audio_pause: AudioPause,
     /// The HDMI audio kept running through pauses and seeks (`KeepAlive`); off, `audio_pause`
     /// says what a pause does.
@@ -283,6 +286,7 @@ impl Default for Settings {
             subtitle_languages: Vec::new(),
             eld_check: true,
             audio_drc: false,
+            step_without_chapters: crate::chapters::DEFAULT_STEP_WITHOUT,
             audio_pause: AudioPause::Auto,
             audio_keep_alive: KeepAlive::DEFAULT,
             audio_idle: IdleFill::PauseBursts,
@@ -647,7 +651,7 @@ impl Settings {
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              video_decoder={:?} soft_threads={} deinterlace={} dma_heap={} catch_up={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
-             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_idle_pcm={} ui_glass_frost={} ui_glass_blur={} ui_debug_overlay={} audio_offset_ms={} sync_window={} \
+             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_idle_pcm={} ui_glass_frost={} ui_glass_blur={} ui_debug_overlay={} audio_offset_ms={} step_without_chapters_s={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
             self.drm_device
                 .as_ref()
@@ -723,6 +727,7 @@ impl Settings {
             self.ui_glass_blur,
             self.ui_debug_overlay,
             self.audio_offset_us / 1000,
+            self.step_without_chapters.as_secs(),
             self.sync_window,
             self.sync_threshold_pct,
             self.idle_vblank,

@@ -63,8 +63,9 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   Sender<PlayerEvent>) -> Result<Player, MediaError>` on the Pi (`Player::new` with any
   `Backend` in tests); `Player` implements `tern_core::status::PlayerControl`: `open(path)`,
   `play`, `pause`, `seek(seconds, relative)`, `chapter(ChapterStep::Next | Previous)` (the next
-  chapter's start; the current one's, or the previous one's in the first 5 s of a chapter; ±60 s
-  in a file with fewer than two chapters), `stop`, `release_audio` (the TV's standby: the
+  chapter's start; the current one's, or the previous one's in the first 5 s of a chapter; ±the
+  setting `player.skip_without_chapters`, 5 minutes by default, in
+  a file with fewer than two chapters), `stop`, `release_audio` (the TV's standby: the
   audio kept alive through a pause closes, below), `status()`. No call blocks the caller.
   `cycle_subtitles` (off, forced only, each subtitle stream) and `cycle_audio` (the next
   playable audio stream) answer the subtitle and audio keys; `select_audio(index)`,
@@ -1136,7 +1137,7 @@ stops the search, Back stops it, else goes back; Blue and Exit close the list an
 play keys and Stop work as without it.
 
 Up goes to the next chapter's start, Down to this one's (or the one before's, in its first
-5 s), 60 s each way in a file without chapters. Every player state
+5 s), the setting `player.skip_without_chapters` each way in a file without chapters. Every player state
 change also redraws (the curve may have changed; a UI change the stopped presenter didn't
 commit goes out). The end of a file's session (its end, a stop, a failure, the core's stop)
 returns to the list at the same entry; a failure says "Could not play <name>: <reason>" over
@@ -1537,7 +1538,10 @@ Preferred audio language (`TERN_AUDIO_LANG`; one of 36 languages or Any, a list 
 image's file shown as is), Subtitles (`player.subtitles`: Off (the default, ADR-0021), Forced only, On;
 `TERN_SUBTITLES`) and Preferred subtitle language (`player.subtitle_language`, the same 36 or
 "None (the audio's)"; `TERN_SUB_LANG`), both under Player › Language where Kodi had its
-subtitle language, CEC device type (`TERN_CEC_DEVICE_TYPE`, used at the next start).
+subtitle language, Skip without chapters
+(`player.skip_without_chapters`: 1, 2, 5, 10, 15 or 30 minutes, 5 by default, other minutes up
+to 120 written by hand; `Settings::step_without_chapters`, told with the file as
+`Media::step_without_chapters`; no variable), CEC device type (`TERN_CEC_DEVICE_TYPE`, used at the next start).
 A UI's look: Frosted glass (`ui.glass_frost`, `Settings::ui_glass_frost`: a percentage 0 to 100
 by 10, 100 the most frosted, 30 by default; `TERN_UI_GLASS_FROST`; `Unit::Percent`, applies at
 once: a UI that draws glass reads it from `Start::settings` and follows

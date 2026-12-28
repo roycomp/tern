@@ -80,6 +80,9 @@ pub const AUDIO_IDLE_TRUEHD: &str = "audio.idle_truehd";
 pub const PLAYER_LANGUAGE: &str = "player.audio_language";
 pub const PLAYER_SUBTITLES: &str = "player.subtitles";
 pub const PLAYER_SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
+/// How far a chapter step goes in a file without chapters (`Settings::step_without_chapters`),
+/// in minutes: one of [`SKIPS_WITHOUT_CHAPTERS`].
+pub const PLAYER_SKIP_WITHOUT_CHAPTERS: &str = "player.skip_without_chapters";
 pub const CEC_DEVICE_TYPE: &str = "cec.device_type";
 /// How frosted a UI's glass is, in percent (`Settings::ui_glass_frost`): a look for the front
 /// ends that draw glass, which read it from the settings and follow its changes.
@@ -442,6 +445,20 @@ pub const LANGUAGES: [&str; 37] = [
 /// The CEC device types, as the store writes them.
 pub const CEC_TYPES: [&str; 2] = ["playback", "recording"];
 
+/// A chapter step's choices in a file without chapters, in minutes, as the store writes them.
+/// The store may hold other minutes (1 to [`MAX_SKIP_MINUTES`], written by hand): they apply,
+/// and show as they are.
+pub const SKIPS_WITHOUT_CHAPTERS: [&str; 6] = ["1", "2", "5", "10", "15", "30"];
+pub const MAX_SKIP_MINUTES: u64 = 120;
+
+/// Such a step from the store's words.
+fn parse_skip(v: &str) -> Option<Duration> {
+    let minutes = v.trim().parse::<u64>().ok()?;
+    (1..=MAX_SKIP_MINUTES)
+        .contains(&minutes)
+        .then(|| Duration::from_secs(minutes * 60))
+}
+
 /// The keep-alive's choices, as the store writes them: off, the most minutes one pause keeps
 /// the audio running, always. The store may hold other minutes (1 to 600, written by hand):
 /// they apply, and show as they are.
@@ -737,7 +754,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 57] = [
+const DEFS: [Def; 58] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -877,6 +894,13 @@ const DEFS: [Def; 57] = [
         None,
         Shape::Text(TextRule::Languages),
         Some("TERN_SUB_LANG"),
+        NEXT,
+    ),
+    def(
+        PLAYER_SKIP_WITHOUT_CHAPTERS,
+        None,
+        Shape::Choice,
+        None,
         NEXT,
     ),
     // a UI's look: a front end that draws glass takes a change at once
@@ -1269,6 +1293,7 @@ impl Prefs {
                 language::parse_preferences(value).is_ok()
             }
             (_, PLAYER_SUBTITLES) => SubtitleMode::parse(value).is_some(),
+            (_, PLAYER_SKIP_WITHOUT_CHAPTERS) => parse_skip(value).is_some(),
             (_, CEC_DEVICE_TYPE) => CEC_TYPES.contains(&value.trim()),
             (_, AUDIO_KEEP_ALIVE) => KeepAlive::parse(value).is_some(),
             (_, AUDIO_IDLE_PCM) => parse_pcm_idle(value).is_some(),
@@ -1733,6 +1758,14 @@ impl Prefs {
             .unwrap_or(self.base.subtitle_mode)
     }
 
+    /// How far a chapter step goes in a file without chapters: the files' when usable, else
+    /// the default.
+    fn step_without_chapters(&self) -> Duration {
+        self.layered(PLAYER_SKIP_WITHOUT_CHAPTERS)
+            .and_then(parse_skip)
+            .unwrap_or(self.base.step_without_chapters)
+    }
+
     /// The effective settings for the next file: the environment's, with every setting it
     /// doesn't fix taken from these.
     pub fn settings(&self) -> Settings {
@@ -1770,6 +1803,7 @@ impl Prefs {
             s.subtitle_languages = list;
         }
         s.subtitle_mode = self.subtitle_mode();
+        s.step_without_chapters = self.step_without_chapters();
         if self.fixed_by(AUDIO_OFFSET).is_none() {
             s.audio_offset_us = self.number_value(AUDIO_OFFSET) * 1000;
         }
@@ -2025,6 +2059,13 @@ impl Prefs {
                     .map(|m| m.name().to_string())
                     .collect(),
                 self.subtitle_mode().name().to_string(),
+            ),
+            PLAYER_SKIP_WITHOUT_CHAPTERS => (
+                SKIPS_WITHOUT_CHAPTERS
+                    .iter()
+                    .map(|k| k.to_string())
+                    .collect(),
+                (self.step_without_chapters().as_secs() / 60).to_string(),
             ),
             CEC_DEVICE_TYPE => (
                 CEC_TYPES.iter().map(|k| k.to_string()).collect(),

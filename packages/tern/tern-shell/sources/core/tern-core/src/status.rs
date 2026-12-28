@@ -299,6 +299,9 @@ pub struct PlayerStatus {
     /// none (`tern_core::chapters::label` says which one plays). Shared with the player, so
     /// a status read doesn't copy the list.
     pub chapters: Arc<[Chapter]>,
+    /// How far a `chapter` goes in this file when it has fewer than two chapters
+    /// (`Settings::step_without_chapters` as the file opened).
+    pub step_without_chapters: Duration,
     /// The display as set for the file, typed; none until set.
     pub output: Option<OutputInfo>,
     /// The file's audio tracks, in file order, and whether and how each can play here (as
@@ -464,7 +467,8 @@ pub trait PlayerControl {
     /// Seek by `seconds` from the current position when `relative`, else to that position.
     fn seek(&mut self, seconds: f64, relative: bool);
     /// To the next chapter's start, or the current or previous one's
-    /// (`tern_core::chapters::step`); a file without chapters seeks by 60 s instead.
+    /// (`tern_core::chapters::step`); a file without chapters seeks by
+    /// `Settings::step_without_chapters` instead.
     fn chapter(&mut self, step: ChapterStep);
     fn stop(&mut self);
     /// The TV went to standby: the HDMI audio kept running through a pause

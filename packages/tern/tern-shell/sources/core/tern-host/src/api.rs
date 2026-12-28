@@ -475,6 +475,7 @@ pub(crate) fn media(st: &status::PlayerStatus) -> Option<api_status::Media> {
                 title: c.title.clone(),
             })
             .collect(),
+        step_without_chapters: st.step_without_chapters,
         audio: st.audio_list.iter().map(audio_track).collect(),
         subtitles: st.subtitle_list.iter().map(subtitle_track).collect(),
     })

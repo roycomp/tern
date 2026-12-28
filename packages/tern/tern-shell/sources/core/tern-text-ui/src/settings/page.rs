@@ -54,7 +54,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 52] = [
+pub const PAGE: [Entry; 53] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -120,6 +120,12 @@ pub const PAGE: [Entry; 52] = [
         "Player",
         "Language",
         "Preferred subtitle language",
+    ),
+    entry(
+        SKIP_WITHOUT_CHAPTERS,
+        "Player",
+        "Videos",
+        "Skip without chapters",
     ),
     // a look for the interfaces that draw glass, under Kodi's look and feel
     Entry {
@@ -373,6 +379,7 @@ fn languages(value: &str) -> String {
 
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 const KEEP_ALIVE: &str = "audio.keep_alive";
+const SKIP_WITHOUT_CHAPTERS: &str = "player.skip_without_chapters";
 const IDLE_PCM: &str = "audio.idle_pcm";
 const BACKDROP_SIZE: &str = "library.backdrop_size";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
@@ -397,8 +404,10 @@ pub fn option_label(key: &str, option: &str) -> String {
         ("cec.device_type", "recording") => "Recording device".into(),
         (KEEP_ALIVE, "off") => "Off".into(),
         (KEEP_ALIVE, "always") => "Always".into(),
-        (KEEP_ALIVE, "1") => "1 minute".into(),
-        (KEEP_ALIVE, o) if o.parse::<u32>().is_ok() => format!("{o} minutes"),
+        (KEEP_ALIVE | SKIP_WITHOUT_CHAPTERS, "1") => "1 minute".into(),
+        (KEEP_ALIVE | SKIP_WITHOUT_CHAPTERS, o) if o.parse::<u32>().is_ok() => {
+            format!("{o} minutes")
+        }
         (IDLE_PCM, "noise") => "Low-volume noise".into(),
         (IDLE_PCM | IDLE_TRUEHD, "zeros") => "Silence".into(),
         (IDLE_TRUEHD, "mat") => "Empty TrueHD frames".into(),

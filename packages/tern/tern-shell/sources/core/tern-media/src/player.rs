@@ -691,6 +691,8 @@ struct Session<B: Backend> {
     text_q: Option<text::TextRx>,
     /// When the last seek started ([`SEEK_SPACING`]).
     last_seek: Option<Instant>,
+    /// A chapter step in a file without chapters, in seconds.
+    step_without: f64,
 }
 
 impl<B: Backend> Session<B> {
@@ -778,6 +780,7 @@ impl<B: Backend> Session<B> {
             forced: None,
             subtitles_chosen: false,
             last_seek: None,
+            step_without: ctx.settings.step_without_chapters.as_secs_f64(),
             externals,
             kept,
             audio_params: Vec::new(),
@@ -1085,6 +1088,7 @@ impl<B: Backend> Session<B> {
                 }
             }
             st.chapters = info.chapters.clone();
+            st.step_without_chapters = s.step_without_chapters;
         }
 
         // demux and decode start; the first frame decides the rest
@@ -1867,8 +1871,8 @@ impl<B: Backend> Session<B> {
             Command::Chapter(step) => *step,
             _ => return None,
         };
-        // to the start of the next chapter, or of the current or previous one; by 60 s in a
-        // file without chapters
+        // to the start of the next chapter, or of the current or previous one; by the
+        // setting's step in a file without chapters
         let micros = |d: Duration| i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
         let from = Duration::from_micros(at.max(0) as u64);
         let last = (self.info.duration_us > 0)
@@ -1895,8 +1899,8 @@ impl<B: Backend> Session<B> {
             }
             ChapterJump::NoChapters => Some(by(
                 match step {
-                    ChapterStep::Next => chapters::FALLBACK_SECONDS,
-                    ChapterStep::Previous => -chapters::FALLBACK_SECONDS,
+                    ChapterStep::Next => self.step_without,
+                    ChapterStep::Previous => -self.step_without,
                 },
                 true,
             )),

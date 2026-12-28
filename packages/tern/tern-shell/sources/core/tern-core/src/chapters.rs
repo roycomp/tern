@@ -7,7 +7,8 @@
 //! start of the chapter after the current one (nowhere from the last); previous goes to the
 //! start of the current chapter, or of the one before when the position is less than
 //! [`RESTART_WINDOW`] into it, so pressing it twice walks back. A file with fewer than two
-//! chapters has none to move between: the caller seeks by [`FALLBACK_SECONDS`] instead. The
+//! chapters has none to move between: the caller seeks by its setting's step instead
+//! (`Settings::step_without_chapters`, [`DEFAULT_STEP_WITHOUT`] when nothing sets it). The
 //! list comes from the file, so at most [`MAX_CHAPTERS`] are kept, their titles cut by the
 //! reader (`tern_core::tag`).
 
@@ -39,7 +40,8 @@ pub enum ChapterJump {
     /// Nowhere: next from the last chapter, or to a chapter past the last position a seek
     /// reaches.
     Stay,
-    /// The file has fewer than two chapters: seek by [`FALLBACK_SECONDS`] instead.
+    /// The file has fewer than two chapters: seek by `Settings::step_without_chapters`
+    /// instead.
     NoChapters,
 }
 
@@ -49,8 +51,8 @@ pub const RESTART_WINDOW: Duration = Duration::from_secs(5);
 /// chapter the first frame shown may be up to half a frame early (the decoder keeps the frame
 /// nearest the target), and the clock moves on from there.
 pub const SLACK: Duration = Duration::from_millis(500);
-/// The seek for a file without chapters, in seconds.
-pub const FALLBACK_SECONDS: f64 = 60.0;
+/// The seek for a file without chapters when nothing sets it.
+pub const DEFAULT_STEP_WITHOUT: Duration = Duration::from_secs(5 * 60);
 /// The most chapters read from a file (a disc has a few dozen); the rest are left out.
 pub const MAX_CHAPTERS: usize = 999;
 

@@ -55,7 +55,7 @@ const RESTART_WINDOW: Duration = Duration::from_secs(5);
 /// A position this much before a chapter's start counts as in it (the core's rule).
 const SLACK: Duration = Duration::from_millis(500);
 /// The seek of a chapter step in a file with fewer than two chapters.
-const NO_CHAPTERS_SEEK: Duration = Duration::from_secs(60);
+const NO_CHAPTERS_SEEK: Duration = Duration::from_secs(5 * 60);
 
 /// Where the current session stands, as its events said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,7 +323,7 @@ impl FakeSessions {
                 seeked
             }
             PlaybackRequest::Chapter { step, .. } => {
-                if let Some(to) = chapter_step(&f.media.chapters, f.position, *step, end) {
+                if let Some(to) = chapter_step(&f.media, f.position, *step, end) {
                     f.position = to.min(end);
                 }
                 seeked
@@ -606,17 +606,18 @@ fn chapter_at(chapters: &[Chapter], position: Duration) -> Option<usize> {
 
 /// Where a chapter step goes, by the core's rule: the next chapter's start, this one's (the
 /// one before, in this one's first 5 s), the file's start before the first; nowhere from the
-/// last; 60 s each way with fewer than two chapters.
+/// last; [`Media::step_without_chapters`] each way with fewer than two chapters.
 fn chapter_step(
-    chapters: &[Chapter],
+    media: &Media,
     position: Duration,
     step: ChapterStep,
     end: Duration,
 ) -> Option<Duration> {
+    let chapters = &media.chapters;
     if chapters.len() < 2 {
         return Some(match step {
-            ChapterStep::Next => position + NO_CHAPTERS_SEEK,
-            ChapterStep::Previous => position.saturating_sub(NO_CHAPTERS_SEEK),
+            ChapterStep::Next => position + media.step_without_chapters,
+            ChapterStep::Previous => position.saturating_sub(media.step_without_chapters),
         });
     }
     let reachable = |i: usize| chapters.get(i).map(|c| c.start).filter(|&s| s <= end);
@@ -764,6 +765,7 @@ pub fn sample_media(name: &str) -> Media {
                 colour: sample_colour(true),
             },
             chapters,
+            step_without_chapters: NO_CHAPTERS_SEEK,
             audio: vec![AudioTrack {
                 bitstream: Some(Bitstream::TrueHd),
                 atmos: true,
@@ -794,6 +796,7 @@ pub fn sample_media(name: &str) -> Media {
             colour: sample_colour(false),
         },
         chapters: Vec::new(),
+        step_without_chapters: NO_CHAPTERS_SEEK,
         audio: vec![
             AudioTrack {
                 bitstream: Some(Bitstream::Ac3),
@@ -1088,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn chapters_or_a_minute_each_way() {
+    fn chapters_or_the_setting_s_step_each_way() {
         let s = SessionId(1);
         let next = PlaybackRequest::Chapter {
             session: s,
@@ -1110,11 +1113,11 @@ mod tests {
         let chapter = f.progress().and_then(|p| p.chapter);
         assert_eq!(chapter, Some(6));
         assert_eq!(media.chapters[6].title, "The Long Night");
-        // a file without chapters: 60 s
+        // a file without chapters: 5 minutes
         let (mut f, _) = opened("clip.mkv");
         f.advance(Duration::from_secs(100));
         f.request(&next);
-        assert_eq!(position(&f), Duration::from_secs(160));
+        assert_eq!(position(&f), Duration::from_secs(400));
         f.request(&previous);
         assert_eq!(position(&f), Duration::from_secs(100));
         assert_eq!(f.progress().and_then(|p| p.chapter), None);

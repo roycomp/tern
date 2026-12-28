@@ -155,7 +155,7 @@ fn a_view_lists_active_then_inactive() {
         .iter()
         .find(|r| r.label == "Player")
         .expect("Player");
-    assert!(player.value.starts_with("3 active · "), "{}", player.value);
+    assert!(player.value.starts_with("4 active · "), "{}", player.value);
 }
 
 fn rows_of(place: &Place, snap: &Snapshot) -> Vec<Row> {

@@ -438,6 +438,32 @@ fn near(position: Duration, secs: u64) -> bool {
     position.abs_diff(Duration::from_secs(secs)) < Duration::from_millis(100)
 }
 
+/// A file without chapters: the setting's step each way, told in the status.
+#[test]
+fn without_chapters_a_step_is_the_setting_s() {
+    let s = Settings {
+        step_without_chapters: Duration::from_secs(120),
+        ..settings()
+    };
+    let mut t = Test::new_with(24 * 900, false, s, |_, _| {});
+    t.started("plain.mkv");
+    assert_eq!(t.p.status().step_without_chapters, Duration::from_secs(120));
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    for (step, to) in [
+        (ChapterStep::Next, 120),
+        (ChapterStep::Next, 240),
+        (ChapterStep::Previous, 120),
+    ] {
+        t.p.chapter(step);
+        assert!(
+            wait_for(&t.p, |s| near(s.position, to)),
+            "{:?}",
+            t.p.status().position
+        );
+    }
+}
+
 #[test]
 fn up_and_down_move_between_chapters() {
     let mut t = Test::new(24 * 600, false, |b, _| {
@@ -523,7 +549,7 @@ fn a_chapter_in_the_files_last_second_is_not_jumped_to() {
 }
 
 #[test]
-fn without_chapters_up_and_down_seek_a_minute() {
+fn without_chapters_up_and_down_seek_five_minutes() {
     let (mut p, _display, _backend, rx) = setup(24 * 600);
     p.open(Path::new("plain.mkv"));
     let started = events_until(&rx, &PlayerEvent::Started, Duration::from_secs(10));
@@ -534,7 +560,7 @@ fn without_chapters_up_and_down_seek_a_minute() {
     assert!(wait_for(&p, |s| near(s.position, 200)));
     p.chapter(ChapterStep::Next);
     assert!(
-        wait_for(&p, |s| near(s.position, 260)),
+        wait_for(&p, |s| near(s.position, 500)),
         "{:?}",
         p.status().position
     );

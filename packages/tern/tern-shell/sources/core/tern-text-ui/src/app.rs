@@ -31,7 +31,7 @@
 //! - Playback, the skips (the user, 2026-12-13): at every press, held ones too (a held key at
 //!   most every [`SEEK_REPEAT_INTERVAL`]), whatever shows, Left and Right seek 10 s, Up goes
 //!   to the next chapter and Down to the start of this one (or the one before, in its first
-//!   5 s), 60 s each way in a file without chapters; fast forward and rewind seek 10 s, skip
+//!   5 s), the setting's step each way in a file without chapters; fast forward and rewind seek 10 s, skip
 //!   forward and back 60 s. A skip brings up only the thin bar (the position, the duration,
 //!   the chapter after a chapter step), which takes no key and goes [`BAR_TIMEOUT`] after the
 //!   last skip; the position it shows is where the skips go, at once
@@ -120,8 +120,9 @@ pub const SKIP_TRUST: Duration = Duration::from_secs(12);
 const CHAPTER_RESTART: Duration = Duration::from_secs(5);
 /// A position this much before a chapter's start counts as in it (the core's rule).
 const CHAPTER_SLACK: Duration = Duration::from_millis(500);
-/// A chapter step in a file with fewer than two chapters (the core's rule).
-const NO_CHAPTERS_STEP: Duration = Duration::from_secs(60);
+/// A chapter step in a file with fewer than two chapters, until the core has said the file's
+/// (`Media::step_without_chapters`).
+const NO_CHAPTERS_STEP: Duration = Duration::from_secs(5 * 60);
 
 /// The words for a file the core stopped because the TV no longer takes its mode.
 const MODE_GONE: &str = "the TV no longer takes its mode";
@@ -1134,7 +1135,11 @@ impl App {
         let end = self.duration();
         let target = match skip {
             Skip::By(m) => moved_by(from, m, end),
-            Skip::Chapter(step) => chapter_target(self.chapters(), from, step, end),
+            Skip::Chapter(step) => {
+                let media = self.facts.media.as_deref();
+                let without = media.map_or(NO_CHAPTERS_STEP, |m| m.step_without_chapters);
+                chapter_target(self.chapters(), from, step, without, end)
+            }
         };
         let s = self.skips.get_or_insert(Skips {
             target,
@@ -1338,15 +1343,16 @@ fn chapter_index(chapters: &[Chapter], at: Duration) -> Option<usize> {
 /// Where a chapter step from `at` goes, by the core's rule (shown only; the core carries it
 /// out): the next chapter's start; this one's, or the one before's in this one's first 5 s;
 /// the file's start before the first; nowhere from the last, or to a chapter past `end`;
-/// 60 s each way with fewer than two chapters.
+/// `without` each way with fewer than two chapters.
 fn chapter_target(
     chapters: &[Chapter],
     at: Duration,
     step: ChapterStep,
+    without: Duration,
     end: Option<Duration>,
 ) -> Duration {
     if chapters.len() < 2 {
-        let m = millis(NO_CHAPTERS_STEP.as_secs_f64());
+        let m = millis(without.as_secs_f64());
         return match step {
             ChapterStep::Next => moved_by(at, m, end),
             ChapterStep::Previous => moved_by(at, -m, end),
@@ -3115,28 +3121,32 @@ mod tests {
             })
             .collect();
         let end = Some(s(1500));
+        let min = s(60);
         let next = ChapterStep::Next;
         let previous = ChapterStep::Previous;
-        assert_eq!(chapter_target(&chapters, s(10), next, end), s(600));
-        assert_eq!(chapter_target(&chapters, s(700), previous, end), s(600));
-        assert_eq!(chapter_target(&chapters, s(603), previous, end), s(0));
+        assert_eq!(chapter_target(&chapters, s(10), next, min, end), s(600));
         assert_eq!(
-            chapter_target(&chapters, s(1300), next, end),
+            chapter_target(&chapters, s(700), previous, min, end),
+            s(600)
+        );
+        assert_eq!(chapter_target(&chapters, s(603), previous, min, end), s(0));
+        assert_eq!(
+            chapter_target(&chapters, s(1300), next, min, end),
             s(1300),
             "the last"
         );
         assert_eq!(
-            chapter_target(&chapters, s(700), next, Some(s(1100))),
+            chapter_target(&chapters, s(700), next, min, Some(s(1100))),
             s(700),
             "past the end"
         );
         // just short of a chapter's start counts as in it
         let near = s(600) - Duration::from_millis(300);
         assert_eq!(chapter_index(&chapters, near), Some(1));
-        // without chapters, 60 s each way within the file
-        assert_eq!(chapter_target(&[], s(100), next, end), s(160));
-        assert_eq!(chapter_target(&[], s(30), previous, end), s(0));
-        assert_eq!(chapter_target(&[], s(1480), next, end), s(1500));
+        // without chapters, the step given each way within the file
+        assert_eq!(chapter_target(&[], s(100), next, min, end), s(160));
+        assert_eq!(chapter_target(&[], s(30), previous, min, end), s(0));
+        assert_eq!(chapter_target(&[], s(1480), next, min, end), s(1500));
     }
 
     /// The playback keys' table in docs/tern-shell/architecture.md is this code's: each key's
