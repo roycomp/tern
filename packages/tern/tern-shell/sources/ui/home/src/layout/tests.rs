@@ -3247,10 +3247,9 @@ fn a_library_show_s_request_more_sits_at_its_bar_s_right_and_the_bar_makes_room(
     let f = fonts();
     let mut core = tern_api::fake::FakeCore::new();
     let mut h = home(4);
-    let mut item = core.library().show();
-    if let Some(d) = item.details.as_mut() {
-        d.tmdb_id = Some(940_001);
-    }
+    let item = core.library().show();
+    let tmdb = item.details.as_ref().and_then(|d| d.tmdb_id);
+    let tmdb = tmdb.expect("the show's TMDB id");
     let Some((v, _)) = crate::show::ShowView::open(item) else {
         panic!("a show's item");
     };
@@ -3262,19 +3261,19 @@ fn a_library_show_s_request_more_sits_at_its_bar_s_right_and_the_bar_makes_room(
     }));
     for e in core.take_ready() {
         if let CoreEvent::Library(LibraryEvent::Episodes { show, episodes, .. }) = e {
-            h.episodes_answered(show, episodes.map(|e| e.seasons));
+            h.episodes_answered(show, episodes);
         }
     }
     let has = |h: &Home, want: &str| said(h, &f).iter().any(|w| w == want);
     let (_, asked) = h.tick(NOW);
     assert!(
-        asked.contains(&crate::home::Action::ArrTitleState(Shelf::Shows, 940_001)),
+        asked.contains(&crate::home::Action::ArrTitleState(Shelf::Shows, tmdb)),
         "{asked:?}"
     );
     assert!(!has(&h, "Request more"));
     let seasons = vec![arr_season(1, 3, 3, true, 0), arr_season(2, 6, 0, false, 0)];
     let state = TitleState::Downloaded { episodes: None };
-    assert!(h.arr_title_state(Shelf::Shows, 940_001, Ok(state), seasons, NOW));
+    assert!(h.arr_title_state(Shelf::Shows, tmdb, Ok(state), seasons, NOW));
     assert!(has(&h, "Request more"));
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert!(inside_frame(&s));

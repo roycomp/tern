@@ -1114,12 +1114,15 @@ fn ok_on_a_show_opens_its_episodes_and_back_closes_them() {
         .map(|i| i.id);
     assert!(h.episodes_answered(
         SHOW,
-        Ok(vec![lib::Season {
-            number: Some(1),
-            name: None,
-            poster: None,
-            episodes,
-        }])
+        crate::testing::show_answer(
+            lib.show(),
+            vec![lib::Season {
+                number: Some(1),
+                name: None,
+                poster: None,
+                episodes,
+            }]
+        )
     ));
     // the next to watch has the focus: the one half seen; OK plays it
     let a = press(&mut h, &[Key::Select]);
@@ -1351,7 +1354,7 @@ fn a_shows_options_send_the_core_its_requests() {
             // is answered below, as the core does
             for e in core.take_ready() {
                 if let CoreEvent::Library(LibraryEvent::Episodes { show, episodes, .. }) = e {
-                    h.episodes_answered(show, episodes.map(|e| e.seasons));
+                    h.episodes_answered(show, episodes);
                 } else if let CoreEvent::Library(
                     LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item },
                 ) = e

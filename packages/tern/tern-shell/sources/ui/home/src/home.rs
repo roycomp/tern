@@ -2490,15 +2490,15 @@ impl Home {
         }
     }
 
-    /// A show's seasons and episodes came: kept if that show is open.
+    /// A show's own item, its seasons and episodes came: kept if that show is open.
     pub fn episodes_answered(
         &mut self,
         show: lib::ShowId,
-        seasons: Result<Vec<lib::Season>, LibraryError>,
+        episodes: Result<Box<lib::ShowEpisodes>, LibraryError>,
     ) -> bool {
         self.show
             .as_mut()
-            .is_some_and(|v| v.answered(show, seasons))
+            .is_some_and(|v| v.answered(show, episodes))
     }
 
     /// The show open, if one is.
@@ -3620,9 +3620,9 @@ impl Home {
 mod setup;
 pub use setup::wants_wizard;
 
-/// A show's TMDB id, as its details carry it (asked of Sonarr by it).
+/// A show's TMDB id, as its own item's details carry it (asked of Sonarr by it).
 fn show_tmdb(v: &crate::show::ShowView) -> Option<u64> {
-    v.item.details.as_ref().and_then(|d| d.tmdb_id)
+    v.own()?.details.as_ref().and_then(|d| d.tmdb_id)
 }
 
 #[cfg(test)]

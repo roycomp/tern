@@ -1138,6 +1138,17 @@ fn art_show() -> Item {
     }
 }
 
+/// The show open answered with its own item and its seasons, as the core answers `Episodes`.
+fn answer_show(home: &mut Home) {
+    let item = home
+        .show
+        .as_ref()
+        .and_then(|v| v.own().cloned())
+        .unwrap_or_else(art_show);
+    let seasons = art_seasons();
+    home.episodes_answered(SHOW, Ok(Box::new(lib::ShowEpisodes { item, seasons })));
+}
+
 /// Its seasons, as the core would answer `Episodes`.
 fn art_seasons() -> Vec<Season> {
     [1u16, 2]
@@ -2050,7 +2061,7 @@ pub fn png(
                 }),
             );
             home.key(Key::Select, false, now);
-            home.episodes_answered(SHOW, Ok(art_seasons()));
+            answer_show(&mut home);
             // up to the bar, then Left off its first season; Right on an episode
             let keys: &[Key] = if shot == Shot::ArtShowBubble {
                 &[Key::Up, Key::Up, Key::Up, Key::Left]
@@ -2675,7 +2686,7 @@ fn slide(
     }
     read_file(home);
     if home.show.is_some() {
-        home.episodes_answered(SHOW, Ok(art_seasons()));
+        answer_show(home);
     }
     // the pictures of what opens (a tile's hero's backdrop), as the front would have them
     fetch(pics, home, view, fonts, at, source, r)?;

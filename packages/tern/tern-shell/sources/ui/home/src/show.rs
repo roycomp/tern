@@ -19,13 +19,21 @@
 //! OK or Play on an episode plays it. Back closes an open menu, else returns to the full
 //! list, where the show is still focused.
 //!
+//! **The show's own item.** TV's Recently added gives a show as its newest file, an episode's
+//! item, and what is asked of that item is that episode's alone. The core's answer brings the
+//! show's own ([`ShowEpisodes::item`]), which the view takes: its name, its artwork, its marks
+//! and its removal are that item's. Until it is there ([`ShowView::own`]) the series has no
+//! menu; the bubble and the bar show with the answer anyway.
+//!
 //! The menus are [`crate::options`]'s: the series' (mark every episode watched or not, its
 //! artwork, remove every episode from the library), a season's (the same for its episodes,
 //! one request for the season, all of them or none), an episode's (mark it, start it from the
 //! beginning, remove it).
 
 use tern_api::input::Key;
-use tern_api::library::{Item, ItemId, LibraryError, MatchState, PictureId, Season, ShowId};
+use tern_api::library::{
+    Item, ItemId, ItemKind, LibraryError, MatchState, PictureId, Season, ShowEpisodes, ShowId,
+};
 
 use crate::all::Loading;
 use crate::detail::{ArtKey, ArtView, NO_ARTWORK};
@@ -84,7 +92,9 @@ pub enum Step {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShowView {
-    /// The show's item, as the full list had it (its name, its pictures, its details).
+    /// What the show was opened from (its pictures behind the screen as it opens), then the
+    /// show's own item, with the core's answer: ask [`ShowView::own`] for what is asked of the
+    /// whole show.
     pub item: Item,
     pub show: ShowId,
     pub loading: Loading,
@@ -163,6 +173,13 @@ impl ShowView {
         Some((v, Step::Ask(show)))
     }
 
+    /// The show's own item, once it is there (at once from the list of shows, Search or
+    /// Explore, with the core's answer from Recently added): the only one the whole show's
+    /// marks, artwork and removal are asked of.
+    pub fn own(&self) -> Option<&Item> {
+        Some(&self.item).filter(|i| i.kind() == ItemKind::Show)
+    }
+
     /// The episodes of the season shown.
     pub fn episodes(&self) -> &[Item] {
         self.seasons
@@ -170,21 +187,28 @@ impl ShowView {
             .map_or(&[], |s| s.episodes.as_slice())
     }
 
-    /// The core's answer: kept if it is for this show; whether it was. Asked again (a scan,
-    /// an episode played or removed), the focus stays on its episode if it is still there;
-    /// the first answer focuses the episode to watch next. A menu open closes when what it
-    /// is for may have gone.
-    pub fn answered(&mut self, show: ShowId, seasons: Result<Vec<Season>, LibraryError>) -> bool {
+    /// The core's answer: kept if it is for this show; whether it was. The show's own item
+    /// takes the place of the one it was opened from. Asked again (a scan, an episode played
+    /// or removed), the focus stays on its episode if it is still there; the first answer
+    /// focuses the episode to watch next. A menu open closes when what it is for may have
+    /// gone; its words follow what is watched now.
+    pub fn answered(
+        &mut self,
+        show: ShowId,
+        episodes: Result<Box<ShowEpisodes>, LibraryError>,
+    ) -> bool {
         if show != self.show {
             return false;
         }
         let was = self.episodes().get(self.focus).map(|i| i.id);
         let first = self.loading == Loading::Pending && self.seasons.is_empty();
-        match seasons {
-            Ok(mut s) => {
+        match episodes {
+            Ok(e) => {
+                let ShowEpisodes { item, mut seasons } = *e;
+                self.item = item;
                 // the specials (season 0) after the seasons
-                s.sort_by_key(|season| season.number == Some(0));
-                self.seasons = s;
+                seasons.sort_by_key(|season| season.number == Some(0));
+                self.seasons = seasons;
                 self.loading = Loading::Ready;
             }
             Err(e) => {
@@ -220,7 +244,18 @@ impl ShowView {
                 self.menu = None;
             }
         }
+        self.menu_follows();
         true
+    }
+
+    /// An open menu's words as what it is for is now.
+    fn menu_follows(&mut self) {
+        if let Some(scope) = self.menu.as_ref().map(|m| m.scope) {
+            let watched = self.watched(scope);
+            if let Some(m) = self.menu.as_mut() {
+                m.watched = watched;
+            }
+        }
     }
 
     /// An item as it is now (an episode played, marked; the show matched again), in place;
@@ -242,11 +277,8 @@ impl ShowView {
                 changed = true;
             }
         }
-        if changed && let Some(scope) = self.menu.as_ref().map(|m| m.scope) {
-            let watched = self.watched(scope);
-            if let Some(m) = self.menu.as_mut() {
-                m.watched = watched;
-            }
+        if changed {
+            self.menu_follows();
         }
         changed
     }
@@ -281,7 +313,8 @@ impl ShowView {
         }
     }
 
-    /// The menu of `scope` opened (none for an episode when there is none).
+    /// The menu of `scope` opened (none for an episode when there is none, none for the
+    /// series before its own item is there).
     fn open_menu(&mut self, scope: Scope) {
         let watched = self.watched(scope);
         let m = match scope {
@@ -292,8 +325,11 @@ impl ShowView {
                 Options::new(scope, watched, e.state.resume.is_some())
             }
             Scope::Series | Scope::Film => {
+                let Some(own) = self.own() else {
+                    return;
+                };
                 let m = Options::new(Scope::Series, watched, false);
-                if self.item.matched == MatchState::Matched {
+                if own.matched == MatchState::Matched {
                     m
                 } else {
                     m.off(Choice::Artwork, NO_ARTWORK)
@@ -387,19 +423,26 @@ impl ShowView {
         self.menu = None;
         let show = words::full_title(&self.item);
         let season = self.seasons.get(self.season).map(|s| s.number);
+        let own = self.own().map(|i| i.id);
         match (scope, c) {
-            (Scope::Series | Scope::Film, Choice::Watched) => {
-                Step::SetWatched(vec![self.item.id], !watched)
+            (Scope::Series | Scope::Film, c) => {
+                let Some(own) = own else {
+                    return Step::Nothing;
+                };
+                match c {
+                    Choice::Watched => Step::SetWatched(vec![own], !watched),
+                    Choice::Artwork => {
+                        self.art = Some(ArtView::new());
+                        Step::AskArtwork(own)
+                    }
+                    Choice::Remove => Step::Remove {
+                        items: vec![own],
+                        what: show,
+                        whole: true,
+                    },
+                    Choice::StartOver => Step::Nothing,
+                }
             }
-            (Scope::Series | Scope::Film, Choice::Artwork) => {
-                self.art = Some(ArtView::new());
-                Step::AskArtwork(self.item.id)
-            }
-            (Scope::Series | Scope::Film, Choice::Remove) => Step::Remove {
-                items: vec![self.item.id],
-                what: show,
-                whole: true,
-            },
             (Scope::Season, Choice::Watched) => match season {
                 Some(season) => Step::SetSeasonWatched {
                     show: self.show,
@@ -433,8 +476,7 @@ impl ShowView {
                     Choice::Artwork => Step::Nothing,
                 }
             }
-            (Scope::Season, Choice::StartOver | Choice::Artwork)
-            | (Scope::Series | Scope::Film, Choice::StartOver) => Step::Nothing,
+            (Scope::Season, Choice::StartOver | Choice::Artwork) => Step::Nothing,
         }
     }
 
@@ -659,11 +701,16 @@ mod tests {
         ]
     }
 
+    /// The core's answer with these seasons.
+    fn answer(seasons: Vec<Season>) -> Result<Box<ShowEpisodes>, LibraryError> {
+        crate::testing::show_answer(FakeLibrary::new().show(), seasons)
+    }
+
     fn opened() -> ShowView {
         let lib = FakeLibrary::new();
         let (mut v, step) = ShowView::open(lib.show()).expect("a show");
         assert_eq!(step, Step::Ask(SHOW));
-        assert!(v.answered(SHOW, Ok(seasons())));
+        assert!(v.answered(SHOW, answer(seasons())));
         v
     }
 
@@ -715,18 +762,18 @@ mod tests {
     fn a_failed_answer_says_why_ok_asks_again_and_episodes_change_in_place() {
         let lib = FakeLibrary::new();
         let (mut v, _) = ShowView::open(lib.show()).expect("a show");
-        assert!(!v.answered(tern_api::library::ShowId(9), Ok(Vec::new())));
+        assert!(!v.answered(tern_api::library::ShowId(9), answer(Vec::new())));
         assert!(v.answered(SHOW, Err(LibraryError::NotYet(NotYet::Episodes))));
         assert!(matches!(v.loading, Loading::Failed(_)));
         assert_eq!(v.key(Key::Play, false), Step::Nothing);
         assert_eq!(v.key(Key::Select, false), Step::Ask(SHOW));
-        assert!(v.answered(SHOW, Ok(seasons())));
+        assert!(v.answered(SHOW, answer(seasons())));
         // asked again after a play: the focus stays on its episode
         v.key(Key::Down, false);
         let on = v.episodes()[v.focus].id;
         let mut again = seasons();
         again[0].episodes.reverse();
-        v.answered(SHOW, Ok(again));
+        v.answered(SHOW, answer(again));
         assert_eq!(v.episodes()[v.focus].id, on);
         let mut e = v.episodes()[0].clone();
         e.state.resume = Some(Duration::from_secs(600));
@@ -962,5 +1009,102 @@ mod tests {
         unseen.state.watched = false;
         v.item_changed(&unseen);
         assert!(v.menu.as_ref().is_some_and(|m| !m.watched));
+    }
+
+    /// Opened from TV's Recently added, whose item is the show's newest episode: nothing is
+    /// asked of the whole show before its own item is there, then all of it is asked of that.
+    #[test]
+    fn opened_from_an_episode_s_item_the_series_waits_for_the_show_s_own() {
+        let lib = FakeLibrary::new();
+        let newest = lib
+            .items()
+            .into_iter()
+            .rfind(|i| i.show == Some(SHOW))
+            .expect("an episode");
+        assert_eq!(newest.kind(), ItemKind::Episode);
+        let (mut v, step) = ShowView::open(newest.clone()).expect("its show");
+        assert_eq!(step, Step::Ask(SHOW));
+        assert_eq!(v.own(), None);
+        // no key brings its menu before the answer, nor after a failed one
+        let every = [Key::Up, Key::Up, Key::Left, Key::Menu, Key::Select];
+        for k in every {
+            assert!(!matches!(v.key(k, false), Step::SetWatched(..)));
+        }
+        assert!(v.menu.is_none());
+        v.answered(SHOW, Err(LibraryError::Unreachable));
+        assert_eq!(v.own(), None);
+        v.bubble = true;
+        v.key(Key::Select, false);
+        assert!(v.menu.is_none(), "not even from the bubble");
+        v.bubble = false;
+        assert_eq!(v.key(Key::Select, false), Step::Ask(SHOW), "asked again");
+        // the answer: the show's own, its pictures the ones already behind the screen
+        assert!(v.answered(SHOW, answer(seasons())));
+        assert_eq!(v.own().map(|i| i.id), Some(lib.show().id));
+        let backdrop = |i: &Item| i.artwork.as_deref().and_then(|a| a.backdrop);
+        assert!(backdrop(&newest).is_some());
+        assert_eq!(backdrop(&v.item), backdrop(&newest), "nothing jumps");
+        v.key(Key::Up, false);
+        v.key(Key::Up, false);
+        v.key(Key::Left, false);
+        v.key(Key::Select, false);
+        let own = lib.show().id;
+        assert_eq!(v.key(Key::Select, false), Step::SetWatched(vec![own], true));
+    }
+
+    /// The words by what is watched: unwatched only when every episode of every season is,
+    /// the specials and the episodes known by date only among them.
+    #[test]
+    fn a_series_is_offered_unwatched_only_when_every_season_and_special_is_watched() {
+        let mut all = seasons();
+        let one = all[0].episodes[0].clone();
+        for (n, number) in [(0u64, Some(0)), (1, None)] {
+            let mut e = one.clone();
+            e.id = ItemId(700 + n);
+            e.state.watched = false;
+            all.push(Season {
+                number,
+                name: None,
+                poster: None,
+                episodes: vec![e],
+            });
+        }
+        let ids: Vec<ItemId> = all
+            .iter()
+            .flat_map(|s| s.episodes.iter().map(|e| e.id))
+            .collect();
+        let (mut v, _) = ShowView::open(FakeLibrary::new().show()).expect("a show");
+        v.answered(SHOW, answer(all.clone()));
+        v.bubble = true;
+        v.key(Key::Select, false);
+        let word = |v: &ShowView| v.menu.as_ref().map(|m| m.word(Choice::Watched));
+        // each marked in turn, the open menu's words following
+        for id in &ids {
+            assert_eq!(word(&v), Some("Mark series as watched"), "before {id:?}");
+            let mut seen = one.clone();
+            seen.id = *id;
+            seen.state.watched = true;
+            v.item_changed(&seen);
+        }
+        assert_eq!(word(&v), Some("Mark series as unwatched"));
+        // and an answer's
+        v.answered(SHOW, answer(all));
+        assert_eq!(word(&v), Some("Mark series as watched"));
+        // a season partly watched is offered watched, and the whole of it is marked
+        v.key(Key::Back, false);
+        v.key(Key::Right, false);
+        assert!(v.chooser && v.season == 0);
+        assert!(v.episodes().iter().any(|e| e.state.watched));
+        assert!(v.episodes().iter().any(|e| !e.state.watched));
+        v.key(Key::Up, false);
+        assert_eq!(word(&v), Some("Mark season as watched"));
+        assert_eq!(
+            v.key(Key::Select, false),
+            Step::SetSeasonWatched {
+                show: SHOW,
+                season: Some(1),
+                watched: true
+            }
+        );
     }
 }

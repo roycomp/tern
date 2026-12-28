@@ -238,11 +238,13 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
   chooser's first season, Down to the list. On an episode Left or Right (or Menu) open its
   options; OK or Play plays it. Back closes an open menu, else returns to the full list.
 - **Options** (a menu of smoked glass, the film screen's):
-  - the series' (under the bubble): mark the series watched or unwatched (every episode;
-    the show's item, one request), choose its poster and fanart (the film's chooser, for
+  - the series' (under the bubble): mark the series watched or unwatched (every episode of
+    every season, the specials among them; the show's item, one request; "Mark series as
+    unwatched" only once all of them are watched), choose its poster and fanart (the film's chooser, for
     the show), remove the series from Tern's library (every episode; OK, then OK again;
     the view closes);
-  - a season's (under the chooser's lens): mark the season watched or unwatched, remove
+  - a season's (under the chooser's lens): mark the season watched or unwatched (a season
+    partly watched is offered as watched, and all of it is marked), remove
     the season from Tern's library (OK, then OK again): one request for the season, the
     core changing all of its episodes or none (Specials and the episodes known only by
     date are seasons too); the view asks the episodes again when the core says they
@@ -251,6 +253,11 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
     (an episode with a resume point, not watched), remove the episode from Tern's library.
   Removing is Tern-side only, as a film's: the files stay, and the next library update
   finds them again.
+- **Whose options** (2026-12-28): what is asked of the whole series is asked of the show's
+  own item, which comes with the core's answer, whatever the screen was opened from. TV's
+  Recently added gives a series as its newest episode, and "Mark series as watched" there
+  used to mark that episode alone. Until the answer there is no series' menu (the screen says
+  "Loading…", with neither the bubble nor the bar); its backdrop is the same before and after.
 - While asked: "Loading…"; a refusal says why, and OK asks again.
 
 ## The full library (Movies, TV)

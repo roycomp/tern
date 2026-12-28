@@ -8,7 +8,7 @@ use std::time::Duration;
 use tern_api::fake::FakeCore;
 use tern_api::library::{
     Details, Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, NotYet, QueryId, Row,
-    Title, UserState, Version,
+    Season, ShowEpisodes, Title, UserState, Version,
 };
 use tern_api::{CoreEvent, Request};
 
@@ -152,4 +152,9 @@ pub fn fake_home(core: &mut FakeCore) -> Home {
         h.focus = crate::home::Focus::Hero(crate::home::HeroButton::Play);
     }
     h
+}
+
+/// The core's answer to a show's episodes: its own item and `seasons`.
+pub fn show_answer(item: Item, seasons: Vec<Season>) -> Result<Box<ShowEpisodes>, LibraryError> {
+    Ok(Box::new(ShowEpisodes { item, seasons }))
 }
