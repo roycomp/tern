@@ -3686,3 +3686,11 @@ level over many skips, and no `linux,cma` dma-buf is left once the player is idl
 - **A series marked unwatched leaves Continue** (f42dfb0; the user's yes).
 - **Up and Down without chapters** skip by `player.skip_without_chapters`, 5 minutes by default (1801159; the user).
   The chapters' marks on the seek bar follow.
+
+## 2026-12-28 — The chapters on the seek bars
+
+86cacc3 (Home shows the setting's step and has its row, Player > Videos) and 86a0839: a line of 2 px at each
+chapter's start on the overlay's bar and the thin one, dark on the part done, light on the rest, 16 px apart at least;
+none with fewer than two chapters. 2195 tests pass. Pixel lock record 11: with the marks, the row and the new step
+taken out, all 15578 frames of record 10 are the same; a scenario with a film of chapters is new. To be judged on the
+TV: whether the lines read from the sofa, in SDR and HDR.

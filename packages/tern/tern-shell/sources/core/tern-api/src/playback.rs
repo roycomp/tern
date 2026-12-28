@@ -101,7 +101,8 @@ pub enum PlaybackRequest {
         session: SessionId,
         millis: i64,
     },
-    /// To a chapter's start; in a file without chapters, by 60 s.
+    /// To a chapter's start; in a file with fewer than two chapters, by
+    /// [`Media::step_without_chapters`].
     Chapter {
         session: SessionId,
         step: ChapterStep,
