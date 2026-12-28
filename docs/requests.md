@@ -997,3 +997,15 @@ After trying image `bac9910-home`:
 
 - "Yes" to: switch `once` on though one frame at rest is over 13 ms, build a normal image, install it
   with one reboot.
+
+## 2026-12-28 — Tested on the TV; scroll bars; watched for seasons and series
+
+- 4K playback, built-in subtitles, "Get more subs…", Settings' turn and Settings > Network: "all good".
+  WireGuard to be tested another time.
+- "add scroll bars anywhere there are long lists that the user needs to go up and down through such that
+  the scrollbar can be selected and moved up and down in larger steps": on the bar, Up or Down moves the
+  list by the items visible less one, so that one item of the page before still shows.
+- "marking a season as watched should mark all episodes as watched, and also marking a series as watched
+  should mark all seasons and all episodes in all seasons as watched too"; on one show "only episode 4
+  seems to get affected by the mark series as watched button".
+- No updates to the box for now: it is in use.
