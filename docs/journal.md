@@ -3697,3 +3697,5 @@ TV: whether the lines read from the sofa, in SDR and HDR.
 
 Image `devel-20261228210625-e4d7ddd-home` built and checked on the PC: the gate passes 17 of 17 against the running
 box (the same kernel, no override), the patched FFmpeg is in it. Not installed: the user says when.
+Installed on the user's word the same evening (one reboot, gate 17 of 17); the check after it:
+`docs/logs/2026-12-28-after-install.txt`. The user's test next: Up and Down held in a 4K film, then the memory read.

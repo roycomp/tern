@@ -1026,3 +1026,7 @@ After trying image `bac9910-home`:
 - "is there chapter detection? if yes chapters should be shown as little lines in the seek bar in the player osd
   and up and down should go to the next and last chapter. if a video file has no chapter markers then up and down
   should skip by 5 minutes, configurable in settings though."
+
+## 2026-12-28 — Install the image
+
+- "install it": the image e4d7ddd-home on the box, one reboot.
