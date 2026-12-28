@@ -64,10 +64,9 @@ Keep the main session's context small:
   Never write files, copy anything over, restart services or change state there. The one
   exception (the user, 2026-12-11): install a Tern update `.tar` on the Tern box and reboot it,
   with `tools/tern/pi.sh update`.
-  Second exception (the user, 2026-12-18): a box that stays unreachable (at least 10 minutes
-  after an update reboot) may be power-cycled once with `tools/tern/plug.py cycle`, which
-  switches only its smart plug through Home Assistant (`docs/private.md`); tell the user.
-  Nothing else in Home Assistant is written.
+  The box can't be power-cycled from here (the user, 2026-12-28: it is no longer on a smart
+  plug): never run `tools/tern/plug.py cycle`, and write nothing in Home Assistant. A box that
+  stays unreachable is the user's to restart by hand; tell them.
 - **Tern never writes to a network share** (the user, 2026-12-12). Every share is mounted
   read-only (`ro`, with no way to configure it otherwise), and `tern-shell` opens media and
   directories for reading only. State that belongs to a file (resume points, watched marks,

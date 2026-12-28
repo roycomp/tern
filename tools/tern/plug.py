@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
-"""Read, or power-cycle, the smart plug that powers the Tern box, through Home Assistant.
+"""Read, or power-cycle, a smart plug that powers the Tern box, through Home Assistant.
+
+Not in use: the box is no longer on a smart plug (2026-12-28). Don't run it unless TERN_PLUG
+is known to power the box again: it would switch whatever is on that plug now.
 
     TERN_PLUG=switch.<id> tools/tern/plug.py state
     TERN_PLUG=switch.<id> tools/tern/plug.py cycle
