@@ -245,6 +245,14 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   cross-fade, its cluster rising and lowering with the rows, its buttons lighting), on Home
   and Explore, takes 1.5 times as long as the rest's (`motion::speed::HERO_SLOWER`, the
   user, 2026-12-17); the rotation's time and the frame rate are unchanged.
+- **A button bubble with the focus is 10 % bigger than at rest** (the user, 2026-12-28; 5 %
+  until then; `layout::BUTTON_GROW`): Play or Resume, Details, Options, Request, Request
+  more, a collection's and a show's bubbles. It grows about its middle, its word and icon
+  with it, drawn from letters of the grown size (`text::Face::Grown`, `IconSize::Grown`), so
+  they are sharp at rest and grown alike (`layout::Growing`). Two bubbles of a row stand
+  28 px apart (`BUTTON_GAP`; 22 until then, 18 beside a show's bar of seasons): at least
+  8 px stay clear whichever has the focus, with the longest words a button shows. Over
+  video nothing grows, as before.
 - **OK** (or Play) on a tile, or the hero's Play, plays the item by its id: the core opens
   its file from its resume point, less 5 s. A refusal (its file missing, its share offline,
   the player busy) is a message in words, and Home stays where it was.
@@ -400,8 +408,11 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
    no word shown; `layout::quad_rest`, so the switch doesn't move as the bar's items open
    and close; the user, 2026-12-18), a small gap below it (26 px at 1080p: wide enough
    that the two glasses don't bend each other). It stays there and stays visible whatever
-   has the focus (the user, 2026-12-17); the page rising under it fades out before it
-   reaches the switch's foot. Movies at start; the half chosen is kept for the session.
+   has the focus (the user, 2026-12-17); the page rising under it (to Top rated) fades out
+   before it reaches the switch's foot, over 20 px (`PAGE_FADE`), and the hero's logo never
+   goes under it: at least 22 px stay between them with the focus anywhere from the bar to
+   Popular, and on the way (the user, 2026-12-28). Movies at start; the half chosen is kept
+   for the session.
    Changing it cross-fades the page as a change of tab does (its content slides in a
    little), the switch itself staying as it is.
 2. **The hero cluster**: the first Popular title at first, then, as on Movies, a new one
@@ -414,14 +425,23 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
    Popular an interval on. The half not shown waits (its interval starts when it shows).
    The next hero's backdrop is fetched ahead. Its text (logo or
    title, facts with ratings, overview) over its backdrop, which cross-fades from title to
-   title, and the Movies hero's **Play** and **Details** buttons. The cluster sits low while
-   the rows peek (the focus on the bar, the switch or the hero) and goes up with them, as on
-   Movies. Play reads "Resume" for a library film in progress, and is **dimmed** (its icon
-   and word at 45 %, as a player list's item that can't be chosen) for a title the library
-   hasn't: it still takes the focus, and OK on it says "<title> isn't in your library".
+   title. Under it, for a title the library has, the Movies hero's **Play** and **Details**
+   (Play reads "Resume" for a film in progress); for one it hasn't, **what its own screen
+   shows** (the user, 2026-12-28; a dimmed Play until then): **Request** with the word of its
+   state (dimmed when it takes no OK), **Request more** for a show that has it, **Details**,
+   the dark "Not in your library" capsule, and the state's line under them ("Request",
+   below). One function draws that row for both (`layout::explore::title_row`). The cluster
+   sits low while the rows peek (the focus on the bar, the switch or the hero) and goes up
+   with them, as on Movies.
 3. **Popular** and **Top rated** of the half's kind, up to 40 plain posters each, scrolling
    like Movies' rows, the corner's carets as Movies'; a library title
-   carries its watched tick and progress bar and the caption "year · In your library". Top
+   carries its watched tick and progress bar. Popular's focused poster has **no caption**
+   (the user, 2026-12-28: the hero above says it all), and no room is kept for one: with the
+   focus there the page isn't lifted, the hero stands whole under the switch, the line under
+   its buttons, Popular's title and the posters under one another without touching, the
+   focused poster grown whole over 40 px of the frame's foot, and nothing of Top rated below
+   it. Top rated's focused poster keeps its caption (title, "year · In your library"): the
+   hero is out of sight there, so nothing else says them. Top
    rated's title carries a **window chooser**, a capsule as the switch (This week, This
    month, This year, All time; This year at start, each half its own, kept for the session),
    and a note of the score it is ordered by ("by IMDb", following `explore.top_rated_by`).
@@ -431,10 +451,14 @@ from a media source's editor in Settings (Browse).
 
 Keys, following the picture: Down from the quad-bar reaches the switch (entering Explore
 leaves the focus on the quad-bar); Down (or OK) from the switch returns to where the focus
-was in the half shown, else the hero's Play (else its rows, with no title to show); Up from
+was in the half shown, else the hero's first button (else its rows, with no title to
+show); Up from
 the hero reaches the switch, Up from it the quad-bar; on the switch Left and Right change
-the half (its lists asked at once). Left and Right on the hero move between its buttons (Explore's
-hero follows the focus, it keeps no history to step through). Down from the hero reaches
+the half (its lists asked at once). Left and Right on the hero move between its buttons, two
+or three of them, and past the first and the last through the heroes shown (above); a
+dimmed Request takes the focus too, and OK on it does nothing; when the buttons change under
+the focus (an answer, a title that comes into the library) it stays on one that is there.
+Down from the hero reaches
 Popular where its focus was; Left and Right along a row; Down from Popular to Top rated on
 the same column on screen (nothing under Top rated); Up from Top rated reaches its chooser (Left and
 Right change the window, Up goes to Popular); Up from Popular the hero; Back anywhere goes
@@ -462,13 +486,28 @@ seasons, its years ("2019–2023", or "2019–" while it runs), certification an
 by" its creators. Back returns to where it was opened from. The Play key on such a poster
 says it isn't in the library. A TMDB search result opens the same screen.
 
+**OK on a poster brings the hero down, as on Movies' Recently added** (the user, 2026-12-28;
+it cross-faded until then): for a film the library has and for any title it hasn't, in both
+halves, from Popular and from Top rated, the same motion (`layout::film_slide`, below: "OK on
+Recently added…"): the hero, already that title's, comes down to its low place with its
+buttons, the rows go down and out of the frame, the bars, the switch and the carets fade out,
+the backdrop stays; from Top rated the page goes back to its top in the same motion. The
+screen's buttons and line are the hero's own, so nothing cross-fades under them. Back runs it
+backwards, the focus on the poster; Details part way opens the details from there. A show the
+library has cross-fades into its seasons, as on the TV tab, and so does a title chosen before
+the hero has followed it (under 250 ms).
+
 **Request (ADR-0015, 2026-12-18; the instance's state, 2026-12-18).** Where Play would be, the
-screen's one button, a glass button, always focused, the capsule beside it; a line under them.
+screen's first button, a glass button, the capsule beside it; a line under them. The same row
+stands on Explore's hero for the title it shows (the user, 2026-12-28), and does the same.
 The button shows the title's state **as its instance says it**, not as Home remembers it
 (`ArrTitleState`, by kind and TMDB id: Radarr for a film, Sonarr for a show;
 `ui/home/src/requests.rs`):
-- Not there (and before the first answer): **Request**, active; the line "Asks Radarr to add
-  this film" ("Asks Sonarr to add this show"). OK asks the core (`RequestTitle`); while its
+- Not known yet: **Request**, dimmed, until the first answer or for 1.5 s at most
+  (`requests::ANSWER_WAIT`), so it never turns from an active Request into "Requested" under
+  the finger (2026-12-28).
+- Not there (and with no answer in that time): **Request**, active; the line "Asks Radarr to
+  add this film" ("Asks Sonarr to add this show"). OK asks the core (`RequestTitle`); while its
   answer comes the button reads **"Requesting…"**, dimmed, and takes no OK. Its answer shows
   ("Requested" / "Already in Radarr", inactive) until the instance's state, asked again at
   once, replaces it.
@@ -487,11 +526,16 @@ The button shows the title's state **as its instance says it**, not as Home reme
   Radarr and Sonarr", "Radarr isn't answering", "Radarr refused the API key", "Radarr
   couldn't match this title", "Radarr said: <its words, cleaned by the core>", "Try again in
   a moment". Sonarr for a show.
-Asked when the screen shows; every 5 s while a download shows; at once after a request's
-answer and on the core's news of that title (`ArrTitleGone`, `ArrTitleChanged`); 2 s after
-a busy core. Never while the screen doesn't show (closed, or covered by Settings, the player,
-the wizard). Nothing is kept of a title once its screen closes but a request still under
-way. The button is on this screen only, not on a poster or a search result.
+Asked when the screen shows, and on Explore's hero once it has shown a title for 400 ms
+(`home::ASKS_AFTER`: moving along a row asks nothing), one question at a time; every 5 s
+while a download shows; at once after a request's answer and on the core's news of that title
+(`ArrTitleGone`, `ArrTitleChanged`); 2 s after a busy core. Never while neither shows (another
+tab, or covered by Settings, the player, the wizard). What was last answered is kept for the
+session for the last 100 titles (`requests::KEPT`) and shown until the new answer, so going
+from the hero into the screen and back, or back to a title seen before, shows its state at
+once (2026-12-28). Explore's hero doesn't rotate while one of its buttons has the focus, its
+seasons are open or its request is on its way. The button isn't on a poster or a search
+result.
 
 **A show's seasons (the user, 2026-12-18).** A show is asked of Sonarr by its seasons
 (`RequestSeasons`; `ui/home/src/seasons.rs`), from a short list in the Options menu's look
@@ -501,7 +545,7 @@ order, the specials last (only when the show has any), its state at the right, d
 and Down move, seven rows showing (a longer list scrolls, its edge rows dimmed); OK asks for
 the row; Back, Left, Right or Menu close it (with more than seven rows Right goes onto its
 scroll bar instead, "Scroll bars"). It hangs over the words above the button it came
-from (Explore), or under the bubble (a show's screen).
+from (Explore, its hero and its title's screen alike), or under the bubble (a show's screen).
 - **Request** on a show not on Sonarr opens it with every season TMDB counts ("Season 1"
   · "8 episodes"), so one season can be tried first; a show whose seasons aren't known yet
   (Sonarr's answer not there, or TMDB not asked) is asked whole (`RequestTitle`), as before.
@@ -1360,7 +1404,8 @@ the word's stretch, Details' fading out over the first 60 % and Options' in over
 60 %. Back runs it the other way. The cluster is one held layer on both screens
 (`HERO_HOLD`), so the change draws it once, at full opacity, with no full-screen pass added;
 a background that shows the same picture doesn't cross-fade either (a picture asked ahead,
-unseen, no longer counts). Explore's hero and a show's screen still cross-fade.
+unseen, no longer counts). A show's screen still cross-fades; Explore's hero does the same as
+Movies' for a film of the library and, with Request in Play's place, for a title not in it.
 
 - Selecting a film opens its own screen, not playback: the hero's look (logo, facts,
   overview) at the top over its fanart, with Play and Options, its information under
@@ -1471,10 +1516,10 @@ described earlier. the two buttons should be play and options."
 - **The buttons on the details**: Play (Resume) and Options for a film. For a title not in
   the library (nothing to play) the title hero's first button, Request, stays, and Details
   becomes Options; Options there has nothing to set ("A title not in your library has no
-  options"). From Explore's own hero (Play dimmed, Details) its Play and Details go out over
-  the first third of the slide and Request, Options and the capsule come in over the middle
-  third, so the two rows are never drawn over each other. *Open*: whether the user wants a
-  dimmed Play there instead of Request, and what Options should hold for such a title.
+  options"). From Explore's own hero the same: it shows the same buttons (2026-12-28, where
+  its dimmed Play and its Details cross-faded into them), so they rise with the cluster and
+  only the line under them goes out, over the first third (the pane says it). *Open*: what
+  Options should hold for such a title.
 - **An Explore title's details** (not in the library): the top half as a film's (its title
   in large type, it has no logo; facts and ratings on the whole width; the whole overview),
   the bottom half a pane of two columns: **the film** or **the show** (Directors, Writers,
@@ -1517,8 +1562,9 @@ Movies' as it goes). The first frame is Movies as it was, the last the film's he
 back up into place, the bars fading in, the focus on the tile), from wherever it is; Details
 part way opens the details from where the cluster is (the slide has a spring of its own,
 `View::slide`). A film chosen before the hero has followed it (under 250 ms on its tile)
-opens with the cross-fade. Up keeps its own motion (the rows stay peeking). Top rated, the
-full list and every other place keep the cross-fade. TV's Recently added stays as it is (the
+opens with the cross-fade. Up keeps its own motion (the rows stay peeking). Explore's posters
+do the same since 2026-12-28 ("A title from Explore"); Movies' Top rated, the full list and
+every other place keep the cross-fade. TV's Recently added stays as it is (the
 user: "The tv view should stay as it is because it's not a single file"): a series opens its
 seasons and episodes, cross-fading.
 
@@ -1605,11 +1651,10 @@ in place of (`tern-api`'s "Versions and collections"); the UI shows them. As bui
   Details, which slides its details in), or it resumes when in progress; the Play key plays
   it. Back from a film returns to the view where it was; Back from the view returns to where
   it was opened, the focus on the card.
-- **Its motion** follows Movies' rules (above): opened from Movies' Recently added it
-  **slides** in (the cluster and the row rising together from below the frame on the hero's
-  spring, the backdrop and the bars cross-fading; Back sends them back down,
-  `Morph::SlideIn`/`SlideOut`); opened anywhere else (Top rated, the full list, Search, a
-  hero's Details) it cross-fades. A film opened from the view cross-fades.
+- **Its motion** is a plain cross-fade, in and (Back) out, wherever it is opened from (the
+  user, 2026-12-28: "just be a fade to the new screen rather than a slide"; from Movies'
+  Recently added it slid up from below the frame until then). A film opened from the view
+  cross-fades too.
 - **A film's information** (its details' pane): a film of a collection shows a
   **Collection** line with its name in the film's column (the name asked of the core by the
   collection's entry when the view isn't open); a film of two versions or more starts its
