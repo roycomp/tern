@@ -1,0 +1,56 @@
+SPDX-License-Identifier: MIT
+Copyright (C) 2024 John Cox (john.cox@raspberrypi.com)
+Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+A change to libavcodec/v4l2_req_media.c, the buffer pools of the Raspberry Pi's V4L2-request
+HEVC decoder that LibreELEC's packages/multimedia/ffmpeg/patches/rpi/0001-rpi.patch adds to
+FFmpeg, under that file's licence. It adds the FFmpeg patch below to LibreELEC's ffmpeg package.
+
+Tern: free the frames still being decoded when the HEVC decoder closes
+
+Why: closing the decoder waits for the frames in flight and takes a reference on each to do
+so, which it never gives back: their dma-bufs stay open until tern-shell ends. Every seek
+closes a decoder, so skipping through a 4K film used up the video memory (CMA) and in the end
+nothing played until a restart (docs/journal.md, 2026-12-28). With the fix each one is freed
+with its frame.
+
+Why a patch: as for 0004-ffmpeg-rpi-hevc-decode-queue-on-start-frame-failure.patch: the code
+is in LibreELEC's RPi FFmpeg patch, and its unpack takes a package's patches from its own
+patches/<dir>/. Named 0003 in rpi/ so it applies after 0001-rpi.patch, which LibreELEC
+regenerates: at a pin move, check that it still applies with no fuzz, and drop it once the
+Raspberry Pi's FFmpeg has the fix.
+
+diff --git a/packages/multimedia/ffmpeg/patches/rpi/0003-v4l2_req_media-drop-the-ref-taken-to-wait-for-a-dst-buffer.patch b/packages/multimedia/ffmpeg/patches/rpi/0003-v4l2_req_media-drop-the-ref-taken-to-wait-for-a-dst-buffer.patch
+new file mode 100644
+--- /dev/null
++++ b/packages/multimedia/ffmpeg/patches/rpi/0003-v4l2_req_media-drop-the-ref-taken-to-wait-for-a-dst-buffer.patch
+@@ -0,0 +1,30 @@
++Subject: [PATCH] v4l2_req_media: drop the ref taken to wait for a dst buffer
++
++queue_dst_wait_no_waiting() takes a ref on each destination buffer the
++hardware is still writing, so that it can wait for it outside the pool's
++lock, and never drops it. ff_v4l2_request_uninit() calls it at every
++close, so each frame in flight then keeps one ref too many: its
++qent_dst_unref() never frees it, and its dma-bufs stay open until the
++process ends. At 3840x1744 in 10 bit that is 12.8 MiB of CMA a frame.
++
++A player that opens the decoder again at each seek loses about a frame a
++few seeks, until no decoder can get its buffers.
++
++Applied by Tern (https://github.com/roycomp/tern) after LibreELEC's
++rpi/0001-rpi.patch.
++---
++ libavcodec/v4l2_req_media.c | 2 ++
++ 1 file changed, 2 insertions(+)
++
++diff --git a/libavcodec/v4l2_req_media.c b/libavcodec/v4l2_req_media.c
++--- a/libavcodec/v4l2_req_media.c
+++++ b/libavcodec/v4l2_req_media.c
++@@ -1211,6 +1211,8 @@
++             break;
++ 
++         qent_dst_wait(be_dst);
+++        // Drop the ref taken above, else the buffer outlives its frame for good
+++        qent_dst_unref(&be_dst);
++     }
++ }
++ 
