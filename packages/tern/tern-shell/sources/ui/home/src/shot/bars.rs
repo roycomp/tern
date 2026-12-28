@@ -166,7 +166,14 @@ pub(crate) fn long(list: List) -> (Home, Duration) {
         PlaybackEvent::Media { session, media },
     ];
     let bars = BarsShot { list, downs: None };
-    super::posed(bars.scene(), Some(bars), None, settings, &playback, None)
+    super::posed(
+        bars.scene(),
+        Some(super::Over::Bars(bars)),
+        None,
+        settings,
+        &playback,
+        None,
+    )
 }
 
 /// `n` of `items`, from the first again after the last, each made its own.

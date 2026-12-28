@@ -315,8 +315,46 @@ fn times(p: &Player, now: Duration) -> (Option<Duration>, Option<Duration>, Opti
     (at, d, done)
 }
 
-/// A capsule track with a white fill for the part done.
-fn progress(layer: &mut Layer, x: f32, y: f32, w: f32, h: f32, done: f32, a: f32) {
+/// A chapter's mark on a seek bar: how wide the line is, and how far apart two are at least
+/// (so a bar holds some hundred at most, and never fills up with them).
+pub const MARK_W: f32 = 2.0;
+pub const MARK_GAP: f32 = 16.0;
+/// Its ink: dark over the part done, light over the rest.
+const MARK_DONE: [f32; 4] = [0.0, 0.0, 0.0, 0.62];
+const MARK_LEFT: f32 = 0.80;
+
+/// Where the chapters' marks are on a bar `w` wide whose ends are rounded by `r`, from its
+/// left: a line of whole pixels at each chapter's start. None with fewer than two chapters or
+/// without a duration; the start of the file, its end and what lies past it have none, nor do
+/// the bar's round ends (a line there would stand out of them), and of chapters closer than
+/// [`MARK_GAP`] the first keeps its mark.
+pub fn chapter_marks(p: &Player, w: f32, r: f32) -> Vec<f32> {
+    let chapters = p.chapters();
+    let Some(d) = p.duration().filter(|d| !d.is_zero()) else {
+        return Vec::new();
+    };
+    if chapters.len() < 2 {
+        return Vec::new();
+    }
+    let mut marks: Vec<f32> = Vec::new();
+    for c in chapters {
+        if c.start.is_zero() || c.start >= d {
+            continue;
+        }
+        let part = (c.start.as_secs_f64() / d.as_secs_f64()) as f32;
+        let at = (w * part - MARK_W * 0.5).round();
+        let clear = marks.last().is_none_or(|m| at - m >= MARK_GAP);
+        if clear && at >= r && at + MARK_W <= w - r {
+            marks.push(at);
+        }
+    }
+    marks
+}
+
+/// A capsule track with a white fill for the part done, and the chapters' marks over both; one
+/// where the fill ends is left out, so its end stays plain.
+fn progress(layer: &mut Layer, rect: [f32; 4], done: f32, a: f32, marks: &[f32]) {
+    let [x, y, w, h] = rect;
     layer.shapes.push(video_glass(
         x,
         y,
@@ -330,6 +368,20 @@ fn progress(layer: &mut Layer, x: f32, y: f32, w: f32, h: f32, done: f32, a: f32
     layer.shapes.push(
         Shape::new(Kind::Fill, x, y, fill, h, h * 0.5).color(scale(WHITE, a.clamp(0.0, 1.0))),
     );
+    // how far the fill reaches; not drawn, nowhere
+    let end = if a > 0.0 { fill } else { f32::NEG_INFINITY };
+    for m in marks {
+        let ink = if m + MARK_W <= end - h * 0.5 {
+            MARK_DONE
+        } else if *m >= end + MARK_W {
+            grey(1.0, MARK_LEFT)
+        } else {
+            continue;
+        };
+        layer
+            .shapes
+            .push(Shape::new(Kind::Fill, x + m, y, MARK_W, h, 0.0).color(ink));
+    }
 }
 
 /// Text fitted to `max` at `x`.
@@ -691,14 +743,13 @@ fn panel(
     // the progress
     if p.phase != PlayState::Opening {
         let (_, _, done) = times(p, now);
+        let w = at.right - at.left;
         progress(
             &mut l,
-            at.left,
-            at.bar_y + dy,
-            at.right - at.left,
-            BAR_H,
+            [at.left, at.bar_y + dy, w, BAR_H],
             done.unwrap_or(0.0),
             if done.is_some() { 1.0 } else { 0.0 },
+            &chapter_marks(p, w, BAR_H * 0.5),
         );
     }
     // the controls
@@ -982,7 +1033,9 @@ fn thin_bar(fonts: &Fonts, p: &Player, now: Duration, t: f32) -> Layer {
         grey(0.0, 0.45),
     ));
     let (at, d, done) = times(p, now);
-    progress(&mut l, x, y, THIN_W, THIN_H, done.unwrap_or(0.0), 1.0);
+    let marks = chapter_marks(p, THIN_W, THIN_H * 0.5);
+    let rect = [x, y, THIN_W, THIN_H];
+    progress(&mut l, rect, done.unwrap_or(0.0), 1.0, &marks);
     if let Some(a) = at {
         text(
             &mut l,

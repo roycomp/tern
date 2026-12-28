@@ -211,6 +211,7 @@ fn playing(h: &mut Home) {
 }
 
 mod bars;
+mod chapters;
 mod online;
 
 /// White fills a bar's part done is drawn with, by width.

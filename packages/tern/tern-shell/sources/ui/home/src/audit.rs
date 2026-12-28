@@ -2465,6 +2465,41 @@ fn player(r: &mut Rig) {
     });
 }
 
+/// The film played with the chapters of the fake's other one, ten minutes apart: their marks on
+/// both seek bars, and no frame more than without them.
+fn chapters(r: &mut Rig) {
+    start(r);
+    r.go(&[Key::Down, Key::Select]);
+    let mut events = r.core.started();
+    for e in &mut events {
+        if let CoreEvent::Playback(tern_api::playback::PlaybackEvent::Media { media, .. }) = e {
+            media.chapters = tern_api::playback::fake::sample_media("Film 2160p.mkv").chapters;
+        }
+    }
+    r.events(events);
+    r.rest();
+    r.part("chapters: the overlay, the film playing on (Info)", |r| {
+        r.wait(6000);
+        r.key(Key::Info);
+        r.rest();
+    });
+    r.part("chapters: 2 s of playback under it", |r| {
+        for _ in 0..8 {
+            let e = r.core.advance(Duration::from_millis(250));
+            r.events(e);
+            r.wait(250);
+        }
+    });
+    r.wait(6000);
+    r.part("chapters: a skip's thin bar (fast forward x3)", |r| {
+        for _ in 0..3 {
+            r.key(Key::FastForward);
+            r.rest();
+        }
+        r.wait(3000);
+    });
+}
+
 fn notice(r: &mut Rig) {
     use tern_api::library::{Arrival, ItemId, Kind as LibKind, LibraryEvent};
     start(r);
@@ -2487,7 +2522,7 @@ fn notice(r: &mut Rig) {
     });
 }
 
-const SCENARIOS: [Scenario; 12] = [
+const SCENARIOS: [Scenario; 13] = [
     ("Home: rest, rows, hero, tabs", home),
     ("Details: open, move, close; a tile's slide", details),
     ("A collection's view", collection),
@@ -2498,6 +2533,7 @@ const SCENARIOS: [Scenario; 12] = [
     ("Search and its keyboard", search),
     ("Settings and the Power menu", settings),
     ("The player's overlay over video", player),
+    ("The player's overlay: a film with chapters", chapters),
     ("The arrival notice", notice),
     ("A list's scroll bar", scroll_bar),
 ];

@@ -251,6 +251,8 @@ pub enum Shot {
     Subtitles(subtitles::SubtitlesShot),
     /// A list's scroll bar, over the scene that has the list.
     Bars(bars::BarsShot),
+    /// The chapters' marks on the seek bars, and Settings on the skip without any.
+    Chapters(chapters::ChaptersShot),
 }
 
 /// Where `Shot::ArtRow` has the focus.
@@ -369,6 +371,9 @@ impl Shot {
         }
         if let Some(v) = bars::BarsShot::parse(s) {
             return Some(Shot::Bars(v));
+        }
+        if let Some(v) = chapters::ChaptersShot::parse(s) {
+            return Some(Shot::Chapters(v));
         }
         // slide-<place>-<open|close>-<percent>
         if let Some(rest) = s.strip_prefix("slide-") {
@@ -1315,9 +1320,15 @@ fn named(dir: &str, names: &[(&str, EntryKind)]) -> Vec<Entry> {
 }
 
 /// The player's shots: `playback` (what the core told of the file, the example's fake's)
-/// given for the session Home opened, the progress at 41:12 of the file, and the keys of the
+/// given for the session Home opened, the progress `at` into the file, and the keys of the
 /// shot after.
-fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) -> Duration {
+fn play(
+    home: &mut Home,
+    shot: Shot,
+    playback: &[PlaybackEvent],
+    at: Duration,
+    now: Duration,
+) -> Duration {
     home.key(Key::Select, false, now);
     for e in playback {
         home.on_playback(e.clone(), now);
@@ -1326,7 +1337,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         session: SessionId(1),
         progress: Progress {
             state,
-            position: Duration::from_secs(41 * 60 + 12),
+            position: at,
             at: Monotonic::from_duration(now),
             advancing: false,
             chapter: Some(4),
@@ -1400,6 +1411,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::Setup(_)
         | Shot::Subtitles(_)
         | Shot::Bars(_)
+        | Shot::Chapters(_)
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -1724,9 +1736,11 @@ pub fn png(
     pictures: PictureSource,
 ) -> Result<(Vec<u8>, String), String> {
     let fonts = Fonts::load()?;
-    // a list's bar: over the scene that has the list
-    let (shot, bars) = if let Shot::Bars(b) = shot {
-        (b.scene(), Some(b))
+    // a list's bar, the chapters' marks: over the scene that has the list, the player
+    let (shot, over) = if let Shot::Bars(b) = shot {
+        (b.scene(), Some(Over::Bars(b)))
+    } else if let Shot::Chapters(c) = shot {
+        (c.scene(), Some(Over::Chapters(c)))
     } else {
         (shot, None)
     };
@@ -1786,14 +1800,15 @@ pub fn png(
         | Shot::SearchNoKey
         | Shot::Setup(_)
         | Shot::Subtitles(_)
-        | Shot::Bars(_) => None,
+        | Shot::Bars(_)
+        | Shot::Chapters(_) => None,
     };
     if let Some(make) = reference {
         let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
         return draw(&fonts, &make(&fonts, f32::from(p) / 100.0, Transfer::Sdr))
             .map(|b| (b, String::new()));
     }
-    let (mut home, now) = posed(shot, bars, frost, settings, playback, setup_session);
+    let (mut home, now) = posed(shot, over, frost, settings, playback, setup_session);
     if let Shot::Versions(v) = shot {
         return versions::png(home, v, &fonts, pictures);
     }
@@ -1892,11 +1907,18 @@ pub fn png(
     Ok((crate::png::encode(size.0, size.1, &px)?, line))
 }
 
+/// What is shown over another scene.
+#[derive(Clone, Copy, Debug)]
+enum Over {
+    Bars(bars::BarsShot),
+    Chapters(chapters::ChaptersShot),
+}
+
 /// Home as the scene shows it, and the time it is then: its rows stocked, its answers and
-/// keys in; `bars`: a list's scroll bar over it.
+/// keys in, and what is shown `over` it.
 fn posed(
     shot: Shot,
-    bars: Option<bars::BarsShot>,
+    over: Option<Over>,
     frost: Option<u8>,
     settings: Snapshot,
     playback: &[PlaybackEvent],
@@ -1920,6 +1942,12 @@ fn posed(
         });
     }
     let mut now = Duration::from_secs(100);
+    // how far the file playing is
+    let at = if let Some(Over::Chapters(c)) = over {
+        c.position()
+    } else {
+        Duration::from_secs(41 * 60 + 12)
+    };
     // these stock their own (`versions`)
     if matches!(shot, Shot::Versions(_)) {
         return (home, now);
@@ -2000,7 +2028,8 @@ fn posed(
         | Shot::SearchNoKey
         | Shot::Setup(_)
         | Shot::Subtitles(_)
-        | Shot::Bars(_) => &[],
+        | Shot::Bars(_)
+        | Shot::Chapters(_) => &[],
         Shot::ArtRow(RowAt::Last) => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::TopWindow) => &[Key::Down, Key::Down, Key::Right, Key::Up],
@@ -2115,10 +2144,10 @@ fn posed(
     }
     match shot {
         Shot::Playing | Shot::PlayerAudio | Shot::PlayerSkip | Shot::PlayerInfo => {
-            now = play(&mut home, shot, playback, now);
+            now = play(&mut home, shot, playback, at, now);
         }
         Shot::PlayerEpisode => {
-            now = play(&mut home, shot, playback, now);
+            now = play(&mut home, shot, playback, at, now);
             // an episode playing (as the library hands it): its show's logo, its own name
             if let (Some(p), Some(ep)) = (home.playing.as_mut(), art_episodes(100, 1).get(1)) {
                 p.heading = crate::player::Heading::of(ep);
@@ -2126,7 +2155,7 @@ fn posed(
         }
         Shot::Subtitles(subtitles::SubtitlesShot::Settings) => subtitles::settings(&mut home),
         Shot::Subtitles(which) => {
-            now = play(&mut home, Shot::Playing, playback, now);
+            now = play(&mut home, Shot::Playing, playback, at, now);
             subtitles::show(&mut home, which, now);
         }
         Shot::Browser => browse(&mut home, now),
@@ -2225,7 +2254,7 @@ fn posed(
         }
         Shot::Notice { player, requested } => {
             if player {
-                now = play(&mut home, Shot::Playing, playback, now);
+                now = play(&mut home, Shot::Playing, playback, at, now);
                 if !requested {
                     // paused: the overlay up under it
                     home.key(Key::Select, false, now);
@@ -2428,7 +2457,8 @@ fn posed(
         | Shot::SettingsAdjust
         | Shot::GlassRef
         | Shot::GlassRef2
-        | Shot::Bars(_) => {}
+        | Shot::Bars(_)
+        | Shot::Chapters(_) => {}
         Shot::SettingsKeyboard => {
             settings_row(&mut home, "library.tmdb_key");
             home.key(Key::Select, false, now);
@@ -2558,8 +2588,10 @@ fn posed(
             }
         }
     }
-    if let Some(b) = bars {
-        b.show(&mut home, now);
+    match over {
+        Some(Over::Bars(b)) => b.show(&mut home, now),
+        Some(Over::Chapters(c)) => c.show(&mut home, now),
+        None => {}
     }
     (home, now)
 }
@@ -3103,6 +3135,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
 }
 
 pub(crate) mod bars;
+mod chapters;
 mod subtitles;
 #[cfg(test)]
 mod tests;

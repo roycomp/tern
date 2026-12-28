@@ -560,6 +560,16 @@ arranged them (2026-12-13):
   brings up only the thin bar (a glass capsule with a white fill, the times over it, the
   chapter after a chapter step) for 3 s, never the overlay, so presses keep skipping; the bar
   shows where the skips go at once.
+- **The chapters' marks** (the user, 2026-12-28: "little lines in the seek bar"; on the
+  overlay's bar and the thin one; `layout/player.rs`, `chapter_marks`): an upright line 2 px
+  wide and as high as the bar at each chapter's start, dark (62 %) over the white part done,
+  light (80 %) over the glass still to come, so it reads over bright and dark video. None with
+  fewer than two chapters or before the length is known; none at the file's start, its end or
+  past it, nor in the bar's round ends. Two are at least 16 px apart, the first of a tight
+  group kept, so a file with hundreds of chapters shows a hundred ticks at most rather than a solid
+  bar. A mark where the white part ends isn't drawn, so its round end stays plain; after
+  a chapter step that end itself stands at the chapter. They are fills like the bar's own and
+  are drawn only when the bar is: nothing is redrawn for them.
 - **Fades only over video** (the user, 2026-12-18: "motion looks bad at 24hz, fading is
   better"): during playback the display often runs at 23.976 or 24 Hz, where anything that
   slides judders. So everything drawn over the video (the title and its logo, the bottom
@@ -589,8 +599,8 @@ arranged them (2026-12-13):
   to its left (when the file has any) and Subtitles to its right (always, once the file is
   open: with none of its own the list still offers to get some; ADR-0021), as wide as each
   other, the others keeping their places, and a small round Info (an "i") at the bar's right
-  end. No chapters button and no stop button: Up/Down still step chapters,
-  Stop and Back still stop. Left/Right move along the controls; OK acts;
+  end. No chapters button and no stop button: Up/Down still step chapters, whose marks
+  the bar carries, Stop and Back still stop. Left/Right move along the controls; OK acts;
   Audio and Subtitles open a list above
   the button (Up/Down move, OK chooses, Back closes, and Left; Right too, or it goes onto the
   scroll bar of a list of more than six, "Scroll bars"; what plays is marked with a dot, what

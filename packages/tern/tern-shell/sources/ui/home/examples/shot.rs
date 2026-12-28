@@ -22,7 +22,8 @@
 //!      subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|
 //!      many|scrolled>|
 //!      scroll-<movies|episodes|browser|search|settings|zones|subtitles|languages|seasons|
-//!      versions>[-<pages down>]]
+//!      versions>[-<pages down>]|
+//!      chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-setting[-open]]
 //!     [out.png] [frost percent]
 //! ```
 //!
@@ -246,7 +247,8 @@ fn main() -> ExitCode {
              subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|\
              many|scrolled>|\
              scroll-<movies|episodes|browser|search|settings|zones|subtitles|languages|\
-             seasons|versions>[-<pages down>]] \
+             seasons|versions>[-<pages down>]|\
+             chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-setting[-open]] \
              [out.png] [frost percent]"
         );
         return ExitCode::from(2);
