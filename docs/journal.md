@@ -3770,3 +3770,16 @@ The user gave the box a config; it had connected again by itself after a restart
 - Asked too: does Update library clean? Yes: a file gone from a share that lists is hidden at once, its row (with the
   user's marks) dropped after 30 days; at once when Radarr or Sonarr says it was deleted. Titles' details without any file
   are never deleted: unseen, but kept past TMDB's 6 months; not changed here.
+
+## 2026-12-29 — `74ac8a5` on the box; the SD card gave wrong data at the start after it
+
+- Installed (gate 17 of 17). Checked on the box: schema 19, one show with all its episodes, no show twice, marks and files as
+  before.
+- **At that start the SD card gave wrong data**: one run of 544 KB of `/flash/SYSTEM` (1088 sectors, 450 of them blank) was
+  wrong in the page cache, while two direct reads of the card match the build. Then `Card stuck being busy!`. 15 kernel
+  modules were unreadable (`SQUASHFS error`), WireGuard's crypto among them: `could not add tern-wg0`, state failed; and
+  `tern-shell` hung 10 s and restarted itself once. The bad copy stays until the box restarts.
+- So the tunnel being down was seen on the real box: web by IPv4 and IPv6 and lookups blocked, also forced out of `eth0`;
+  the network drive and Sonarr reachable.
+- Streaming (`feature/streaming` `2ce76c6`): the probe searches with its torrent search's hiding off, reads mixed-language names,
+  refuses links that aren't https. 20 titles: 8 to 106 good releases each. Still to run against the debrid service.
