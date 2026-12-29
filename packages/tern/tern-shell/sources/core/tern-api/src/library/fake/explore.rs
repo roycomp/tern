@@ -376,6 +376,11 @@ fn made_up(kind: Kind, f: &Entry) -> Details {
         }),
         tmdb_id: Some(f.tmdb),
         ratings: ratings(f.tmdb),
+        // an even id's has a logo; the others' titles are drawn as text
+        logo: f.tmdb.is_multiple_of(2).then_some(PictureId(match kind {
+            Kind::Films => 13,
+            Kind::Shows => 53,
+        })),
         ..Details::default()
     };
     match kind {

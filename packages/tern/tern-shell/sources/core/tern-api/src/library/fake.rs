@@ -80,7 +80,7 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use super::{
-    ArrApp, ArrState, Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details,
+    ArrApp, ArrState, Artwork, ArtworkChoice, ArtworkChoices, Awaited, CastMember, Date, Details,
     ExploreList, HookAction, HookEvent, HookFailure, HookPreview, HookState, Image,
     InstanceChoices, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest,
     List, MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
@@ -169,6 +169,9 @@ pub struct FakeLibrary {
     held_lists: Vec<ExploreList>,
     /// "Today", for "Top of the year".
     today: Date,
+    /// The episode the show waits for once all of it is watched
+    /// ([`FakeLibrary::set_awaited`]).
+    awaited: Option<Awaited>,
     /// Ratings were fetched (else "Top of the year" and the order by rating are "not yet").
     rated: bool,
     /// TMDB's half of searches held pending (`search`).
@@ -656,6 +659,7 @@ impl FakeLibrary {
             top_rated_by: RatingSource::default(),
             held_lists: Vec::new(),
             today: TODAY,
+            awaited: None,
             rated: true,
             search_held: false,
             searching: None,
@@ -847,6 +851,12 @@ impl FakeLibrary {
     /// "Today", for "Top of the year" (the core's is its clock).
     pub fn set_today(&mut self, today: Date) {
         self.today = today;
+    }
+
+    /// The episode the show waits for, once its episodes are all watched: Continue then has
+    /// the one watched last, saying so ([`Details::awaited`]).
+    pub fn set_awaited(&mut self, awaited: Option<Awaited>) {
+        self.awaited = awaited;
     }
 
     /// Whether ratings were fetched: if not (as with no MDBList key), "Top of the year" and
@@ -1119,6 +1129,8 @@ impl FakeLibrary {
                         .find(|e| e.item.id.0 > last.item.id.0 && !e.item.state.watched)
                     {
                         v.push(next);
+                    } else if self.awaited.is_some() {
+                        v.push(last);
                     }
                 }
                 v
@@ -1127,6 +1139,19 @@ impl FakeLibrary {
         let mut items = match (row, kind) {
             (Row::Resume | Row::Continue, Kind::Films) => self.films_in_progress(picked),
             (_, Kind::Films) => self.shelf(picked, false),
+            (Row::Continue, Kind::Shows) => picked
+                .into_iter()
+                .map(|e| {
+                    let mut item = e.item.clone();
+                    // a watched one stands there for the episode waited for
+                    if item.state.watched
+                        && let Some(d) = item.show_details.as_deref_mut()
+                    {
+                        d.awaited = self.awaited.clone().map(Box::new);
+                    }
+                    item
+                })
+                .collect(),
             (_, Kind::Shows) => picked.into_iter().map(|e| e.item.clone()).collect(),
         };
         items.truncate(limit);
@@ -2606,6 +2631,22 @@ mod tests {
             );
             assert_eq!(row(&lib, Row::Resume), []);
             assert_eq!(row(&lib, Row::Continue), []);
+            // all watched and one to come: the show stays, saying which
+            let next = Awaited {
+                season: 1,
+                episode: 4,
+                name: None,
+                date: TODAY,
+                at: None,
+            };
+            lib.set_awaited(Some(next.clone()));
+            let waits = row(&lib, Row::Continue);
+            assert_eq!(waits.len(), usize::from(on));
+            for item in &waits {
+                let d = item.show_details.as_deref().expect("its show's");
+                assert_eq!(d.awaited.as_deref(), Some(&next));
+            }
+            lib.set_awaited(None);
             // the first again, with none in progress
             assert_eq!(lib.next_episode(), Some(ItemId(5)));
         }

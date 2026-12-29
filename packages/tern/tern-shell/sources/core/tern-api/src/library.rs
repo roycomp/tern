@@ -415,8 +415,11 @@ pub enum Row {
     /// MDBList key); once some have, possibly empty.
     TopOfYear,
     /// TV: one item per show played, the show played last first: its episode in progress,
-    /// or the next not yet watched after the one watched last. Films: those in progress
-    /// (as [`Row::Resume`]).
+    /// or the next not yet watched after the one watched last; when none is left on the box
+    /// and the season's next is to come (or came out less than [`AWAITED_LATE`] ago), the
+    /// episode watched last, its show's details saying which is waited for
+    /// ([`Details::awaited`]): nothing of it to play. Films: those in progress (as
+    /// [`Row::Resume`]).
     Continue,
     /// The library's best rated released (a show first aired) in the window, as Explore's
     /// "Top rated" ([`ExploreList::TopRated`]) but of the library: [`Row::TopOfYear`]'s
@@ -701,7 +704,33 @@ pub struct Details {
     /// lists give it in the film's place). None for a film of no collection, or of one with
     /// one film on the box.
     pub in_collection: Option<ItemId>,
+    /// An Explore title's logo ([`LibraryRequest::ExploreDetails`]), about 500 wide; none
+    /// when TMDB has none, and for a library title (its [`Item::artwork`] has it).
+    pub logo: Option<PictureId>,
+    /// In the details of the show of an item of [`Row::Continue`] ([`Item::show_details`]):
+    /// the next episode, not out yet or not on the box yet, of a show whose episodes on the
+    /// box are watched. None anywhere else.
+    pub awaited: Option<Box<Awaited>>,
 }
+
+/// The episode a show in [`Row::Continue`] waits for: the one after the last watched, in the
+/// same season (a new season's first is never waited for).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Awaited {
+    pub season: u16,
+    pub episode: u16,
+    /// Its name, once TMDB has one of its own (never "Episode 3").
+    pub name: Option<String>,
+    /// The day it airs where the show is from, as TMDB has it.
+    pub date: Date,
+    /// When it airs, in seconds since 1970 (UTC), as the user's Sonarr has it; none without
+    /// one. A UI goes by this one's day in the box's time zone, else by `date`: an evening's
+    /// episode may be the next day's here.
+    pub at: Option<u64>,
+}
+
+/// How long after its day an episode not on the box is still waited for ([`Awaited`]).
+pub const AWAITED_LATE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// One of a film's versions: one of its files on the box ([`Details::versions`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
