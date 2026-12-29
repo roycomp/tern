@@ -8,8 +8,10 @@
 //!
 //! - **Skips**, whatever shows but a list: Left and Right 10 s back and on while nothing or
 //!   only the thin bar shows, Up the next chapter and Down this one's start (or the one
-//!   before, in its first 5 s), in a file without chapters as far each way as the setting
-//!   "Skip without chapters" says (the core's rule: [`Media::step_without_chapters`]);
+//!   before, in its first 5 s; from the first one's start the file's), in a file without
+//!   chapters as far each way as the setting "Skip without chapters" says (the core's rule:
+//!   [`Media::step_without_chapters`]); Up does nothing in the last chapter, or with less
+//!   than that left;
 //!   fast forward and rewind 10 s, skip forward and back 60 s, at every press and held (a held
 //!   key at most every [`SEEK_REPEAT`]). A skip brings up only the thin bar, never the
 //!   overlay, for [`BAR_FOR`] after the last; the position it shows is where the skips go, at
@@ -1351,7 +1353,8 @@ fn chapter_index(chapters: &[Chapter], at: Duration) -> Option<usize> {
 
 /// Where a chapter step from `at` goes, by the core's rule (shown only): the next chapter's
 /// start; this one's, or the one before's in this one's first 5 s; the file's start before the
-/// first; nowhere from the last; `without` each way with fewer than two chapters.
+/// first and from its start; nowhere from the last; `without` each way with fewer than two
+/// chapters, on only while a whole step is left.
 fn chapter_target(
     chapters: &[Chapter],
     without: Duration,
@@ -1360,6 +1363,9 @@ fn chapter_target(
     end: Option<Duration>,
 ) -> Duration {
     if chapters.len() < 2 {
+        if step == ChapterStep::Next && end.is_some_and(|e| at + without > e) {
+            return at;
+        }
         return moved(at, without, step == ChapterStep::Previous, end);
     }
     let start = |i: usize| chapters.get(i).map(|c| c.start);
@@ -1368,10 +1374,12 @@ fn chapter_target(
         (ChapterStep::Next, Some(c)) => start(c + 1),
         (ChapterStep::Previous, None) => Some(Duration::ZERO),
         (ChapterStep::Previous, Some(c)) => start(c).map(|s| {
-            if at.saturating_sub(s) < CHAPTER_RESTART && c > 0 {
+            if at.saturating_sub(s) >= CHAPTER_RESTART {
+                s
+            } else if c > 0 {
                 start(c - 1).unwrap_or(s)
             } else {
-                s
+                Duration::ZERO
             }
         }),
     };

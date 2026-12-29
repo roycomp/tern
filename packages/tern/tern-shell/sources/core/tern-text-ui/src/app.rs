@@ -1342,8 +1342,9 @@ fn chapter_index(chapters: &[Chapter], at: Duration) -> Option<usize> {
 
 /// Where a chapter step from `at` goes, by the core's rule (shown only; the core carries it
 /// out): the next chapter's start; this one's, or the one before's in this one's first 5 s;
-/// the file's start before the first; nowhere from the last, or to a chapter past `end`;
-/// `without` each way with fewer than two chapters.
+/// the file's start before the first and from its start; nowhere from the last, or to a
+/// chapter past `end`; `without` each way with fewer than two chapters, on only while a whole
+/// step is left.
 fn chapter_target(
     chapters: &[Chapter],
     at: Duration,
@@ -1354,6 +1355,7 @@ fn chapter_target(
     if chapters.len() < 2 {
         let m = millis(without.as_secs_f64());
         return match step {
+            ChapterStep::Next if end.is_some_and(|e| at + without > e) => at,
             ChapterStep::Next => moved_by(at, m, end),
             ChapterStep::Previous => moved_by(at, -m, end),
         };
@@ -1364,10 +1366,12 @@ fn chapter_target(
         (ChapterStep::Next, Some(c)) => start(c + 1),
         (ChapterStep::Previous, None) => Some(Duration::ZERO),
         (ChapterStep::Previous, Some(c)) => start(c).map(|s| {
-            if at.saturating_sub(s) < CHAPTER_RESTART && c > 0 {
+            if at.saturating_sub(s) >= CHAPTER_RESTART {
+                s
+            } else if c > 0 {
                 start(c - 1).unwrap_or(s)
             } else {
-                s
+                Duration::ZERO
             }
         }),
     };
@@ -3146,7 +3150,12 @@ mod tests {
         // without chapters, the step given each way within the file
         assert_eq!(chapter_target(&[], s(100), next, min, end), s(160));
         assert_eq!(chapter_target(&[], s(30), previous, min, end), s(0));
-        assert_eq!(chapter_target(&[], s(1480), next, min, end), s(1500));
+        assert_eq!(chapter_target(&[], s(1480), next, min, end), s(1480));
+        // a first chapter that starts late: from its start to the file's
+        assert_eq!(
+            chapter_target(&chapters[1..], s(602), previous, min, end),
+            s(0)
+        );
     }
 
     /// The playback keys' table in docs/tern-shell/architecture.md is this code's: each key's

@@ -438,7 +438,8 @@ fn near(position: Duration, secs: u64) -> bool {
     position.abs_diff(Duration::from_secs(secs)) < Duration::from_millis(100)
 }
 
-/// A file without chapters: the setting's step each way, told in the status.
+/// A file without chapters: the setting's step each way, told in the status; on does nothing
+/// with less than a step left, back stops at the file's start.
 #[test]
 fn without_chapters_a_step_is_the_setting_s() {
     let s = Settings {
@@ -459,6 +460,50 @@ fn without_chapters_a_step_is_the_setting_s() {
         assert!(
             wait_for(&t.p, |s| near(s.position, to)),
             "{:?}",
+            t.p.status().position
+        );
+    }
+    // 900 s: from 800 s on stays (a step to the last second would make the next 779 s)
+    t.p.seek(800.0, false);
+    assert!(wait_for(&t.p, |s| near(s.position, 800)));
+    t.p.chapter(ChapterStep::Next);
+    t.p.chapter(ChapterStep::Previous);
+    assert!(
+        wait_for(&t.p, |s| near(s.position, 680)),
+        "{:?}",
+        t.p.status().position
+    );
+    t.p.seek(50.0, false);
+    assert!(wait_for(&t.p, |s| near(s.position, 50)));
+    t.p.chapter(ChapterStep::Previous);
+    assert!(
+        wait_for(&t.p, |s| near(s.position, 0)),
+        "{:?}",
+        t.p.status().position
+    );
+}
+
+/// Down from the first chapter's start goes to the file's, however late that chapter starts.
+#[test]
+fn down_reaches_the_start_past_a_late_first_chapter() {
+    let mut t = Test::new(24 * 900, false, |b, _| {
+        b.chapters = [300, 600]
+            .map(|s| Chapter {
+                start: Duration::from_secs(s),
+                title: String::new(),
+            })
+            .into();
+    });
+    t.started("film.mkv");
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    t.p.seek(620.0, false);
+    assert!(wait_for(&t.p, |s| near(s.position, 620)));
+    for to in [600, 300, 0] {
+        t.p.chapter(ChapterStep::Previous);
+        assert!(
+            wait_for(&t.p, |s| near(s.position, to)),
+            "{to}: {:?}",
             t.p.status().position
         );
     }

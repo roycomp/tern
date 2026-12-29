@@ -600,7 +600,9 @@ arranged them (2026-12-13):
 - **Left/Right** with nothing up skip 10 s back and on, **Up/Down** step to the next
   chapter and back (the user, 2026-12-28), in a file with fewer than two chapters as far as
   the setting **Skip without chapters** says (5 minutes at first; the core tells it with the
-  file, `Media::step_without_chapters`), fast forward and rewind 10 s, skip keys 60 s: each
+  file, `Media::step_without_chapters`). Up never ends the film: it does nothing in the last
+  chapter, or with less than a step left; Down always gets back to 0:00, also when the first
+  chapter starts later (the user, 2026-12-29). Fast forward and rewind 10 s, skip keys 60 s: each
   brings up only the thin bar (a glass capsule with a white fill, the times over it, the
   chapter after a chapter step) for 3 s, never the overlay, so presses keep skipping; the bar
   shows where the skips go at once.

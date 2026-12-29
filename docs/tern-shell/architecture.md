@@ -1137,7 +1137,8 @@ stops the search, Back stops it, else goes back; Blue and Exit close the list an
 play keys and Stop work as without it.
 
 Up goes to the next chapter's start, Down to this one's (or the one before's, in its first
-5 s), the setting `player.skip_without_chapters` each way in a file without chapters. Every player state
+5 s; the file's start from the first one's), the setting `player.skip_without_chapters` each way in
+a file without chapters. Up stays in the last chapter, or with less than a step left. Every player state
 change also redraws (the curve may have changed; a UI change the stopped presenter didn't
 commit goes out). The end of a file's session (its end, a stop, a failure, the core's stop)
 returns to the list at the same entry; a failure says "Could not play <name>: <reason>" over

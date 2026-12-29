@@ -1897,13 +1897,20 @@ impl<B: Backend> Session<B> {
                 );
                 None
             }
-            ChapterJump::NoChapters => Some(by(
-                match step {
-                    ChapterStep::Next => self.step_without,
-                    ChapterStep::Previous => -self.step_without,
-                },
-                true,
-            )),
+            // with less than a step left, on stays, as in the last chapter: going to the
+            // last second would end the file
+            ChapterJump::NoChapters => match step {
+                ChapterStep::Previous => Some(by(-self.step_without, true)),
+                ChapterStep::Next => {
+                    let to = at.saturating_add((self.step_without * 1_000_000.0) as i64);
+                    if self.info.duration_us > 0 && to > self.last_seek_us() {
+                        log!("chapter {step:?}: less than a step is left of the file");
+                        None
+                    } else {
+                        Some(clamp(to))
+                    }
+                }
+            },
         }
     }
 

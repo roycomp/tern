@@ -294,7 +294,11 @@ fn up_and_down_step_chapters_or_as_far_as_set_without_them() {
     let m = r.p.facts.media.as_deref_mut().expect("the file read");
     m.duration = Some(Duration::from_secs(90));
     r.key(Key::Up);
-    assert_eq!(r.position(), Some(Duration::from_secs(90)));
+    assert_eq!(
+        r.position(),
+        Some(Duration::ZERO),
+        "less than a step is left: Up stays"
+    );
     // before the core has read the file: five minutes
     r.p.facts.media = None;
     let from = r.position().expect("a position");

@@ -605,8 +605,9 @@ fn chapter_at(chapters: &[Chapter], position: Duration) -> Option<usize> {
 }
 
 /// Where a chapter step goes, by the core's rule: the next chapter's start, this one's (the
-/// one before, in this one's first 5 s), the file's start before the first; nowhere from the
-/// last; [`Media::step_without_chapters`] each way with fewer than two chapters.
+/// one before, in this one's first 5 s), the file's start before the first and from its start;
+/// nowhere from the last; [`Media::step_without_chapters`] each way with fewer than two
+/// chapters, on only while a whole step is left.
 fn chapter_step(
     media: &Media,
     position: Duration,
@@ -615,10 +616,11 @@ fn chapter_step(
 ) -> Option<Duration> {
     let chapters = &media.chapters;
     if chapters.len() < 2 {
-        return Some(match step {
-            ChapterStep::Next => position + media.step_without_chapters,
-            ChapterStep::Previous => position.saturating_sub(media.step_without_chapters),
-        });
+        let by = media.step_without_chapters;
+        return match step {
+            ChapterStep::Next => Some(position + by).filter(|&to| to <= end),
+            ChapterStep::Previous => Some(position.saturating_sub(by)),
+        };
     }
     let reachable = |i: usize| chapters.get(i).map(|c| c.start).filter(|&s| s <= end);
     let current = chapter_at(chapters, position);
@@ -628,10 +630,12 @@ fn chapter_step(
         (ChapterStep::Previous, None) => Some(Duration::ZERO),
         (ChapterStep::Previous, Some(c)) => {
             let into = position.saturating_sub(chapters[c].start);
-            if into < RESTART_WINDOW && c > 0 {
+            if into >= RESTART_WINDOW {
+                reachable(c)
+            } else if c > 0 {
                 reachable(c - 1)
             } else {
-                reachable(c)
+                Some(Duration::ZERO)
             }
         }
     }

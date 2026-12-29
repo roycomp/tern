@@ -6,9 +6,11 @@
 //! Positions count from the file's start, as the player's status does. Next goes to the
 //! start of the chapter after the current one (nowhere from the last); previous goes to the
 //! start of the current chapter, or of the one before when the position is less than
-//! [`RESTART_WINDOW`] into it, so pressing it twice walks back. A file with fewer than two
+//! [`RESTART_WINDOW`] into it, so pressing it twice walks back, from the first chapter to the
+//! file's start (a first chapter may begin minutes in). A file with fewer than two
 //! chapters has none to move between: the caller seeks by its setting's step instead
-//! (`Settings::step_without_chapters`, [`DEFAULT_STEP_WITHOUT`] when nothing sets it). The
+//! (`Settings::step_without_chapters`, [`DEFAULT_STEP_WITHOUT`] when nothing sets it), and
+//! stays when less than a step is left, as next does in the last chapter. The
 //! list comes from the file, so at most [`MAX_CHAPTERS`] are kept, their titles cut by the
 //! reader (`tern_core::tag`).
 
@@ -32,7 +34,7 @@ pub enum ChapterStep {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChapterJump {
     /// To `position`, the start of chapter `chapter` (index into the list), or of the file
-    /// when the position was before the first chapter.
+    /// when the position was before the first chapter or in its first seconds.
     To {
         chapter: Option<usize>,
         position: Duration,
@@ -118,10 +120,15 @@ pub fn step(
             },
             Some(c) => {
                 let into = position.saturating_sub(chapters[c].start);
-                if into < RESTART_WINDOW && c > 0 {
+                if into >= RESTART_WINDOW || chapters[c].start.is_zero() {
+                    to(c)
+                } else if c > 0 {
                     to(c - 1)
                 } else {
-                    to(c)
+                    ChapterJump::To {
+                        chapter: None,
+                        position: Duration::ZERO,
+                    }
                 }
             }
         },
@@ -228,6 +235,20 @@ mod tests {
             at(Duration::ZERO)
         );
         assert_eq!(label(&c, s(10)), None);
+    }
+
+    #[test]
+    fn previous_reaches_the_file_s_start_past_a_late_first_chapter() {
+        let c = chapters(&[540, 1080]);
+        assert_eq!(step(&c, s(1080), ChapterStep::Previous, None), to(0, 540));
+        assert_eq!(step(&c, s(700), ChapterStep::Previous, None), to(0, 540));
+        // where that lands, a frame early or a few seconds on
+        for from in [Duration::from_millis(539_998), s(540), s(544)] {
+            assert_eq!(
+                step(&c, from, ChapterStep::Previous, None),
+                at(Duration::ZERO)
+            );
+        }
     }
 
     #[test]
