@@ -113,6 +113,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | LibreELEC's pin moved to 2026-12-21: what came with it, what to watch at the first boot | `journal.md:3537` 2026-12-22 — LibreELEC: the pin moved | [build](workflows/build.md) | `docs/logs/2026-12-22-libreelec-sync.md` |
 | Subtitles: off by default, folders, VobSub, Get more subs… from OpenSubtitles.com | `journal.md:3551` 2026-12-22 — Subtitles: off until asked for | [ADR-0021](decisions/0021-subtitles-found-online.md)<br>[design](ui/design.md) | `docs/logs/2026-12-22-subtitle-providers.md`<br>`docs/logs/2026-12-22-subtitles-core.md`, `-media.md`, `-ui.md` |
 | Main views only fade; a series' own screen; logos (`.svg`, Explore); a series waiting for its next episode | `journal.md:3733` 2026-12-29 — A fade, a series' own screen | [design](ui/design.md)<br>[ADR-0016](decisions/0016-radarr-and-sonarr-tell-tern.md) | `docs/logs/2026-12-29-four-changes/` |
+| WireGuard on the real box: no leak found, how it was looked for | `journal.md:3749` 2026-12-29 — WireGuard checked on the real box | [ADR-0020](decisions/0020-wireguard-for-the-whole-box.md)<br>[how to](workflows/wireguard.md) | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

@@ -1067,3 +1067,8 @@ After trying image `bac9910-home`:
   the resume list, just with the play/resume button greyed out and a tag saying when the next ep is available. this should
   only happen within series, not when waiting for a new season's first episode."
 - "build and update the pi": an image and one install are approved.
+
+## 2026-12-29 — WireGuard on the box, checked
+
+"wireguard is connected, thoroughly check it. make sure all traffic goes through wireguard". Streaming: the debrid
+service's side of the test first, once this holds.

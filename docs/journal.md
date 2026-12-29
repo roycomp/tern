@@ -3745,3 +3745,16 @@ and handover: `docs/logs/2026-12-29-streaming-plan.md`, `docs/logs/2026-12-29-st
 - Checked: the whole workspace's tests, clippy, fmt. Image `f02bf92-home` installed on the box: the gate passed, no
   restart, schema 18, 16 of 16 `.svg` logos fetched, 33 air times kept, one show meets the waiting rule, with the right
   day. Not looked at on the TV yet: the screens themselves and how the series' screen moves.
+
+## 2026-12-29 — WireGuard checked on the real box
+
+The user gave the box a config; it had connected again by itself after a restart. Read-only, with a packet capture on
+`eth0` (Python's `AF_PACKET`, nothing written) for 40 s while trying to get round the tunnel:
+
+- The only packets to the internet on `eth0` were WireGuard's own, to its endpoint; the rest was the local network's.
+- Web by IPv4 and IPv6 leaves at the provider's exit. Forced out of `eth0` or from the home address (web, IPv6, DNS at a
+  public server and at the router, 853, NTP, an odd UDP port, ping): every one refused or unanswered, none on the wire.
+- The guard started before ConnMan, `tern-shell` after the tunnel; shares, Radarr and Sonarr direct and working.
+- busybox's `ip rule` shows rule 91 as a bare "lookup main": it is DHCP's, its ports aren't printed (`DHCP_RULE`).
+- One short reading through the tunnel: well above what a 4K remux needs.
+- Not tried on the box: the tunnel dropping (it would mean changing its state); the e2e tests cover it.

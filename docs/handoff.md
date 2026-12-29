@@ -15,7 +15,7 @@ on `main` a plain `make image` builds Home). The box runs a later one, `f02bf92-
 - Boots into `tern-shell` with Home (`make image`'s default; `TERN_UI=text` for the text UI): library, playback, Explore, requests to Radarr and
   Sonarr, Settings, setup from a phone. An update goes through the gate (`tools/tern/pi.sh update`).
 - WireGuard for the whole box ([how to](workflows/wireguard.md), [ADR-0020](decisions/0020-wireguard-for-the-whole-box.md)):
-  on the box, off, no config given yet.
+  on the box, on and checked for leaks (2026-12-29).
 - Settings: what works is in Tern's own sections; the LibreELEC sections are inactive only, held by tests.
 
 ## Next: streaming titles that aren't in the library
@@ -33,8 +33,7 @@ reading straight from Usenet, side by side, then build one of them as one seekab
   bigger bubbles; Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear
   of the switch; a collection's fade. Then read, over SSH: "HEVC decoder opens with … of CMA free" level over the skips,
   no `linux,cma` dma-buf left when idle.
-- **A WireGuard config** on the box, when they can act on it. Then look, read-only: connected, internet
-  through the tunnel, the clock, up again after a reboot. Its fixes of 2026-12-22 (1b3725d) are on the box.
+- **WireGuard** is on and checked (2026-12-29); only a tunnel that drops was not tried on the box.
 - **The wizard's TV turn:** one pane that stays, only its content changing?
 - Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out; fonts for
   Arabic, Chinese, Japanese, Korean, Thai and Indic subtitles.
