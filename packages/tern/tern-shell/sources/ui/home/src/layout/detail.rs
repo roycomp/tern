@@ -13,9 +13,13 @@
 //! Options, while the pane comes up from below the frame into the bottom half; Back runs
 //! it backwards (`crate::view` sinks the pane). The Options menu ([`options_menu`]) and the
 //! artwork chooser ([`chooser`]) are a show's too.
+//!
+//! A series' screen is laid out the same: Episodes at Options' right, and in its pane
+//! ([`series_panel`]) the show and what of it is on the box, season by season.
 
 use tern_api::library::{FileInfo, Item};
 
+use crate::all::Loading;
 use crate::detail::words::{self as info_words, Fact};
 use crate::detail::{ArtView, Choices, DetailView, FileState};
 use crate::home::{HeroButton, Home};
@@ -34,8 +38,7 @@ use super::scrollbar::{Place, bar};
 use super::versions::Unfolded;
 use super::{
     Art, BAR_PAD, BUTTON_GAP, BUTTON_H, HERO_BUTTONS, HERO_HOLD, LENS, LOGO, MARGIN, OVERVIEW_LINE,
-    ROWS_PEEK, TINT, WHITE, glass, grey, grown_text, picture, play_word, ratings, shadow, text,
-    tick,
+    ROWS_PEEK, TINT, WHITE, glass, grey, grown_text, picture, ratings, shadow, text, tick,
 };
 
 /// How far below the hero's place its cluster sits as the screen comes: where the hero's
@@ -122,12 +125,22 @@ pub(super) fn screen(
         ..Layer::new()
     };
     let dy = DOWN + (REST_DY - DOWN) * p + drop;
-    let words = super::explore::film_words(home, &v.item);
+    let words = match &v.series {
+        Some(_) => super::series_words(home, &v.item),
+        None => super::explore::film_words(home, &v.item),
+    };
     let lower = grown_text(&mut l, fonts, art, &words, 1.0, dy, home.ratings_mono, 2, p);
     let by = HERO_BUTTONS + dy + lower;
     let picker = picker.filter(|_| cluster);
-    let play = play_word(Some(&v.item));
-    super::hero_buttons(&mut l, fonts, view, play, by, p, picker.is_some());
+    let play = home.play_of(&v.item).0;
+    let waits = home.waits(&v.item);
+    let bubbles = super::Bubbles {
+        play,
+        waits: waits.as_deref(),
+        series: v.series.is_some(),
+        unfolded: picker.is_some(),
+    };
+    super::hero_buttons(&mut l, fonts, view, &bubbles, by, p);
     // Options' left edge, for its menu
     let ox = MARGIN + super::versions::play_width(fonts, play) + BUTTON_GAP;
     let mut out = Vec::new();
@@ -142,7 +155,10 @@ pub(super) fn screen(
     }
     // the pane only once something of it is in the frame
     if p > 0.0 {
-        out.push(panel(fonts, home, v, panel_top(p), a));
+        out.push(match &v.series {
+            Some(s) => series_panel(fonts, home, &v.item, s, panel_top(p), a),
+            None => panel(fonts, home, v, panel_top(p), a),
+        });
     }
     if let Some(m) = v.menu.as_ref().filter(|_| cluster) {
         let (_, h) = options_size(fonts, m);
@@ -337,30 +353,9 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
         film.push(("Collection", name.clone()));
     }
     let used = facts(&mut l, fonts, &film, x0, first, col_w, FACT_LINES - 1);
-    let rated = v.item.ratings().filter(|r| !r.is_empty());
-    if let Some(r) = rated {
-        let base = first + used as f32 * FACT_PITCH;
-        text(
-            &mut l,
-            fonts,
-            Face::Small,
-            "Ratings",
-            x0,
-            base,
-            grey(1.0, 0.6),
-        );
-        ratings(
-            &mut l,
-            fonts,
-            r,
-            home.ratings_mono,
-            Face::Body,
-            x0 + LABEL_W,
-            base,
-            1.0,
-        );
-    }
-    if film.is_empty() && rated.is_none() {
+    let y = first + used as f32 * FACT_PITCH;
+    let rated = ratings_row(&mut l, fonts, home, &v.item, x0, y);
+    if film.is_empty() && !rated {
         let none = "TMDB hasn't told Tern about this film yet.";
         text(&mut l, fonts, Face::Body, none, x0, first, grey(1.0, 0.7));
     }
@@ -403,6 +398,72 @@ pub(super) fn panel(fonts: &Fonts, home: &Home, v: &DetailView, top: f32, a: f32
                 grey(1.0, 0.7),
             );
         }
+    }
+    l
+}
+
+/// A title's ratings as a row of its facts, its baseline at `y`; whether it has any.
+fn ratings_row(l: &mut Layer, fonts: &Fonts, home: &Home, item: &Item, x: f32, y: f32) -> bool {
+    let Some(r) = item.ratings().filter(|r| !r.is_empty()) else {
+        return false;
+    };
+    text(l, fonts, Face::Small, "Ratings", x, y, grey(1.0, 0.6));
+    let mono = home.ratings_mono;
+    ratings(l, fonts, r, mono, Face::Body, x + LABEL_W, y, 1.0);
+    true
+}
+
+/// A series' information, as a film's ([`panel`]): the show on the left (who made it, when
+/// it first aired, an episode's length, its certification, who is in it, its ratings), what
+/// of it is on the box on the right, season by season. No episode's own words.
+fn series_panel(
+    fonts: &Fonts,
+    home: &Home,
+    item: &Item,
+    v: &crate::show::ShowView,
+    top: f32,
+    a: f32,
+) -> Layer {
+    let mut l = Layer {
+        alpha: a,
+        rises: true,
+        ..Layer::new()
+    };
+    let Pane {
+        x: [x0, x1],
+        col_w,
+        first,
+    } = pane(&mut l, fonts, top, ["The show", "In your library"]);
+    let show = item
+        .details
+        .as_deref()
+        .map(info_words::show_facts)
+        .unwrap_or_default();
+    let used = facts(&mut l, fonts, &show, x0, first, col_w, FACT_LINES - 1);
+    let y = first + used as f32 * FACT_PITCH;
+    let rated = ratings_row(&mut l, fonts, home, item, x0, y);
+    if show.is_empty() && !rated {
+        let none = "TMDB hasn't told Tern about this show yet.";
+        text(&mut l, fonts, Face::Body, none, x0, first, grey(1.0, 0.7));
+    }
+    let why = match &v.loading {
+        Loading::Ready if v.seasons.is_empty() => {
+            "The library has no episodes of this show on the box.".to_string()
+        }
+        Loading::Ready => {
+            let rows = info_words::season_facts(&v.seasons, FACT_LINES);
+            facts(&mut l, fonts, &rows, x1, first, col_w, FACT_LINES);
+            return l;
+        }
+        Loading::Pending => "Reading the episodes\u{2026}".to_string(),
+        Loading::Failed(e) => format!(
+            "The episodes can't be shown: {}.",
+            crate::library::words::refusal(*e)
+        ),
+    };
+    for (n, line) in fonts.wrap(Face::Body, &why, col_w, 3).iter().enumerate() {
+        let y = first + n as f32 * FACT_PITCH;
+        text(&mut l, fonts, Face::Body, line, x1, y, grey(1.0, 0.72));
     }
     l
 }

@@ -5,7 +5,9 @@
 //! it, and what its file is as the core read it (`tern_api::library::FileInfo`: FFmpeg's
 //! names, made into the ones people know). Every word is Home's own.
 
-use tern_api::library::{AudioInfo, Details, FileInfo, LibraryError, ProbeError, VideoInfo};
+use tern_api::library::{
+    AudioInfo, Details, FileInfo, LibraryError, ProbeError, Season, VideoInfo,
+};
 use tern_api::playback::status::Dynamic;
 use tern_api::playback::tracks::Bitstream;
 
@@ -49,6 +51,70 @@ pub fn film_facts(d: &Details, file: Option<&FileInfo>) -> Vec<Fact> {
     out
 }
 
+/// Who is in it, the first few.
+fn cast(d: &Details) -> Option<Fact> {
+    let names: Vec<&str> = d.cast.iter().take(6).map(|c| c.name.as_str()).collect();
+    (!names.is_empty()).then(|| ("With", names.join(", ")))
+}
+
+/// A series' facts, those TMDB gave, in order: its creators, when it first aired, a typical
+/// episode's length, its certification, who is in it. (Its seasons are [`season_facts`].)
+pub fn show_facts(d: &Details) -> Vec<Fact> {
+    let mut out = Vec::new();
+    if !d.creators.is_empty() {
+        out.push(("Created by", d.creators.join(", ")));
+    }
+    if let Some(date) = d.date {
+        out.push(("First aired", lib_words::date(date)));
+    } else if let Some(y) = d.year {
+        out.push(("First aired", y.to_string()));
+    }
+    if let Some(r) = d.runtime {
+        out.push(("Runtime", lib_words::runtime(r)));
+    }
+    if let Some(c) = d.certification.as_ref().filter(|c| !c.trim().is_empty()) {
+        out.push(("Rated", c.clone()));
+    }
+    out.extend(cast(d));
+    out
+}
+
+/// What of a series is on the box, in `max` lines at most: its episodes and how many are
+/// watched, then the same of each season ; the
+/// seasons past the last line in a count.
+pub fn season_facts(seasons: &[Season], max: usize) -> Vec<Fact> {
+    let count = |s: &[Season]| {
+        let all = || s.iter().flat_map(|s| s.episodes.iter());
+        let (n, seen) = (all().count(), all().filter(|e| e.state.watched).count());
+        let of = lib_words::episodes_word(u32::try_from(n).unwrap_or(u32::MAX));
+        match seen {
+            0 => of,
+            seen if seen == n => format!("{of} \u{b7} all watched"),
+            seen => format!("{of} \u{b7} {seen} watched"),
+        }
+    };
+    let name = |s: &Season| match s.number {
+        Some(0) => "Specials".to_string(),
+        Some(n) => format!("Season {n}"),
+        None => "Others".to_string(),
+    };
+    let line = |s: &Season| format!("{}: {}", name(s), count(std::slice::from_ref(s)));
+    let mut out = vec![("On the box", count(seasons))];
+    let room = max.saturating_sub(1);
+    let fits = if seasons.len() > room {
+        room.saturating_sub(1)
+    } else {
+        seasons.len()
+    };
+    for (n, s) in seasons.iter().take(fits).enumerate() {
+        out.push((if n == 0 { "Seasons" } else { "" }, line(s)));
+    }
+    if seasons.len() > fits {
+        out.push(("", format!("and {} more", seasons.len() - fits)));
+    }
+    out
+}
+
 /// An Explore title's facts (one the library hasn't), those it has, in order: a film's as
 /// [`film_facts`], a show's creators, seasons, years and certification; then who is in it.
 pub fn title_facts(shows: bool, d: &Details) -> Vec<Fact> {
@@ -81,10 +147,7 @@ pub fn title_facts(shows: bool, d: &Details) -> Vec<Fact> {
     } else {
         film_facts(d, None)
     };
-    if !d.cast.is_empty() {
-        let names: Vec<&str> = d.cast.iter().take(6).map(|c| c.name.as_str()).collect();
-        out.push(("With", names.join(", ")));
-    }
+    out.extend(cast(d));
     out
 }
 

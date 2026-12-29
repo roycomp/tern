@@ -309,8 +309,10 @@ fn the_hero_s_buttons_play_and_open_what_the_library_has_and_say_what_it_hasn_t(
     // saying so; Details its screen
     press(&mut h, &[Key::Down, Key::Right]);
     h.tick(NOW);
-    h.tick(NOW + HERO_FOLLOWS_AFTER);
+    let (_, a) = h.tick(NOW + HERO_FOLLOWS_AFTER);
     assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(101));
+    // the hero asks its fuller details (its logo) as it comes to it
+    assert_eq!(a, vec![Action::AskExploreDetails(Kind::Films, 101)]);
     press(&mut h, &[Key::Up]);
     assert_eq!(h.focus, PLAY);
     assert!(press(&mut h, &[Key::Play]).is_empty());
@@ -320,8 +322,9 @@ fn the_hero_s_buttons_play_and_open_what_the_library_has_and_say_what_it_hasn_t(
             .as_ref()
             .is_some_and(|t| t.text == "Explored 101 isn't in your library")
     );
+    // on their way for the hero: not asked again for its screen
     let a = press(&mut h, &[Key::Right, Key::Select]);
-    assert_eq!(a, vec![Action::AskExploreDetails(Kind::Films, 101)]);
+    assert_eq!(a, vec![]);
     assert_eq!(h.explore_detail.as_ref().map(|d| d.item.tmdb_id), Some(101));
     press(&mut h, &[Key::Back]);
     assert!(h.explore_detail.is_none());
@@ -433,10 +436,11 @@ fn a_library_show_s_hero_plays_its_next_episode_and_details_opens_its_series() {
     // Play: the show's item, which the core plays from its next episode
     assert_eq!(played(&press(&mut h, &[Key::Select])), Some(ItemId(1001)));
     h.playing = None;
-    // Details: its seasons and episodes, as the TV tab opens them
+    // Details: the series' own screen, as on the TV tab
     let a = press(&mut h, &[Key::Right, Key::Select]);
     assert_eq!(a, vec![Action::AskEpisodes(lib::ShowId(1001))]);
     assert_eq!(h.show_open(), Some(lib::ShowId(1001)));
+    assert!(h.detail.as_ref().is_some_and(|d| d.series.is_some()));
     let a = press(&mut h, &[Key::Back]);
     assert_eq!(a, vec![Action::CloseEpisodes]);
     assert_eq!((h.focus, h.tab), (DETAILS, Tab::Explore));
@@ -460,6 +464,112 @@ fn a_library_show_s_hero_plays_its_next_episode_and_details_opens_its_series() {
         h.explore_detail.as_ref().and_then(|d| d.details.as_deref()),
     );
     assert_eq!(facts, "3 seasons  \u{b7}  2019\u{2013}2023");
+}
+
+/// What `actions` ask of titles not in the library.
+fn told(actions: &[Action]) -> Vec<u64> {
+    actions
+        .iter()
+        .filter_map(|a| {
+            if let Action::AskExploreDetails(_, tmdb) = a {
+                Some(*tmdb)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn details(logo: Option<u64>) -> Box<Details> {
+    Box::new(Details {
+        logo: logo.map(lib::PictureId),
+        ..Details::default()
+    })
+}
+
+#[test]
+fn the_hero_asks_each_title_s_details_once_it_has_settled_and_the_next_one_s() {
+    let mut h = on_explore(6);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(100));
+    let (_, a) = h.tick(NOW);
+    assert!(told(&a).is_empty(), "not settled yet");
+    let settled = NOW + HERO_FOLLOWS_AFTER;
+    assert!(h.next_deadline(NOW).is_some_and(|d| d <= settled));
+    let (_, a) = h.tick(settled);
+    let next = h.upcoming_explore_hero(0).expect("one comes next");
+    assert_eq!(told(&a), vec![100, next]);
+    // neither again while they are on their way, nor once they are here
+    let later = settled + Duration::from_secs(1);
+    assert!(told(&h.tick(later).1).is_empty());
+    assert!(h.explore_details_answered(Kind::Films, 100, Ok(details(Some(13)))));
+    // (the next one's is worth a frame: its logo is asked ahead)
+    assert!(h.explore_details_answered(Kind::Films, next, Ok(details(None))));
+    assert!(told(&h.tick(later).1).is_empty());
+    // the hero changes to it: only the one after it is asked
+    let at = NOW + h.hero_every();
+    h.tick(at);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(next));
+    let (_, a) = h.tick(at + HERO_FOLLOWS_AFTER);
+    let after = h.upcoming_explore_hero(0).expect("one comes next");
+    assert_eq!(told(&a), vec![after]);
+    // that one can't be had: nothing is said, and it isn't asked for ever
+    let failed = Err(ExploreError::Unreachable);
+    assert!(!h.explore_details_answered(Kind::Films, after, failed));
+    assert_eq!(h.toast, None);
+    assert!(told(&h.tick(at + HERO_FOLLOWS_AFTER * 2).1).is_empty());
+    // its own screen asks it anew; one kept opens with what is kept
+    h.explore.halves[0].hero = Some(after);
+    h.focus = DETAILS;
+    assert_eq!(told(&press(&mut h, &[Key::Select])), vec![after]);
+    press(&mut h, &[Key::Back]);
+    h.explore.halves[0].hero = Some(100);
+    assert!(told(&press(&mut h, &[Key::Select])).is_empty());
+    let logo = h.explore_detail.as_ref().and_then(|d| d.details.as_ref());
+    assert_eq!(logo.and_then(|d| d.logo), Some(lib::PictureId(13)));
+}
+
+#[test]
+fn a_held_key_over_the_posters_asks_none_of_the_titles_it_passes() {
+    let mut h = on_explore(30);
+    let mut asked = Vec::new();
+    press(&mut h, &[Key::Down, Key::Down, Key::Down]);
+    assert_eq!(h.focus, tile(explore::POPULAR, 0));
+    // Right held: a tile each 40 ms, a tick between
+    let mut t = NOW;
+    for _ in 0..20 {
+        t += Duration::from_millis(40);
+        h.key(Key::Right, true, t);
+        asked.extend(told(&h.tick(t).1));
+    }
+    assert_eq!(h.focus, tile(explore::POPULAR, 20));
+    // (the hero's, which shows all the while)
+    assert_eq!(asked, vec![100]);
+    // it stops: the hero follows, its details are asked, and only its
+    for _ in 0..20 {
+        t += Duration::from_millis(40);
+        asked.extend(told(&h.tick(t).1));
+    }
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(120));
+    assert_eq!(asked, vec![100, 120]);
+}
+
+#[test]
+fn titles_in_the_library_are_not_asked_and_the_answers_kept_are_the_last_ones() {
+    let mut h = on_explore(0);
+    h.explore_answered(ExploreList::Popular, answer(vec![film(100, Some(2))]));
+    h.tick(NOW);
+    let (_, a) = h.tick(NOW + HERO_FOLLOWS_AFTER);
+    assert!(told(&a).is_empty());
+    for t in 0..70 {
+        h.explore_details_answered(Kind::Films, t, Ok(details(Some(t))));
+    }
+    assert!(h.explore.told.of(Kind::Films, 5).is_none());
+    assert!(h.explore.told.of(Kind::Films, 6).is_some());
+    // a show's are its own
+    assert!(h.explore.told.of(Kind::Shows, 69).is_none());
+    // the artwork reset: what is kept may name pictures gone
+    h.artwork_reset(1, NOW);
+    assert!(h.explore.told.of(Kind::Films, 69).is_none());
 }
 
 #[test]

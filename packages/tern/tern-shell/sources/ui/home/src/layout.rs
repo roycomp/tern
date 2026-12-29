@@ -1593,6 +1593,22 @@ pub(crate) struct Words<'a> {
     pub facts: String,
     pub ratings: Option<&'a lib::Ratings>,
     pub overview: Option<&'a str>,
+    /// The hero's facts and overview where they aren't its screen's (an episode's, its
+    /// series' screen saying the show's): they give way as the words grow.
+    pub card: Option<(String, Option<&'a str>)>,
+    /// What was said before the title's fuller details came, while they come in.
+    pub before: Option<Before<'a>>,
+}
+
+/// A title's words before its fuller details came (an Explore title's not in the library:
+/// what the list carried), which those take the place of in a short fade.
+pub(crate) struct Before<'a> {
+    pub facts: String,
+    pub ratings: Option<&'a lib::Ratings>,
+    /// It had an overview then: the same as now, so it stays; else it comes in too.
+    pub overview: bool,
+    /// How far the details' have come in (0 to 1).
+    pub told: f32,
 }
 
 impl<'a> Words<'a> {
@@ -1604,8 +1620,42 @@ impl<'a> Words<'a> {
             facts: words::hero_facts(item),
             ratings: item.ratings(),
             overview: words::overview(item),
+            card: None,
+            before: None,
         }
     }
+}
+
+/// What a shelf's hero says of `item`: of an episode standing for a series that waits for
+/// its next one, that one's number and name and the show's overview (nothing of the
+/// episode watched).
+fn shelf_words<'a>(home: &Home, item: &'a lib::Item) -> Words<'a> {
+    let mut w = Words::of(item);
+    if let Some(a) = home.awaited(item) {
+        w.facts = words::hero_facts(&words::awaited_face(item, a));
+        w.overview = item
+            .show_details
+            .as_deref()
+            .and_then(|d| d.overview.as_deref())
+            .filter(|o| !o.trim().is_empty());
+    }
+    w
+}
+
+/// What a series' screen says of its show `item`, the hero's words for the episode it was
+/// opened from giving way to them as it opens (and coming back as it goes).
+pub(crate) fn series_words<'a>(home: &'a Home, item: &'a lib::Item) -> Words<'a> {
+    let mut w = explore::film_words(home, item);
+    if let Some(h) = home
+        .hero()
+        .filter(|h| h.show.is_some() && h.show == item.show)
+    {
+        let hero = shelf_words(home, h);
+        if hero.facts != w.facts || hero.overview != w.overview {
+            w.card = Some((hero.facts, hero.overview));
+        }
+    }
+    w
 }
 
 /// A title's words at opacity `a`, `dy` below the hero's place: its logo (else its title in
@@ -1648,11 +1698,10 @@ pub(crate) fn grown_text(
         return 0.0;
     }
     let grow = grow.clamp(0.0, 1.0);
+    let whole_a = a;
     // the haze goes under everything of the words: its size is known once they are laid
     // out, so its place in the layer is kept
     let haze_at = layer.shapes.len();
-    // the words' right edge on the card and on the screen (the haze's, `grow` between)
-    let mut right = MARGIN;
     let logo = w.logo;
     let shown = match logo {
         Some(id) => picture(
@@ -1667,10 +1716,11 @@ pub(crate) fn grown_text(
         ),
         None => 0.0,
     };
+    let title = fonts.fit(Face::Title, &w.title, 1300.0);
+    let title_w = fonts.measure(Face::Title, &title);
     if shown < 0.99 {
-        let title = fonts.fit(Face::Title, &w.title, 1300.0);
         let ink = scale(WHITE, a * (1.0 - shown));
-        let tw = text(
+        text(
             layer,
             fonts,
             Face::Title,
@@ -1679,11 +1729,10 @@ pub(crate) fn grown_text(
             HERO_TITLE + dy,
             ink,
         );
-        right = right.max(MARGIN + tw);
     }
-    if logo.is_some() {
-        right = right.max(MARGIN + LOGO[2]);
-    }
+    // the words' right edge on the card and on the screen (the haze's, `grow` between): the
+    // logo's place in the title's as it comes in
+    let right = MARGIN + title_w + (LOGO[2] - title_w) * shown;
     let (mut card_right, mut page_right) = (right, right);
     // the facts, then the ratings on the same line
     // (on a film's screen the content's whole width: the hero's line, cut, cross-fading
@@ -1691,18 +1740,29 @@ pub(crate) fn grown_text(
     let rated = w.ratings.filter(|r| !r.is_empty());
     let rw = rated.map_or(0.0, |r| ratings_width(fonts, r, Face::Body));
     let lead = if rw > 0.0 { rw + RATINGS_LEAD } else { 0.0 };
-    let fit = |width: f32| fonts.fit(Face::Body, &w.facts, (width - lead).max(200.0));
-    let (card, page) = (fit(FACTS_W), fit(VIEW_W - 2.0 * MARGIN));
-    let both = if card == page || grow <= 0.0 {
-        [(card.clone(), 1.0), (String::new(), 0.0)]
+    let fit = |facts: &str, width: f32| fonts.fit(Face::Body, facts, (width - lead).max(200.0));
+    let on_card = w.card.as_ref().map_or(w.facts.as_str(), |c| c.0.as_str());
+    let (card, page) = (fit(on_card, FACTS_W), fit(&w.facts, VIEW_W - 2.0 * MARGIN));
+    let before = w.before.as_ref().filter(|b| b.told < 1.0);
+    let told = before.map_or(1.0, |b| b.told.clamp(0.0, 1.0));
+    let was = before.map(|b| fit(&b.facts, FACTS_W));
+    let mut lines_of = if card == page || grow <= 0.0 {
+        vec![(&card, told)]
     } else if grow >= 1.0 {
-        [(page.clone(), 1.0), (String::new(), 0.0)]
+        vec![(&page, told)]
     } else {
-        [(card.clone(), 1.0 - grow), (page.clone(), grow)]
+        vec![(&card, (1.0 - grow) * told), (&page, grow * told)]
     };
+    if let Some(was) = &was {
+        match lines_of.as_mut_slice() {
+            // nothing more is known of it: the line stays
+            [(only, ink)] if *only == was => *ink = 1.0,
+            _ => lines_of.push((was, 1.0 - told)),
+        }
+    }
     let mut fw = 0.0;
-    for (facts, ink) in &both {
-        if *ink <= 0.0 {
+    for (facts, ink) in lines_of {
+        if ink <= 0.0 {
             continue;
         }
         let tw = text(
@@ -1717,7 +1777,8 @@ pub(crate) fn grown_text(
         fw += tw * ink;
     }
     // a line's right end with the ratings after it
-    let ends = |tw: f32| {
+    let ends = |facts: &str| {
+        let tw = fonts.measure(Face::Body, facts);
         let x = if tw > 0.0 {
             MARGIN + tw + RATINGS_LEAD
         } else {
@@ -1725,14 +1786,30 @@ pub(crate) fn grown_text(
         };
         if rated.is_some() { x + rw } else { MARGIN + tw }
     };
-    card_right = card_right.max(ends(fonts.measure(Face::Body, &card)));
-    page_right = page_right.max(ends(fonts.measure(Face::Body, &page)));
+    let from = was.as_deref().map(ends);
+    let end = |facts: &str| {
+        let to = ends(facts);
+        from.map_or(to, |from| from + (to - from) * told)
+    };
+    card_right = card_right.max(end(&card));
+    page_right = page_right.max(end(&page));
+    let x = if fw > 0.0 {
+        MARGIN + fw + RATINGS_LEAD
+    } else {
+        MARGIN
+    };
+    // the list's scores give way to the details' where the two differ
+    let rated_before = match before {
+        Some(b) => b.ratings.filter(|r| !r.is_empty()),
+        None => rated,
+    };
+    let changed = rated_before != rated;
+    if let Some(r) = rated_before.filter(|_| changed) {
+        let a = a * (1.0 - told);
+        ratings(layer, fonts, r, mono, Face::Body, x, HERO_FACTS + dy, a);
+    }
     if let Some(r) = rated {
-        let x = if fw > 0.0 {
-            MARGIN + fw + RATINGS_LEAD
-        } else {
-            MARGIN
-        };
+        let a = if changed { a * told } else { a };
         ratings(layer, fonts, r, mono, Face::Body, x, HERO_FACTS + dy, a);
     }
     let widest = |ls: &[String]| {
@@ -1742,10 +1819,20 @@ pub(crate) fn grown_text(
     };
     let mut foot = HERO_FACTS;
     let mut lower = 0.0;
-    match w.overview {
-        Some(o) if grow > 0.0 => {
-            let was = fonts.wrap(Face::Body, o, OVERVIEW_W, lines);
-            let (whole, cut) = detail::plot_lines(fonts, o);
+    // the hero's lines of the overview, and the screen's; one that came with the details
+    // fades in with them
+    let on_card = w.card.as_ref().map_or(w.overview, |c| c.1);
+    let a = if before.is_some_and(|b| !b.overview) {
+        a * told
+    } else {
+        a
+    };
+    let was = on_card.map_or_else(Vec::new, |o| fonts.wrap(Face::Body, o, OVERVIEW_W, lines));
+    match on_card.or(w.overview) {
+        Some(_) if grow > 0.0 => {
+            let (whole, cut) = w
+                .overview
+                .map_or_else(|| (Vec::new(), false), |o| detail::plot_lines(fonts, o));
             card_right = card_right.max(widest(&was));
             page_right = page_right.max(widest(&whole));
             let open = was.len() as f32 + (whole.len() as f32 - was.len() as f32) * grow;
@@ -1753,8 +1840,11 @@ pub(crate) fn grown_text(
             // the hero's lines the whole (wider) doesn't have, going
             for (n, had) in was.iter().enumerate().skip(whole.len()) {
                 let y = HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE;
-                let ink = grey(1.0, 0.68 * a * (1.0 - smooth(0.0, 0.5, grow)));
-                text(layer, fonts, Face::Body, had, MARGIN, y, ink);
+                let going = 1.0 - smooth(0.0, 0.5, grow);
+                if going > 0.0 {
+                    let ink = grey(1.0, 0.68 * a * going);
+                    text(layer, fonts, Face::Body, had, MARGIN, y, ink);
+                }
             }
             for (n, l) in whole.iter().enumerate() {
                 let y = HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE;
@@ -1776,15 +1866,10 @@ pub(crate) fn grown_text(
                         } else {
                             (1.0 - smooth(0.0, 0.5, grow), smooth(0.5, 1.0, grow))
                         };
-                        text(
-                            layer,
-                            fonts,
-                            Face::Body,
-                            had,
-                            MARGIN,
-                            y,
-                            grey(1.0, 0.68 * a * out),
-                        );
+                        if out > 0.0 {
+                            let ink = grey(1.0, 0.68 * a * out);
+                            text(layer, fonts, Face::Body, had, MARGIN, y, ink);
+                        }
                         come
                     }
                     None => (open - n as f32).clamp(0.0, 1.0),
@@ -1804,8 +1889,7 @@ pub(crate) fn grown_text(
             foot = HERO_OVERVIEW + (open.max(1.0) - 1.0) * OVERVIEW_LINE;
             lower = (open - lines as f32).max(0.0) * OVERVIEW_LINE;
         }
-        Some(o) => {
-            let was = fonts.wrap(Face::Body, o, OVERVIEW_W, lines);
+        Some(_) => {
             card_right = card_right.max(widest(&was));
             for (n, l) in was.iter().enumerate() {
                 foot = HERO_OVERVIEW + n as f32 * OVERVIEW_LINE;
@@ -1823,15 +1907,12 @@ pub(crate) fn grown_text(
         None => {}
     }
     let right = card_right + (page_right - card_right) * grow;
-    // from the logo's place (the title's top, without one) to the last line's descenders
-    let top = if logo.is_some() {
-        LOGO[1]
-    } else {
-        HERO_TITLE - fonts.metrics(Face::Title).ascent
-    };
+    // from the title's top (the logo's place, as it comes in) to the last line's descenders
+    let title_top = HERO_TITLE - fonts.metrics(Face::Title).ascent;
+    let top = title_top + (LOGO[1] - title_top) * shown;
     let foot = foot + fonts.metrics(Face::Body).descent;
     let block = [MARGIN, top + dy, right - MARGIN, foot - top];
-    layer.shapes.insert(haze_at, haze(block, a));
+    layer.shapes.insert(haze_at, haze(block, whole_a));
     lower
 }
 
@@ -1866,29 +1947,31 @@ pub(crate) struct HeroShows<'a> {
 pub(crate) enum Row {
     /// Play (its word) and Details.
     Play(&'static str),
+    /// A series' waiting for its next episode: Play greyed (there is nothing to play),
+    /// Details, and when the episode comes.
+    Waits(String),
     /// A title's not in the library: where its request stands.
     Ask(explore::TitleRow),
 }
 
 /// A title's screen that holds the hero's cluster as it morphs (opened by the hero's
-/// Details, or going back to it), by what it does with the cluster: a film's carries it to
-/// its top half, its overview opening and its Details becoming Options; an Explore title's
-/// the same (its row is the hero's own); a show's lifts it out of
-/// the frame's top as it fades, the episodes coming up under it.
+/// Details, or going back to it), by what it does with the cluster, which it carries to its
+/// top half, its overview opening: a film's Details becomes Options; a series' too, Episodes
+/// coming beside it; an Explore title's row is the hero's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Held {
     Film,
+    Series,
     Title,
-    Show,
 }
 
 impl Held {
     /// What `t` does with the hero's cluster.
     pub(crate) fn of(t: &TitleScreen) -> Held {
         match t {
+            TitleScreen::Film(d) if d.series.is_some() => Held::Series,
             TitleScreen::Film(_) => Held::Film,
             TitleScreen::Title(_) => Held::Title,
-            TitleScreen::Show(_) => Held::Show,
         }
     }
 }
@@ -1897,12 +1980,6 @@ impl Held {
 /// the way: gone over the first third (the pane says it).
 pub(crate) fn go_out(p: f32) -> f32 {
     1.0 - smooth(0.0, 0.35, p)
-}
-
-/// How much of the hero's cluster shows as a show's screen held from it is `p` open: it
-/// fades out as it lifts.
-pub(crate) fn lifted(p: f32) -> f32 {
-    1.0 - smooth(0.0, 0.7, p)
 }
 
 /// The hero (its words cross-fading from the one before as it changes; Play, or Resume, and
@@ -1919,13 +1996,10 @@ fn hero(
     mono: bool,
     held: Option<(Held, f32)>,
 ) {
-    let (s0, g0) = (layer.shapes.len(), layer.glyphs.len());
     let held = held.filter(|(_, p)| *p > 0.0);
-    // a film's screen and an Explore title's carry the cluster to their top half, its
-    // overview opening; a show's lifts it away
+    // a title's screen carries the cluster to its top half, its overview opening
     let (grow, dy) = match held {
-        Some((Held::Film | Held::Title, p)) => (p, dy + (detail::REST_DY - dy) * p),
-        Some((Held::Show, p)) => (0.0, dy + (detail::REST_DY - dy) * p),
+        Some((_, p)) => (p, dy + (detail::REST_DY - dy) * p),
         None => (0.0, dy),
     };
     let mut lower = 0.0;
@@ -1968,24 +2042,26 @@ fn hero(
         None => (&shows.row, 1.0),
     };
     let by = HERO_BUTTONS + dy + lower;
-    match row {
+    let bubbles = match row {
+        Row::Play(play) => Some((*play, None)),
+        Row::Waits(line) => Some((crate::home::CONTINUE, Some(line.as_str()))),
+        Row::Ask(r) => {
+            explore::title_row(layer, fonts, view, r, by, grow);
+            None
+        }
+    };
+    if let Some((play, waits)) = bubbles {
         // Details: Options becoming Details again as a film's screen closes into the card
-        Row::Play(play) => hero_buttons(
-            layer,
-            fonts,
-            view,
+        let b = Bubbles {
             play,
-            by,
-            grow,
-            picker_on(view, PickerAt::Hero).is_some(),
-        ),
-        Row::Ask(r) => explore::title_row(layer, fonts, view, r, by, grow),
+            waits,
+            series: matches!(held, Some((Held::Series, _))),
+            unfolded: picker_on(view, PickerAt::Hero).is_some(),
+        };
+        hero_buttons(layer, fonts, view, &b, by, grow);
     }
     if a < 1.0 {
         dim_since(layer, b0, c0, a);
-    }
-    if let Some((Held::Show, p)) = held {
-        dim_since(layer, s0, g0, lifted(p));
     }
 }
 
@@ -2007,15 +2083,27 @@ pub(crate) fn hero_layer(
             let item = home.hero()?;
             let was = row_item(c, view.hero_was[k]).filter(|w| w.id != item.id);
             let upcoming = row_item(c, home.upcoming_hero(k));
+            // a series' screen going back into it: the show's words becoming these
+            let page = view.held_closing().and_then(|(t, _)| match t {
+                TitleScreen::Film(d) if d.series.is_some() => Some(&d.item),
+                TitleScreen::Film(_) | TitleScreen::Title(_) => None,
+            });
+            let now = match page.filter(|p| p.show == item.show) {
+                Some(p) => series_words(home, p),
+                None => shelf_words(home, item),
+            };
             let shows = HeroShows {
-                now: Words::of(item),
-                was: was.map(Words::of),
+                now,
+                was: was.map(|w| shelf_words(home, w)),
                 mix: view.hero_mix[k].value.clamp(0.0, 1.0),
                 upcoming_logo: upcoming
                     .and_then(|u| u.artwork.as_deref())
                     .and_then(|w| w.logo),
-                row: Row::Play(home.hero_play().map_or(crate::home::PLAY, |(w, _)| w)),
-                row_was: None,
+                row: library_row(home, item),
+                // its bubbles change with it where the one before had others
+                row_was: was
+                    .map(|w| library_row(home, w))
+                    .filter(|w| matches!(w, Row::Waits(_)) || home.awaited(item).is_some()),
             };
             (shows, FADE)
         }
@@ -2079,6 +2167,15 @@ pub(crate) fn held_closing(view: &View) -> Option<(Held, f32)> {
     view.held_closing().map(|(t, p)| (Held::of(t), p))
 }
 
+/// The bubbles under the words of a title in the library on the hero: Play with its word,
+/// or greyed for a series that waits for its next episode, and when that comes.
+pub(crate) fn library_row(home: &Home, item: &lib::Item) -> Row {
+    match home.waits(item) {
+        Some(line) => Row::Waits(line),
+        None => Row::Play(home.play_of(item).0),
+    }
+}
+
 /// The hero's Play button's word: Resume for an item in progress.
 pub(crate) fn play_word(item: Option<&lib::Item>) -> &'static str {
     match item {
@@ -2093,33 +2190,62 @@ fn lit(view: &View, b: HeroButton) -> f32 {
     view.hero[b.index()].value
 }
 
-/// The two buttons of a title in the library, their top at `by`: Play (its word `play`;
-/// left out when `unfolded`, the film's versions drawing it as they unfold from it) and
-/// Details, `p` of the way to the Options it is on its film's details.
-fn hero_buttons(
-    layer: &mut Layer,
-    fonts: &Fonts,
-    view: &View,
-    play: &str,
-    by: f32,
-    p: f32,
-    unfolded: bool,
-) {
-    let w = if unfolded {
-        versions::play_width(fonts, play)
+/// The bubbles of a title in the library: Play and Details, a series' screen's Episodes.
+pub(crate) struct Bubbles<'a> {
+    /// Play's word.
+    pub play: &'a str,
+    /// A series waiting for its next episode: Play is greyed, and this says when that comes.
+    pub waits: Option<&'a str>,
+    /// A series' screen has Episodes too, there as far as the screen is open.
+    pub series: bool,
+    /// The film's versions draw Play, as they unfold from it: it is left out here.
+    pub unfolded: bool,
+}
+
+/// The bubbles of a title in the library, their top at `by`: Play, Details, `p` of the way
+/// to the Options it is on the title's screen, Episodes beside it on a series'; then, in a
+/// dark capsule, when the next episode of a series that waits for it comes.
+fn hero_buttons(layer: &mut Layer, fonts: &Fonts, view: &View, b: &Bubbles, by: f32, p: f32) {
+    let w = if b.unfolded {
+        versions::play_width(fonts, b.play)
     } else {
         let on = lit(view, HeroButton::Play);
-        button(layer, fonts, Some(Icon::Play), play, MARGIN, by, on)
+        let ink = if b.waits.is_some() { DIMMED } else { 1.0 };
+        button_ink(layer, fonts, Some(Icon::Play), b.play, MARGIN, by, on, ink)
     };
-    morph_button(
+    let x = MARGIN + w + BUTTON_GAP;
+    let on = lit(view, HeroButton::Details);
+    let mut x = x + morph_button(layer, fonts, DETAILS, OPTIONS, x, by, on, p) + BUTTON_GAP;
+    if b.series && p > 0.0 {
+        let (s0, g0) = (layer.shapes.len(), layer.glyphs.len());
+        let on = lit(view, HeroButton::More);
+        let w = button(layer, fonts, None, EPISODES, x, by, on);
+        dim_since(layer, s0, g0, p.min(1.0));
+        x += (w + BUTTON_GAP) * p.min(1.0);
+    }
+    if let Some(line) = b.waits {
+        said(layer, fonts, line, x, by);
+    }
+}
+
+/// A dark capsule beside the bubbles, their top at `by`, saying something of the title: no
+/// button, and it never has the focus.
+pub(crate) fn said(layer: &mut Layer, fonts: &Fonts, words: &str, x: f32, by: f32) {
+    let w = fonts.measure(Face::Label, words) + 48.0;
+    let h = 52.0;
+    let y = by + (BUTTON_H - h) * 0.5;
+    layer
+        .shapes
+        .push(Shape::new(Kind::Fill, x, y, w, h, h * 0.5).color(grey(0.0, 0.5)));
+    let base = y + h * 0.5 + 9.0;
+    text(
         layer,
         fonts,
-        DETAILS,
-        OPTIONS,
-        MARGIN + w + BUTTON_GAP,
-        by,
-        lit(view, HeroButton::Details),
-        p,
+        Face::Label,
+        words,
+        x + 24.0,
+        base,
+        grey(1.0, 0.9),
     );
 }
 
@@ -2147,6 +2273,8 @@ pub(crate) fn hero_picker(fonts: &Fonts, view: &View) -> Vec<Layer> {
 /// The hero's second button, and what it becomes on its film's screen.
 pub(crate) const DETAILS: &str = "Details";
 pub(crate) const OPTIONS: &str = "Options";
+/// A series' screen's third: its seasons and episodes.
+pub(crate) const EPISODES: &str = "Episodes";
 /// The hero's cluster's layer, held through a change to its film's screen (`crate::view`):
 /// the screen coming in draws it, the one going out doesn't.
 pub(crate) const HERO_HOLD: u8 = 2;
@@ -2464,14 +2592,17 @@ fn shelf(
         let draw = |layer: &mut Layer, col: usize, x: f32, faded: bool| {
             let f = view.tile((k, r, col));
             let tagged = tag && col < lead;
-            // a series' tile: its poster and name, not the episode it stands for
-            let series;
-            let item = if tag && !tagged {
-                series = series_face(&row.items[col]);
-                &series
+            // a series' tile: its poster and name, not the episode it stands for; one that
+            // waits for its next episode says that one, with no mark of the one watched
+            let own = &row.items[col];
+            let face = if tag && !tagged {
+                Some(series_face(own))
             } else {
-                &row.items[col]
+                home.awaited(own)
+                    .filter(|_| tagged)
+                    .map(|a| words::awaited_face(own, a))
             };
+            let item = face.as_ref().unwrap_or(own);
             row_tile(layer, fonts, art, item, row.span, tagged, x, ty, f);
             if faded {
                 fade(layer, x, ty, tw, tile_size(row.span).1);
@@ -2800,9 +2931,9 @@ pub fn scene_with(
     let slide = film_slide(view);
     let d = if slide.is_some() { 0.0 } else { d };
     content.alpha = (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d) * (1.0 - c);
-    // the content slides up a little as it comes in (a tab, Explore's half: not its switch,
-    // which stays under the quad-bar), and with the page's scroll
-    let shift = 24.0 * (1.0 - view.content.value) - view.page.value;
+    // the content moves with the page's scroll; Explore's half slides up a little as it
+    // comes in too (not its switch, which stays under the quad-bar). A tab only fades
+    let shift = -view.page.value;
     let half_shift = if home.tab == Tab::Explore {
         24.0 * (1.0 - view.half_in.value)
     } else {
@@ -2865,7 +2996,7 @@ pub fn scene_with(
         (None, None) => match view.sliding_out() {
             Some((TitleScreen::Film(v), _)) => backdrop_of(Some(&v.item)),
             Some((TitleScreen::Title(v), _)) => v.item.backdrop,
-            Some((TitleScreen::Show(_), _)) | None => None,
+            None => None,
         },
     };
     if let Some(id) = own {
@@ -2917,7 +3048,6 @@ pub fn scene_with(
             TitleScreen::Title(v) => {
                 explore::title_screen(fonts, home, view, art, v, p, 1.0, cluster, 0.0)
             }
-            TitleScreen::Show(v) => show::screen(fonts, home, view, art, v, p, 1.0, false),
         });
     }
     // the wizard over everything: Home fades out beneath it, its bar too (and under a

@@ -8,9 +8,9 @@ use std::time::Duration;
 use tern_api::fake::FakeCore;
 use tern_api::input::Key;
 use tern_api::library::{
-    ArrSeason, Artwork, Details, Explore, ExploreItem, ExploreList, Item, ItemId, Kind,
-    LibraryError, LibraryEvent, LibraryRequest, NotYet, PictureId, QueryId, RatingSource, Ratings,
-    Row, Score, Season, ShowEpisodes, Title, UserState, Version,
+    ArrSeason, Artwork, Awaited, Date, Details, Explore, ExploreItem, ExploreList, Item, ItemId,
+    Kind, LibraryError, LibraryEvent, LibraryRequest, MatchState, NotYet, PictureId, QueryId,
+    RatingSource, Ratings, Row, Score, Season, ShowEpisodes, ShowId, Title, UserState, Version,
 };
 use tern_api::{CoreEvent, Request};
 
@@ -35,6 +35,86 @@ pub fn films(from: u64, n: usize) -> Vec<Item> {
             show_details: None,
         })
         .collect()
+}
+
+/// Episode `n` of season 1 of the made-up show `show` ("Show 7"), its id `id`, matched: its
+/// own title and overview, its show's.
+pub fn episode(id: u64, show: u64, n: u16) -> Item {
+    let mut i = films(id, 1).remove(0);
+    i.title = Title::Episode {
+        show: format!("Show {show}"),
+        season: Some(1),
+        episodes: vec![n],
+        hint: None,
+        aired: None,
+    };
+    i.year = None;
+    i.show = Some(ShowId(show));
+    i.matched = MatchState::Matched;
+    i.details = Some(Box::new(Details {
+        title: format!("Part {n}"),
+        overview: Some(format!("What happens in part {n}.")),
+        runtime: Some(Duration::from_secs(48 * 60)),
+        ..Details::default()
+    }));
+    i.show_details = Some(Box::new(show_details(show)));
+    i
+}
+
+/// What TMDB says of the made-up show `show`.
+fn show_details(show: u64) -> Details {
+    Details {
+        title: format!("Show {show}"),
+        year: Some(2024),
+        overview: Some("What the series is about.".to_string()),
+        genres: vec!["Drama".to_string()],
+        creators: vec!["Ada Quill".to_string()],
+        tmdb_id: Some(9_000 + show),
+        ..Details::default()
+    }
+}
+
+/// The made-up show `show`'s own item, its id `id`, and its answer: one season of `n`
+/// episodes, ids from `id + 1`, the first `seen` of them watched.
+pub fn show_with(id: u64, show: u64, n: u16, seen: u16) -> (Item, Vec<Season>) {
+    let mut own = episode(id, show, 1);
+    own.title = Title::Show {
+        name: format!("Show {show}"),
+        episodes: u32::from(n),
+        seasons: 1,
+    };
+    own.details = own.show_details.take();
+    let episodes = (1..=n)
+        .map(|e| {
+            let mut i = episode(id + u64::from(e), show, e);
+            i.state.watched = e <= seen;
+            i
+        })
+        .collect();
+    let season = Season {
+        number: Some(1),
+        name: None,
+        poster: None,
+        episodes,
+    };
+    (own, vec![season])
+}
+
+/// Episode 2 of the made-up show `show`, watched, as the core's Continue gives it while the
+/// show waits for its episode 3, "Part 3", on `date` (at `at`, if Sonarr said).
+pub fn waiting(id: u64, show: u64, date: Date, at: Option<u64>) -> Item {
+    let mut i = episode(id, show, 2);
+    i.state.watched = true;
+    if let Some(d) = i.show_details.as_mut() {
+        d.awaited = Some(Box::new(Awaited {
+            season: 1,
+            episode: 3,
+            name: Some("Part 3".to_string()),
+            date,
+            at,
+        }));
+    }
+    i
 }
 
 /// The same films, each stopped `mins` minutes in, of two hours.

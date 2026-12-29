@@ -1253,9 +1253,10 @@ impl Front {
             self.dirty = true;
         }
         // the clock's minute changed: drawn where it shows (Home's bar, the player's overlay)
-        let wall = self.clock.seconds_of_day();
-        if self.home.set_wall(wall) && (self.home.playing.is_none() || self.home.player_shows(now))
-        {
+        // and with it the day, which says when a series' next episode comes
+        let (wall, today) = self.clock.now().unzip();
+        let moved = self.home.set_today(today) | self.home.set_wall(wall);
+        if moved && (self.home.playing.is_none() || self.home.player_shows(now)) {
             self.dirty = true;
         }
         self.library.tick(now);

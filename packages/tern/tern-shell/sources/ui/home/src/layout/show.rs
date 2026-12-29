@@ -78,57 +78,21 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     if let Some(choose) = &v.art {
         return chooser(fonts, &v.item, choose, art, a);
     }
-    let p = view.openness(true);
-    let mut out = screen(fonts, home, view, art, v, p, a, true);
-    // opened by a hero's Details: the hero's cluster lifts away as the episodes come up
-    if v.from_hero
-        && p < 1.0
-        && let Some(h) = super::hero_layer(fonts, home, view, art, Some((super::Held::Show, p)))
-    {
-        out.push(h);
-    }
-    out
+    screen(fonts, home, view, art, v, a)
 }
 
-/// How far below its place the show's list starts as its screen opens from a hero (below the
-/// frame's foot, its shadow too), `p` of the way open.
-fn list_drop(p: f32) -> f32 {
-    (VIEW_H + 60.0 - LIST_TOP) * (1.0 - p.clamp(0.0, 1.0))
-}
-
-/// `l` moved down by `by` (its words on whole pixels).
-fn drop_layer(l: &mut Layer, by: f32) {
-    if by == 0.0 {
-        return;
-    }
-    for x in &mut l.shapes {
-        x.y += by;
-    }
-    for g in &mut l.glyphs {
-        g.y = (g.y + by).round();
-    }
-}
-
-/// A show's screen `v`, `p` of the way open (opened by a hero's Details: its episodes, or
-/// what stands for them, come up from below the frame, [`Layer::rises`]; at rest 1), at
-/// opacity `a`; with its bar of seasons, its bubbles and menus when `whole` (going back,
-/// `crate::view::View::closing`, only what rises is drawn: the rest fades out with the frame
-/// it was in).
-#[allow(clippy::too_many_arguments)]
-pub fn screen(
+/// A show's screen `v` at opacity `a`: its bar of seasons, its bubbles and menus, its
+/// episodes (or what stands for them).
+fn screen(
     fonts: &Fonts,
     home: &Home,
     view: &View,
     art: Art,
     v: &crate::show::ShowView,
-    p: f32,
     a: f32,
-    whole: bool,
 ) -> Vec<Layer> {
-    let drop = list_drop(p);
     let mut head = Layer {
         alpha: a,
-        rises: true,
         ..Layer::new()
     };
     let notice = match &v.loading {
@@ -165,7 +129,6 @@ pub fn screen(
             LIST_TOP + 86.0,
             grey(1.0, 0.72),
         );
-        drop_layer(&mut head, drop);
         return vec![head];
     }
     // the series' Options bubble and the bar of seasons beside it, where Home's bars were
@@ -189,7 +152,6 @@ pub fn screen(
     let mut list = Layer {
         alpha: a,
         fade: Some(FADE),
-        rises: true,
         ..Layer::new()
     };
     let scroll = view.show_list.value;
@@ -211,11 +173,7 @@ pub fn screen(
     {
         episode(&mut list, fonts, art, item, y, f);
     }
-    drop_layer(&mut list, drop);
-    if !whole {
-        return vec![list];
-    }
-    // the list's bar, beside it (it stays where it is as the list comes up)
+    // the list's bar, beside it
     let e = extent(v.episodes().len());
     bar(
         &mut seasons.shapes,

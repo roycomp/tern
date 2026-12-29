@@ -1093,6 +1093,24 @@ fn show_details() -> Details {
         runtime: Some(Duration::from_secs(48 * 60)),
         genres: vec!["Drama".to_string(), "Comedy".to_string()],
         certification: Some("12".to_string()),
+        creators: vec!["Petra Vale".to_string(), "Anselm Rook".to_string()],
+        cast: [
+            "Marguerite Okonkwo-Hale",
+            "Tomas Lindqvist-Arai",
+            "Ines Calder",
+            "Joon Whitlock",
+        ]
+        .map(|name| lib::CastMember {
+            name: name.to_string(),
+            character: None,
+            profile: None,
+        })
+        .to_vec(),
+        date: Some(Date {
+            year: 2021,
+            month: 4,
+            day: 1,
+        }),
         ..Details::default()
     }
 }
@@ -1164,9 +1182,10 @@ fn art_show() -> Item {
 
 /// The show open answered with its own item and its seasons, as the core answers `Episodes`.
 fn answer_show(home: &mut Home) {
-    let item = home
-        .show
-        .as_ref()
+    let open = home.show.as_ref();
+    let page = home.detail.as_ref().and_then(|d| d.series.as_deref());
+    let item = open
+        .or(page)
         .and_then(|v| v.own().cloned())
         .unwrap_or_else(art_show);
     let seasons = art_seasons();
@@ -2745,8 +2764,7 @@ fn openness(home: &Home, view: &View, place: SlideShot) -> f32 {
         return p;
     }
     let open = home.detail.as_ref().map(|d| d.open).unwrap_or(false)
-        || home.explore_detail.as_ref().is_some_and(|d| d.open)
-        || home.show.is_some();
+        || home.explore_detail.as_ref().is_some_and(|d| d.open);
     view.openness(open)
 }
 
@@ -2791,7 +2809,7 @@ fn slide(
         people(details);
     }
     read_file(home);
-    if home.show.is_some() {
+    if home.show_open().is_some() {
         answer_show(home);
     }
     if place == SlideShot::Collection {

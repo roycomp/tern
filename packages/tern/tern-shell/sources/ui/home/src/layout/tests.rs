@@ -215,6 +215,7 @@ mod bubbles;
 mod chapters;
 mod explore_hero;
 mod online;
+mod series;
 
 /// White fills a bar's part done is drawn with, by width.
 fn fills(s: &Scene) -> Vec<f32> {

@@ -2,13 +2,12 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! What moves on screen, apart from what Home decided: a spring for each value that glides
-//! (a bar item widening, the focus's glow, a row's and the page's scroll, a tab's content
-//! coming in, a menu, a message, the player's overlay, bar and lists, the folder browser's
-//! grid, a shelf's full list and its sort chooser, a show's episodes and its season chooser,
-//! the hero's change from one title to the next, and a change of screen).
-//! [`View::sync`] gives them their targets
-//! from Home after each change; [`View::step`] moves them to a frame's time. Home redraws
-//! while any of them moves ([`View::animating`]) and not at all once they rest.
+//! (a bar item widening, the focus's glow, a row's and the page's scroll, a menu, a message,
+//! the player's overlay, bar and lists, the folder browser's grid, a shelf's full list and its
+//! sort chooser, a show's episodes and its season chooser, the hero's change from one title to
+//! the next, and a change of screen). [`View::sync`] gives them their targets from Home after
+//! each change; [`View::step`] moves them to a frame's time. Home redraws while any of them
+//! moves ([`View::animating`]) and not at all once they rest.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -412,10 +411,10 @@ impl WizSprings {
     }
 }
 
-/// Which way a title's screen (a film's, a title's not in the library, a show's: the
+/// Which way a title's screen (a film's or a series', a title's not in the library: the
 /// screens that open in place, [`TitleScreen`]) and what it was opened from change into each
 /// other: its cluster slides between the hero's place and its top part, the screen's lower
-/// part (a film's information, a show's episodes) comes up from below the frame or goes
+/// part (its information) comes up from below the frame or goes
 /// back down out of it, on the hero's spring. Opened by a hero's Details the hero's cluster
 /// is held ([`View::morph_held`]): it moves, and its Details morphs into Options; opened
 /// from a tile, the cluster fades in as it rises.
@@ -449,9 +448,9 @@ impl Morph {
 /// (Back from it).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TitleScreen {
+    /// A film's, or a series' ([`crate::detail::DetailView::series`]).
     Film(Box<crate::detail::DetailView>),
     Title(Box<crate::explore::ExploreDetail>),
-    Show(Box<crate::show::ShowView>),
 }
 
 impl TitleScreen {
@@ -462,8 +461,7 @@ impl TitleScreen {
             (TitleScreen::Title(e), Screen::ExploreDetail) => {
                 home.explore_detail.as_ref() == Some(e.as_ref())
             }
-            (TitleScreen::Show(v), Screen::Show) => home.show.as_ref() == Some(v.as_ref()),
-            (TitleScreen::Film(_) | TitleScreen::Title(_) | TitleScreen::Show(_), _) => false,
+            (TitleScreen::Film(_) | TitleScreen::Title(_), _) => false,
         }
     }
 
@@ -475,10 +473,10 @@ impl TitleScreen {
                 .explore_detail
                 .clone()
                 .map(|e| TitleScreen::Title(Box::new(e))),
-            Screen::Show => home.show.clone().map(|v| TitleScreen::Show(Box::new(v))),
             Screen::Down
             | Screen::Player
             | Screen::Chooser
+            | Screen::Show
             | Screen::Collection
             | Screen::Full
             | Screen::Browser(_)
@@ -486,12 +484,11 @@ impl TitleScreen {
         }
     }
 
-    /// Whether its details show (a show's screen has no hero of its own: always).
+    /// Whether its details show.
     pub fn open(&self) -> bool {
         match self {
             TitleScreen::Film(d) => d.open,
             TitleScreen::Title(e) => e.open,
-            TitleScreen::Show(_) => true,
         }
     }
 
@@ -501,10 +498,10 @@ impl TitleScreen {
         match Screen::of(home) {
             Screen::Detail(_) => home.detail.as_ref().map(|d| d.open),
             Screen::ExploreDetail => home.explore_detail.as_ref().map(|e| e.open),
-            Screen::Show => Some(true),
             Screen::Down
             | Screen::Player
             | Screen::Chooser
+            | Screen::Show
             | Screen::Collection
             | Screen::Full
             | Screen::Browser(_)
@@ -518,7 +515,6 @@ impl TitleScreen {
         match self {
             TitleScreen::Film(d) => d.slides,
             TitleScreen::Title(e) => e.slides,
-            TitleScreen::Show(_) => false,
         }
     }
 
@@ -527,7 +523,6 @@ impl TitleScreen {
         match self {
             TitleScreen::Film(d) => d.from_hero,
             TitleScreen::Title(e) => e.from_hero,
-            TitleScreen::Show(v) => v.from_hero,
         }
     }
 }
@@ -541,10 +536,11 @@ pub enum Screen {
     Player,
     /// A film's or a show's artwork to choose from.
     Chooser,
-    /// A film's own screen, its Options menu open or not.
+    /// A film's or a series' own screen, its Options menu open or not.
     Detail(bool),
     /// An Explore film not in the library, on its own screen.
     ExploreDetail,
+    /// A series' seasons and episodes: they come and go by the cross-fade.
     Show,
     /// A collection's view.
     Collection,
@@ -558,10 +554,7 @@ pub enum Screen {
 impl Screen {
     /// A title's screen ([`TitleScreen`]): it opens and closes by the morph.
     fn titled(self) -> bool {
-        matches!(
-            self,
-            Screen::Detail(_) | Screen::ExploreDetail | Screen::Show
-        )
+        matches!(self, Screen::Detail(_) | Screen::ExploreDetail)
     }
 
     /// A screen a title's screen is opened from, and goes back to, by the morph: a tab, a
@@ -654,8 +647,6 @@ pub struct View {
     pub rows: [[Spring; ROWS]; 2],
     /// The tiles' focus, kept while one glows or fades.
     pub tiles: HashMap<TileId, Spring>,
-    /// A tab's content coming in (0 to 1), at each change of tab.
-    pub content: Spring,
     pub menu: Spring,
     pub settings: Spring,
     /// The candidate `once-wizard` (`crate::candidate`): the layout says where Settings'
@@ -708,6 +699,11 @@ pub struct View {
     pub explore_now: Option<(usize, u64)>,
     pub explore_was: Option<(usize, u64)>,
     pub explore_mix: Spring,
+    /// The title not in the library shown (Explore's hero's, or its own screen's) and how
+    /// far its fuller details have come into its words (0 to 1): there with it, or coming
+    /// in once they are answered while it shows.
+    told_now: Option<(tern_api::library::Kind, u64)>,
+    pub told: Spring,
     /// The backdrops that follow the focus: each shelf's hero's, Explore's, a collection's
     /// view's.
     pub backdrops: [BackdropMemory; 4],
@@ -799,7 +795,6 @@ impl View {
             more: springs(speed::FADE),
             rows: [springs(speed::MOVE), springs(speed::MOVE)],
             tiles: HashMap::new(),
-            content: Spring::new(1.0, speed::FADE),
             menu: Spring::new(0.0, speed::FADE),
             settings: Spring::new(0.0, speed::FADE),
             once_wizard: false,
@@ -840,6 +835,8 @@ impl View {
             explore_now: None,
             explore_was: None,
             explore_mix: Spring::new(1.0, speed::HERO_FADE),
+            told_now: None,
+            told: Spring::new(0.0, speed::FADE),
             backdrops: Default::default(),
             picker: Spring::fraction(0.0, speed::HERO_MOVE),
             picker_shown: None,
@@ -894,7 +891,7 @@ impl View {
             .chain([
                 &mut self.page,
                 &mut self.peek,
-                &mut self.content,
+                &mut self.told,
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
@@ -1094,11 +1091,15 @@ impl View {
         under.append(&mut own.layers);
         own.layers = under;
         let pics = |b: &[Shape]| -> Vec<_> {
-            b.iter()
+            let mut shown: Vec<_> = b
+                .iter()
                 // one asked ahead, unseen, isn't part of what shows
                 .filter(|s| s.opacity > 0.0)
                 .filter_map(|s| s.pic.map(|p| p.key.picture))
-                .collect()
+                .collect();
+            // the same one over itself (a series' over its hero's) shows once
+            shown.dedup();
+            shown
         };
         if pics(&ghost.background) != pics(&own.background) {
             let mut back: Vec<Shape> = ghost
@@ -1352,7 +1353,7 @@ impl View {
             home.focus == Focus::Explore(ExploreAt::Switch) && home.overlay.is_none(),
         );
         if home.explore.half != self.shown_half {
-            // the half's content comes in as a tab's does
+            // the half's content comes in sliding up a little
             self.shown_half = home.explore.half;
             self.half_in.snap(0.0);
             self.half_in.to(1.0);
@@ -1368,10 +1369,13 @@ impl View {
             self.explore_mix.snap(0.0);
             self.explore_mix.to(1.0);
         }
+        self.sync_told(home);
         if home.tab != self.shown_tab {
+            // one tab fades out and the other in (the turn), each where it is: nothing of a
+            // page moves (the user, 2026-12-29)
             self.shown_tab = home.tab;
-            self.content.snap(0.0);
-            self.content.to(1.0);
+            self.page.snap(self.page.target);
+            self.peek.snap(self.peek.target);
         }
         self.search.sync(home);
         self.wiz.sync(home);
@@ -1457,6 +1461,29 @@ impl View {
                 self.more_shown.snap(0.0);
                 self.more_focus.snap(0.0);
             }
+        }
+    }
+
+    /// The words of a title not in the library as its fuller details come: with it when they
+    /// were here before it showed, else in place over a short fade.
+    fn sync_told(&mut self, home: &Home) {
+        let (title, known) = match &home.explore_detail {
+            Some(d) => (Some((d.item.kind, d.item.tmdb_id)), d.details.is_some()),
+            None => {
+                let e = home
+                    .explore
+                    .hero_item()
+                    .filter(|_| home.tab == Tab::Explore);
+                let title = e.map(|e| (e.kind, e.tmdb_id));
+                let told = title.and_then(|(k, t)| home.explore.told.of(k, t));
+                (title, told.is_some())
+            }
+        };
+        if title != self.told_now || !known {
+            self.told_now = title;
+            self.told.snap(if known { 1.0 } else { 0.0 });
+        } else {
+            self.told.to(1.0);
         }
     }
 
@@ -1551,7 +1578,7 @@ impl View {
             .chain([
                 &mut self.page,
                 &mut self.peek,
-                &mut self.content,
+                &mut self.told,
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
@@ -1609,7 +1636,7 @@ impl View {
             .chain([
                 &self.page,
                 &self.peek,
-                &self.content,
+                &self.told,
                 &self.menu,
                 &self.settings,
                 &self.toast,

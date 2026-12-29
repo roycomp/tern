@@ -28,6 +28,12 @@
 //! Details has the focus it holds, and Left on Play and Right on Details step back and on
 //! through the last [`crate::rotation::HISTORY`] shown (on from the last: a new one).
 //!
+//! **A series waiting for its next episode** (the user, 2026-12-29) stays in Continue: the
+//! core gives the episode watched last, saying which comes and when
+//! ([`tern_api::library::Details::awaited`]). There is nothing of it to play: wherever the
+//! series stands (its tiles, the hero on TV and on Explore, its own screen) Play is greyed
+//! and never has the focus, and the Play key says when the next comes ([`Home::waits`]).
+//!
 //! OK on the Movies or TV icon opens
 //! the shelf's full list; on TV, OK on a show there opens its seasons and episodes
 //! (`crate::show`).
@@ -39,11 +45,12 @@
 //! (Top rated's window chooser at its title, reached by Up from its row), the focus keeping
 //! its column from row to row, the hero following the title the focus rests on. Play plays
 //! a title the library has (a film from where it stopped, a show its next episode) and is
-//! dimmed for one it hasn't (OK on it says so); Details and OK on a poster open the
-//! library's film screen or series view, or a screen of the title's own when the library
-//! hasn't it. Each half keeps its own focus, scroll and window. A title's screen of its own
-//! (not in the library: from Explore or from a search) has a Request button where Play would
-//! be: OK asks the user's Radarr (a film) or Sonarr (a show) for it (`crate::requests`).
+//! dimmed for one it hasn't (OK on it says so); Details opens the library's film's or
+//! series' screen, OK on a poster the film's screen or the series' episodes, or a screen of
+//! the title's own when the library hasn't it. Each half keeps its own focus, scroll and
+//! window. A title's screen of its own (not in the library: from Explore or from a search)
+//! has a Request button where Play would be: OK asks the user's Radarr (a film) or Sonarr (a
+//! show) for it (`crate::requests`).
 //!
 //! The folder browser (`crate::browser`) opens on a media source's folder from its editor in
 //! Settings (Browse, `crate::sources`), so every file is still reached as in the text UI;
@@ -630,9 +637,14 @@ pub struct Home {
     follow: Option<(Focus, Duration)>,
     /// Explore's hero settling on a title not in the library ([`ASKS_AFTER`]).
     hero_rest: Option<HeroRest>,
+    /// The title Explore's hero shows (its half and TMDB id) and from when it has settled:
+    /// its fuller details, and the next one's, are asked then ([`Home::ask_told`]).
+    told_rest: Option<((usize, u64), Duration)>,
     /// The second of the day where the box is (`crate::clock`), for the bar's clock and the
     /// player's "ends at"; none while the system's clock isn't set.
     pub wall: Option<u32>,
+    /// The day it is there, and its zone: when a series' next episode comes is said by it.
+    pub today: Option<crate::clock::Today>,
     pub overlay: Option<Overlay>,
     pub content: [Content; 2],
     /// The folder browser, when open: it takes the keys and shows instead of the tab.
@@ -645,8 +657,11 @@ pub struct Home {
     /// A show's seasons and episodes, opened from the TV's full list: it takes the keys and
     /// shows instead of the list.
     pub show: Option<ShowView>,
-    /// A film's own screen, over whatever it was opened from.
+    /// A film's own screen, or a series' (`crate::detail`), over whatever it was opened from.
     pub detail: Option<crate::detail::DetailView>,
+    /// The series' screen its episodes (`show`) were opened from, without them: Back from
+    /// them returns to it.
+    page: Option<Box<crate::detail::DetailView>>,
     /// A collection's view (`crate::collection`), over whatever it was opened from (a film
     /// of it opens over it).
     pub collection: Option<CollectionView>,
@@ -840,7 +855,9 @@ impl Home {
             focus: Focus::Bar(Item::Movies),
             follow: None,
             hero_rest: None,
+            told_rest: None,
             wall: None,
+            today: None,
             overlay: None,
             content: [Content::new(Kind::Films), Content::new(Kind::Shows)],
             settings_behind: false,
@@ -848,6 +865,7 @@ impl Home {
             all: None,
             show: None,
             detail: None,
+            page: None,
             collection: None,
             versions: None,
             explore: ExploreView::new(crate::ratings::top_rated_by(&settings)),
@@ -1099,7 +1117,16 @@ impl Home {
         }
         // at the start the focus stays on the bar's Movies: the hero cycles freely
         if !self.focus_valid(self.focus) {
-            self.focus = Focus::Bar(self.tab.item());
+            self.focus = match self.focus {
+                // a button that went (the series has nothing to play until its next episode)
+                Focus::Hero(_) if self.has_hero() => Focus::Hero(self.hero_first()),
+                Focus::Hero(_)
+                | Focus::Bar(_)
+                | Focus::Row { .. }
+                | Focus::Window
+                | Focus::Explore(_)
+                | Focus::Search => Focus::Bar(self.tab.item()),
+            };
         }
     }
 
@@ -1114,8 +1141,17 @@ impl Home {
             });
             for items in rows.chain(answers) {
                 for i in items.iter_mut().filter(|i| i.id == item.id) {
-                    if i != item {
-                        *i = item.clone();
+                    let mut now = item.clone();
+                    // only the row says which episode a series waits for: kept until it is
+                    // answered again, while the item still stands for it
+                    if item.state.watched
+                        && let Some(a) = i.show_details.as_deref().and_then(|d| d.awaited.clone())
+                        && let Some(d) = now.show_details.as_mut()
+                    {
+                        d.awaited.get_or_insert(a);
+                    }
+                    if *i != now {
+                        *i = now;
                         changed = true;
                     }
                 }
@@ -1180,7 +1216,7 @@ impl Home {
         self.toast(&words::artwork_reset(titles), now);
         let mut out = Vec::new();
         let items = [
-            self.detail.as_ref().map(|d| d.item.id),
+            self.detail.as_ref().and_then(|d| d.own()),
             self.show.as_ref().map(|v| v.item.id),
             self.playing.as_ref().and_then(|p| p.heading.item),
         ];
@@ -1189,8 +1225,12 @@ impl Home {
                 out.push(Action::AskItem(id));
             }
         }
+        // a title's logo kept may be gone: its details again
+        self.explore.told.forget();
         if let Some(d) = &self.explore_detail {
-            out.push(Action::AskExploreDetails(d.item.kind, d.item.tmdb_id));
+            let title = (d.item.kind, d.item.tmdb_id);
+            self.explore.told.ask(title);
+            out.push(Action::AskExploreDetails(title.0, title.1));
         }
         out
     }
@@ -1474,18 +1514,101 @@ impl Home {
     /// watched last), "Resume" for an episode in progress and "Continue" for the next one,
     /// that episode played; else "Play", the hero's own item.
     pub fn hero_play(&self) -> Option<(&'static str, &lib::Item)> {
-        let item = self.hero()?;
-        let c = self.shown()?;
-        if c.kind == Kind::Shows
-            && let Some(show) = item.show
-            && let Answer::Items(next) = &c.answers[0]
-            && let Some(up) = next.iter().find(|i| i.show == Some(show))
-        {
+        Some(self.play_of(self.hero()?))
+    }
+
+    /// What Play says and plays for the title `item` stands for ([`Home::hero_play`]), on the
+    /// hero, on Explore's and on the title's own screen alike.
+    pub fn play_of<'a>(&'a self, item: &'a lib::Item) -> (&'static str, &'a lib::Item) {
+        if let Some(up) = item.show.and_then(|s| self.continues(s)) {
             let word = if in_progress(up) { RESUME } else { CONTINUE };
-            return Some((word, up));
+            return (word, up);
         }
-        let word = if in_progress(item) { RESUME } else { PLAY };
-        Some((word, item))
+        (if in_progress(item) { RESUME } else { PLAY }, item)
+    }
+
+    /// The core's Continue's item of the show `show`: its episode in progress, or the next.
+    fn continues(&self, show: lib::ShowId) -> Option<&lib::Item> {
+        match &self.content[shelf_of(Kind::Shows)].answers[0] {
+            Answer::Items(next) => next.iter().find(|i| i.show == Some(show)),
+            Answer::Waiting | Answer::Failed(_) => None,
+        }
+    }
+
+    /// The episode the series `item` stands for (any of its episodes, or its own item) waits
+    /// for: its next, not on the box yet, with nothing else of it left to play. Continue's
+    /// item is then the one watched last, never to be played for it.
+    pub fn awaited(&self, item: &lib::Item) -> Option<&lib::Awaited> {
+        self.continues(item.show?)?
+            .show_details
+            .as_deref()?
+            .awaited
+            .as_deref()
+    }
+
+    /// When the next episode of a series that waits for one comes, in words, for today
+    /// (`words::awaited`); none for a title with something to play.
+    pub fn waits(&self, item: &lib::Item) -> Option<String> {
+        self.awaited(item).map(|a| self.wait_words(a))
+    }
+
+    fn wait_words(&self, a: &lib::Awaited) -> String {
+        words::awaited(a, self.today.as_ref())
+    }
+
+    /// As [`Home::awaited`], for an Explore title: one of the library's, by its TMDB id until
+    /// its item is known.
+    pub fn explore_awaited(&self, e: &lib::ExploreItem) -> Option<&lib::Awaited> {
+        if e.in_library.is_none() || e.kind != Kind::Shows {
+            return None;
+        }
+        if let Some(item) = self.explore.library_item(e) {
+            return self.awaited(item);
+        }
+        let Answer::Items(next) = &self.content[shelf_of(Kind::Shows)].answers[0] else {
+            return None;
+        };
+        next.iter()
+            .filter_map(|i| i.show_details.as_deref())
+            .find(|d| d.tmdb_id == Some(e.tmdb_id))?
+            .awaited
+            .as_deref()
+    }
+
+    /// As [`Home::waits`], for an Explore title.
+    pub fn explore_waits(&self, e: &lib::ExploreItem) -> Option<String> {
+        self.explore_awaited(e).map(|a| self.wait_words(a))
+    }
+
+    /// Whether the series the hero shown stands for waits for its next episode.
+    fn hero_waits(&self) -> bool {
+        if self.tab == Tab::Explore {
+            self.explore
+                .hero_item()
+                .is_some_and(|e| self.explore_awaited(e).is_some())
+        } else {
+            self.hero().is_some_and(|i| self.awaited(i).is_some())
+        }
+    }
+
+    /// The hero's first button that can have the focus: Play, or Details beside a Play that
+    /// has nothing to play yet.
+    fn hero_first(&self) -> HeroButton {
+        if self.hero_has(HeroButton::Play) {
+            HeroButton::Play
+        } else {
+            HeroButton::Details
+        }
+    }
+
+    /// Says when `item`'s series' next episode comes, if it waits for one: whether it did
+    /// (nothing plays then).
+    fn says_waits(&mut self, item: &lib::Item, now: Duration) -> bool {
+        let Some(line) = self.waits(item) else {
+            return false;
+        };
+        self.toast(&line, now);
+        true
     }
 
     /// Whether the tab shown has a hero (Explore's: the title it shows).
@@ -1764,6 +1887,71 @@ impl Home {
         changed
     }
 
+    /// The day it is where the box is: whether it changed (what says when a series' next
+    /// episode comes says it by the day).
+    pub fn set_today(&mut self, today: Option<crate::clock::Today>) -> bool {
+        let changed = self.today != today;
+        self.today = today;
+        changed
+    }
+
+    /// The titles not in the library whose fuller details Explore's hero still lacks (its
+    /// logo among them): the one it shows, and the one it shows next (not with the focus on
+    /// a tile, which the hero follows).
+    fn details_lacking(&self) -> Vec<(Kind, u64)> {
+        if self.covered() || self.tab != Tab::Explore {
+            return Vec::new();
+        }
+        let next = match self.focus {
+            Focus::Explore(ExploreAt::Tile { .. }) => None,
+            Focus::Explore(ExploreAt::Window | ExploreAt::Switch)
+            | Focus::Bar(_)
+            | Focus::Hero(_)
+            | Focus::Row { .. }
+            | Focus::Window
+            | Focus::Search => self.upcoming_explore_hero(self.explore.half),
+        };
+        [self.explore.shown_half().hero, next]
+            .into_iter()
+            .flatten()
+            .filter_map(|t| self.explore.find(t))
+            .filter(|e| e.in_library.is_none())
+            .map(|e| (e.kind, e.tmdb_id))
+            .filter(|t| self.explore.told.lacks(*t))
+            .collect()
+    }
+
+    /// Explore's hero followed at `now`: its title's fuller details, and the next one's,
+    /// asked once it has settled, each once. A title the hero came to from the tile the
+    /// focus rested on has; any other once it has shown for [`HERO_FOLLOWS_AFTER`] (the
+    /// heroes stepped through, or the tab passed over, ask nothing).
+    fn ask_told(&mut self, now: Duration) -> Vec<Action> {
+        let half = self.explore.half;
+        let title = if self.covered() || self.tab != Tab::Explore {
+            None
+        } else {
+            self.explore.shown_half().hero.map(|t| (half, t))
+        };
+        if self.told_rest.map(|(t, _)| t) != title {
+            let followed = self.told_rest.is_some_and(|((h, _), _)| h == half)
+                && self.explore_focused() == title.map(|(_, t)| t);
+            let wait = if followed {
+                Duration::ZERO
+            } else {
+                HERO_FOLLOWS_AFTER
+            };
+            self.told_rest = title.map(|t| (t, now + wait));
+        }
+        if self.told_rest.is_none_or(|(_, settled)| now < settled) {
+            return Vec::new();
+        }
+        self.details_lacking()
+            .into_iter()
+            .filter(|t| self.explore.told.ask(*t))
+            .map(|(kind, tmdb)| Action::AskExploreDetails(kind, tmdb))
+            .collect()
+    }
+
     /// When the hero of the tab shown next changes by itself.
     fn hero_deadline(&self) -> Option<Duration> {
         let since = if self.tab == Tab::Explore {
@@ -1910,6 +2098,7 @@ impl Home {
             out.push(Action::ArrTitleState(t.0, t.1));
         }
         changed |= self.requests.wait(showing, now);
+        out.extend(self.ask_told(now));
         self.explore_focus_valid();
         (changed, out)
     }
@@ -1946,6 +2135,10 @@ impl Home {
             .hero_rest
             .filter(|r| !r.settled && self.explore_asked() == Some(r.title))
             .map(|r| r.since + ASKS_AFTER);
+        let told = self
+            .told_rest
+            .filter(|_| !self.details_lacking().is_empty())
+            .map(|(_, settled)| settled);
         let wizard = self.wizard.as_ref().and_then(|w| w.deadline(now));
         let wireguard = self
             .settings
@@ -1970,6 +2163,7 @@ impl Home {
             pick,
             title,
             settles,
+            told,
             wizard,
             wireguard,
         ]
@@ -2143,8 +2337,18 @@ impl Home {
             let step = b.key(key, repeat);
             return self.browser_step(step, now);
         }
-        if let Some(v) = self.detail.as_mut() {
-            let step = v.key(key, repeat);
+        if self.detail.is_some() {
+            let waits = self.page_waits();
+            let step = match self.detail.as_mut() {
+                Some(v) => {
+                    v.waits = waits;
+                    if waits && v.button == crate::detail::Button::Play {
+                        v.button = crate::detail::Button::Options;
+                    }
+                    v.key(key, repeat)
+                }
+                None => return Vec::new(),
+            };
             return self.detail_step(step, now);
         }
         if self.requests.pick.is_some() && self.arr_shown().is_some() {
@@ -2283,7 +2487,12 @@ impl Home {
         let step = self.search.press(press, play, now);
         match step {
             crate::search::Step::Open(e) => self.open_result(e, now),
-            crate::search::Step::Play(SearchEntry::Local(item)) => self.play_item(&item, now),
+            crate::search::Step::Play(SearchEntry::Local(item)) => {
+                if self.says_waits(&item, now) {
+                    return Vec::new();
+                }
+                self.play_item(&item, now)
+            }
             crate::search::Step::Play(SearchEntry::Remote(t)) => {
                 self.toast(&format!("{} isn't in your library", t.title), now);
                 Vec::new()
@@ -2342,13 +2551,26 @@ impl Home {
     /// screen, its fuller details asked.
     fn open_result(&mut self, e: SearchEntry, now: Duration) -> Vec<Action> {
         match e {
-            SearchEntry::Local(item) => self.open_details(&item, now),
-            SearchEntry::Remote(t) => {
-                let (kind, tmdb) = (t.kind, t.tmdb_id);
-                self.explore_detail = Some(ExploreDetail::open(crate::search::as_explore(&t)));
-                self.requests.open(kind, tmdb);
-                vec![Action::AskExploreDetails(kind, tmdb)]
+            SearchEntry::Local(item) if item.kind() == lib::ItemKind::Show => {
+                self.open_episodes(&item, now)
             }
+            SearchEntry::Local(item) => self.open_details(&item, now),
+            SearchEntry::Remote(t) => self.open_title(crate::search::as_explore(&t)),
+        }
+    }
+
+    /// The screen of a title not in the library opened, its fuller details asked unless they
+    /// are here or on their way already (the hero's).
+    fn open_title(&mut self, e: lib::ExploreItem) -> Vec<Action> {
+        let (kind, tmdb) = (e.kind, e.tmdb_id);
+        let mut d = ExploreDetail::open(e);
+        d.details = self.explore.told.of(kind, tmdb).cloned().map(Box::new);
+        self.explore_detail = Some(d);
+        self.requests.open(kind, tmdb);
+        if self.explore.told.ask((kind, tmdb)) {
+            vec![Action::AskExploreDetails(kind, tmdb)]
+        } else {
+            Vec::new()
         }
     }
 
@@ -2503,6 +2725,8 @@ impl Home {
                 self.removing = Some((Removal::Items(items), what));
                 if whole {
                     self.show = None;
+                    // nor its own screen, which its episodes were opened from
+                    self.page = None;
                     out.push(Action::CloseEpisodes);
                 }
                 out
@@ -2528,8 +2752,15 @@ impl Home {
                 Vec::new()
             }
             S::Close => {
-                self.show = None;
+                let shown = self.show.take();
                 self.requests.close();
+                // the series' own screen again, which goes on following its episodes
+                if let Some(mut d) = self.page.take() {
+                    d.series = shown.map(Box::new);
+                    d.series_follows();
+                    self.detail = Some(*d);
+                    return Vec::new();
+                }
                 vec![Action::CloseEpisodes]
             }
         }
@@ -2541,14 +2772,25 @@ impl Home {
         show: lib::ShowId,
         episodes: Result<Box<lib::ShowEpisodes>, LibraryError>,
     ) -> bool {
+        if let Some(d) = self.detail.as_mut() {
+            return d.episodes_answered(show, episodes);
+        }
         self.show
             .as_mut()
             .is_some_and(|v| v.answered(show, episodes))
     }
 
-    /// The show open, if one is.
+    /// The show open, if one is: its episodes, or its own screen.
     pub fn show_open(&self) -> Option<lib::ShowId> {
-        self.show.as_ref().map(|v| v.show)
+        let page = self.detail.as_ref().and_then(|d| d.series.as_deref());
+        self.show.as_ref().or(page).map(|v| v.show)
+    }
+
+    /// Whether the series whose own screen is open waits for its next episode.
+    pub fn page_waits(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|d| d.series.is_some() && self.awaited(&d.item).is_some())
     }
 
     /// The key of the core's memory of a shelf's order.
@@ -2656,6 +2898,7 @@ impl Home {
                         }
                         self.tab = tab;
                         if came {
+                            self.explore.told.try_again();
                             out.extend(self.ask_explore());
                         }
                         return out;
@@ -2718,7 +2961,7 @@ impl Home {
             .and_then(|c| c.rows.first())
             .map(|r| Focus::Row { row: 0, col: r.col });
         let target = remembered
-            .or_else(|| self.has_hero().then_some(Focus::Hero(HeroButton::Play)))
+            .or_else(|| self.has_hero().then(|| Focus::Hero(self.hero_first())))
             .or(first_row);
         if let Some(f) = target {
             self.set_content_focus(f);
@@ -2760,8 +3003,11 @@ impl Home {
     pub fn lit_button(&self) -> Option<HeroButton> {
         if let Some(d) = &self.detail {
             return d.menu.is_none().then_some(match d.button {
+                crate::detail::Button::Play if self.page_waits() => HeroButton::Details,
                 crate::detail::Button::Play => HeroButton::Play,
                 crate::detail::Button::Options => HeroButton::Details,
+                // the third bubble's light, a series' screen's
+                crate::detail::Button::Episodes => HeroButton::More,
             });
         }
         if let Some(e) = &self.explore_detail {
@@ -2783,11 +3029,13 @@ impl Home {
         }
     }
 
-    /// Whether the hero shown has the button `b`: Request more only for a show of Explore's
-    /// with seasons not all there.
+    /// Whether the hero shown has the button `b` for the focus: Play unless its series waits
+    /// for its next episode; Request more only for a show of Explore's with seasons not all
+    /// there.
     fn hero_has(&self, b: HeroButton) -> bool {
         match b {
-            HeroButton::Play | HeroButton::Details => true,
+            HeroButton::Play => !self.hero_waits(),
+            HeroButton::Details => true,
             HeroButton::More => self
                 .explore_asked()
                 .is_some_and(|(kind, tmdb)| self.requests.more(kind, tmdb)),
@@ -2797,11 +3045,15 @@ impl Home {
     fn key_hero(&mut self, cmd: Cmd, b: HeroButton, now: Duration) -> Vec<Action> {
         match cmd {
             // Left from the first steps back through the heroes shown, Right from Details on
-            Cmd::Left if b == HeroButton::Play => {
-                if self.tab == Tab::Explore {
-                    self.explore_hero_back(self.explore.half, now);
-                } else if let Some(k) = self.tab.shelf() {
-                    self.hero_back(k, now);
+            Cmd::Left if b == self.hero_first() => {
+                let moved = if self.tab == Tab::Explore {
+                    self.explore_hero_back(self.explore.half, now)
+                } else {
+                    self.tab.shelf().is_some_and(|k| self.hero_back(k, now))
+                };
+                if moved {
+                    // that one's first (its Play may have nothing to play, or this one's had)
+                    self.set_content_focus(Focus::Hero(self.hero_first()));
                 }
             }
             Cmd::Right if b == HeroButton::Details => {
@@ -2909,7 +3161,9 @@ impl Home {
                     row: up,
                     col: into(to),
                 }),
-                None if self.has_hero() => self.set_content_focus(Focus::Hero(HeroButton::Play)),
+                None if self.has_hero() => {
+                    self.set_content_focus(Focus::Hero(self.hero_first()));
+                }
                 None => self.focus_bar(),
             },
             Cmd::Down => match rows.get(row + 1) {
@@ -2928,11 +3182,12 @@ impl Home {
             Cmd::Back => self.focus_bar(),
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
                 if let Some(i) = r.items.get(col) {
-                    // TV's recently added are series: OK opens the series, Play plays
+                    // TV's recently added are series: OK opens the series, Play plays; so
+                    // does OK on any series with nothing to play until its next episode
                     let series = cmd == Cmd::Ok
-                        && r.which == lib::Row::RecentlyAdded
-                        && col >= r.lead
-                        && self.shown().is_some_and(|c| c.kind == Kind::Shows);
+                        && self.shown().is_some_and(|c| c.kind == Kind::Shows)
+                        && (r.which == lib::Row::RecentlyAdded && col >= r.lead
+                            || self.awaited(i).is_some());
                     if series && let Some((v, step)) = ShowView::open(i.clone()) {
                         self.show = Some(v);
                         return self.show_step(step, now);
@@ -3001,7 +3256,9 @@ impl Home {
                     let col = rows[up].col.min(rows[up].items.len().saturating_sub(1));
                     self.set_content_focus(Focus::Row { row: up, col });
                 }
-                None if self.has_hero() => self.set_content_focus(Focus::Hero(HeroButton::Play)),
+                None if self.has_hero() => {
+                    self.set_content_focus(Focus::Hero(self.hero_first()));
+                }
                 None => self.focus_bar(),
             },
             Cmd::Back => self.focus_bar(),
@@ -3053,10 +3310,11 @@ impl Home {
         })
     }
 
-    /// The hero's Play on Explore, else (no title to show) the switch.
+    /// The hero's Play on Explore (its first that can have the focus), else (no title to
+    /// show) the switch.
     fn explore_top(&self) -> Focus {
         if self.has_hero() {
-            Focus::Hero(HeroButton::Play)
+            Focus::Hero(self.hero_first())
         } else {
             Focus::Explore(ExploreAt::Switch)
         }
@@ -3080,6 +3338,7 @@ impl Home {
             (ExploreAt::Switch, Cmd::Left | Cmd::Right) => {
                 let step = if cmd == Cmd::Left { -1 } else { 1 };
                 if self.explore.move_half(step) {
+                    self.explore.told.try_again();
                     self.set_explore_focus(ExploreAt::Switch);
                     return self.ask_explore();
                 }
@@ -3197,19 +3456,18 @@ impl Home {
                     vec![Action::AskItem(id)]
                 }
             },
-            None => {
-                let (kind, tmdb) = (e.kind, e.tmdb_id);
-                self.explore_detail = Some(ExploreDetail::open(e));
-                self.requests.open(kind, tmdb);
-                vec![Action::AskExploreDetails(kind, tmdb)]
-            }
+            None => self.open_title(e),
         }
     }
 
     /// An Explore title played (the hero's Play, the Play key on a poster): the library's
     /// item (a film from where it stopped, a show its next episode); one the library hasn't
-    /// says so.
+    /// says so, and a show waiting for its next episode when that comes.
     fn play_explore(&mut self, e: &lib::ExploreItem, now: Duration) -> Vec<Action> {
+        if let Some(line) = self.explore_waits(e) {
+            self.toast(&line, now);
+            return Vec::new();
+        }
         match e.in_library {
             Some(id) => match self.explore.known.get(&id).cloned() {
                 Some(item) => self.play_film(&item, PickerAt::Hero, now),
@@ -3229,12 +3487,13 @@ impl Home {
     }
 
     /// A library item chosen from Explore: OK on a film's poster as on Movies (its screen,
-    /// or it plays when in progress); else its details (a film's screen, a show's series).
+    /// or it plays when in progress), on a show's its episodes; the hero's Details, its own
+    /// screen.
     fn open_library(&mut self, item: &lib::Item, open: Open, now: Duration) -> Vec<Action> {
         match (item.kind(), open) {
             (lib::ItemKind::Film, Open::Poster) => self.open_item(item, false, now),
-            (lib::ItemKind::Film | lib::ItemKind::Show, Open::Details)
-            | (lib::ItemKind::Show | lib::ItemKind::Episode | lib::ItemKind::Unknown, _) => {
+            (lib::ItemKind::Show, Open::Poster) => self.open_episodes(item, now),
+            (_, Open::Details) | (lib::ItemKind::Episode | lib::ItemKind::Unknown, _) => {
                 self.open_details(item, now)
             }
         }
@@ -3254,7 +3513,7 @@ impl Home {
     }
 
     /// The title's screen just opened was opened by the hero's Details: the hero's cluster
-    /// is held as it comes (`crate::view::Morph`), a film's Details becoming its Options.
+    /// is held as it comes (`crate::view::Morph`), its Details becoming the screen's Options.
     fn opened_from_hero(&mut self) {
         if let Some(d) = self.detail.as_mut() {
             d.opened_from_hero();
@@ -3262,30 +3521,40 @@ impl Home {
             e.from_hero = true;
             e.open = true;
             e.on_details = true;
-        } else if let Some(v) = self.show.as_mut() {
-            v.from_hero = true;
         }
     }
 
-    /// An item's details (the hero's Details): a film's own screen, a show's seasons and
-    /// episodes; an episode's not yet.
+    /// An item's details (the hero's Details): a film's own screen; the whole series' for a
+    /// show or any episode of it (an episode's own are in the series' list of episodes).
     fn open_details(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
         if item.collection().is_some() {
             return self.open_collection(item);
         }
         match item.kind() {
             lib::ItemKind::Film => self.open_film(item, now),
-            lib::ItemKind::Show => match ShowView::open(item.clone()) {
-                Some((v, step)) => {
-                    self.show = Some(v);
-                    self.show_step(step, now)
+            lib::ItemKind::Show | lib::ItemKind::Episode | lib::ItemKind::Unknown => {
+                match crate::detail::DetailView::open_series(item.clone()) {
+                    Some((d, step)) => {
+                        self.detail = Some(d);
+                        self.detail_step(step, now)
+                    }
+                    None => {
+                        self.toast("Tern hasn't recognised this file: it has no details", now);
+                        Vec::new()
+                    }
                 }
-                None => Vec::new(),
-            },
-            lib::ItemKind::Episode | lib::ItemKind::Unknown => {
-                self.toast("An episode's details come in a later version", now);
-                Vec::new()
             }
+        }
+    }
+
+    /// A show's seasons and episodes opened (OK on its tile).
+    fn open_episodes(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
+        match ShowView::open(item.clone()) {
+            Some((v, step)) => {
+                self.show = Some(v);
+                self.show_step(step, now)
+            }
+            None => Vec::new(),
         }
     }
 
@@ -3486,21 +3755,34 @@ impl Home {
             .is_some_and(|d| d.done(action, result))
     }
 
-    /// An Explore title's fuller details; whether its screen shows them.
+    /// An Explore title's fuller details; whether its screen or the hero shows them.
     pub fn explore_details_answered(
         &mut self,
         kind: Kind,
         tmdb: u64,
         details: Result<Box<lib::Details>, lib::ExploreError>,
     ) -> bool {
-        if let Ok(d) = &details {
-            // the hero's words for that title say what its screen said, so the screen goes
-            // back into the hero's card with nothing of its words changing
-            self.explore.last_details = Some((kind, tmdb, d.clone()));
-        }
-        self.explore_detail
+        // kept for the hero's words too, so that a title's screen goes back into the hero's
+        // card with nothing of its words changing; a failure the hero says nothing of
+        let had = details.is_ok();
+        self.explore
+            .details_answered(kind, tmdb, details.as_ref().ok().cloned());
+        let screen = self
+            .explore_detail
             .as_mut()
-            .is_some_and(|d| d.answered(kind, tmdb, details))
+            .is_some_and(|d| d.answered(kind, tmdb, details));
+        screen || had && self.hero_tells(kind, tmdb)
+    }
+
+    /// Whether Explore's hero shows the title, or shows it next (its logo is then asked for
+    /// ahead, unseen).
+    fn hero_tells(&self, kind: Kind, tmdb: u64) -> bool {
+        let half = self.explore.half;
+        !self.covered()
+            && self.tab == Tab::Explore
+            && self.explore.kind() == kind
+            && (self.explore.shown_half().hero == Some(tmdb)
+                || self.upcoming_explore_hero(half) == Some(tmdb))
     }
 
     /// A library item the core answered by id: kept wherever it shows; an Explore title
@@ -3546,14 +3828,15 @@ impl Home {
     }
 
     /// The library items to ask again when `kind`'s ratings change: Explore's of the kind, a
-    /// film's own screen's.
+    /// film's or a series' own screen's.
     pub fn rated_items(&self, kind: Kind) -> Vec<ItemId> {
         let mut ids = self.explore.library_ids(kind);
         if let Some(d) = &self.detail
-            && kind == Kind::Films
-            && !ids.contains(&d.item.id)
+            && d.series.is_some() == (kind == Kind::Shows)
+            && let Some(own) = d.own()
+            && !ids.contains(&own)
         {
-            ids.push(d.item.id);
+            ids.push(own);
         }
         ids
     }
@@ -3577,7 +3860,9 @@ impl Home {
             }
             Focus::Hero(_) if !self.has_hero() => Focus::Explore(ExploreAt::Switch),
             // a button that went (Request more, or the title's changed): the first
-            Focus::Hero(b) if !self.covered() && !self.hero_has(b) => Focus::Hero(HeroButton::Play),
+            Focus::Hero(b) if !self.covered() && !self.hero_has(b) => {
+                Focus::Hero(self.hero_first())
+            }
             Focus::Hero(_) | Focus::Explore(_) | Focus::Bar(_) | Focus::Row { .. } => {
                 return;
             }
@@ -3589,7 +3874,8 @@ impl Home {
     }
 
     /// An item chosen: a film opens its own screen, unless it is in progress or `play` (the
-    /// Play key), which play it; anything else plays.
+    /// Play key), which play it; anything else plays (a series waiting for its next episode
+    /// says when that comes).
     fn open_item(&mut self, item: &lib::Item, play: bool, now: Duration) -> Vec<Action> {
         // a collection opens its own view; its Play is the core's pick
         if !play && item.collection().is_some() {
@@ -3597,6 +3883,9 @@ impl Home {
         }
         let in_progress = item.state.resume.is_some() && !item.state.watched;
         if play || in_progress || item.kind() != lib::ItemKind::Film {
+            if self.says_waits(item, now) {
+                return Vec::new();
+            }
             return self.play_item(item, now);
         }
         self.open_film(item, now)
@@ -3627,9 +3916,13 @@ impl Home {
         out
     }
 
-    /// A film played by a Play button (a hero's, its own screen's): with two versions or
-    /// more its Play capsule unfolds into them (`crate::versions`), else it plays.
+    /// A title played by a Play button (a hero's, its own screen's): a film with two versions
+    /// or more has its Play capsule unfold into them (`crate::versions`), a series waiting
+    /// for its next episode says when that comes; else it plays.
     fn play_film(&mut self, item: &lib::Item, at: PickerAt, now: Duration) -> Vec<Action> {
+        if self.says_waits(item, now) {
+            return Vec::new();
+        }
         match VersionPicker::offer(item, at) {
             Some(p) => {
                 self.versions = Some(p);
@@ -3701,12 +3994,30 @@ impl Home {
             .is_some_and(|d| d.file_answered(item, info))
     }
 
-    /// What a key on a film's screen asked, carried out.
+    /// What a key on a film's or a series' screen asked, carried out.
     fn detail_step(&mut self, step: crate::detail::Step, now: Duration) -> Vec<Action> {
         use crate::detail::Step as S;
         match step {
             S::Nothing => Vec::new(),
-            S::Play(item) => self.play_film(&item, PickerAt::Detail, now),
+            // a series': as its hero's, its episode in progress or the next
+            S::Play(item) => {
+                let item = self.play_of(&item).1.clone();
+                self.play_film(&item, PickerAt::Detail, now)
+            }
+            S::AskEpisodes(show) => vec![Action::AskEpisodes(show)],
+            S::Episodes => {
+                if let Some(mut d) = self.detail.take()
+                    && let Some(mut v) = d.series.take()
+                {
+                    // its list has the focus, where it was in it
+                    v.chooser = false;
+                    v.bubble = false;
+                    v.more = false;
+                    self.show = Some(*v);
+                    self.page = Some(Box::new(d));
+                }
+                Vec::new()
+            }
             S::SetWatched(item, watched) => {
                 vec![Action::Library(LibraryRequest::SetWatched {
                     item,
@@ -3714,7 +4025,7 @@ impl Home {
                 })]
             }
             S::Remove(item) => {
-                self.detail = None;
+                let series = self.detail.take().is_some_and(|d| d.series.is_some());
                 // asked, not done: a refusal is said when the core answers one
                 let title = words::full_title(&item);
                 let text =
@@ -3725,6 +4036,9 @@ impl Home {
                 // a film of the collection open: its films asked again
                 if let Some(c) = &self.collection {
                     out.push(Action::AskItem(c.entry.id));
+                }
+                if series {
+                    out.push(Action::CloseEpisodes);
                 }
                 out
             }
@@ -3744,8 +4058,11 @@ impl Home {
                 Vec::new()
             }
             S::Close => {
-                self.detail = None;
-                Vec::new()
+                let series = self.detail.take().is_some_and(|d| d.series.is_some());
+                series
+                    .then_some(Action::CloseEpisodes)
+                    .into_iter()
+                    .collect()
             }
         }
     }
@@ -3832,6 +4149,9 @@ mod search_tests;
 
 #[cfg(test)]
 mod seasons_tests;
+
+#[cfg(test)]
+mod series_tests;
 
 #[cfg(test)]
 mod versions_tests;

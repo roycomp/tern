@@ -2,7 +2,8 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! A show's seasons and episodes (docs/ui/design.md, "A show"), as decisions: opened by OK
-//! on a show in the TV's full list, it asks the core for the show's seasons
+//! on a show in the TV's full list (or on its tile, or by Episodes on its own screen,
+//! `crate::detail`), it asks the core for the show's seasons
 //! (`LibraryRequest::Episodes`) and shows one season's episodes as a list, under the bar of
 //! seasons (a capsule) and, at its left, a lone Options bubble for the whole series. It opens
 //! on the season of the episode to watch next (the one in progress, else the first not
@@ -17,8 +18,8 @@
 //! Right off the last season reaches Request more (while Home says it shows: Sonarr has
 //! seasons of the show not all there), whose OK opens Home's list of them; Left returns to
 //! the bar, Down to the list.
-//! OK or Play on an episode plays it. Back closes an open menu, else returns to the full
-//! list, where the show is still focused.
+//! OK or Play on an episode plays it. Back closes an open menu, else returns to where the
+//! show was opened from (the full list, where the show is still focused; its own screen).
 //!
 //! **The show's own item.** TV's Recently added gives a show as its newest file, an episode's
 //! item, and what is asked of that item is that episode's alone. The core's answer brings the
@@ -118,9 +119,6 @@ pub struct ShowView {
     pub menu: Option<Options>,
     /// The show's artwork to choose from, over the screen.
     pub art: Option<ArtView>,
-    /// Opened by a hero's Details: the hero's cluster held as the screen comes
-    /// (`crate::view::Morph`).
-    pub from_hero: bool,
 }
 
 /// Where the episode to watch next is: the one in progress, else the first not watched,
@@ -169,7 +167,6 @@ impl ShowView {
             more_offered: false,
             menu: None,
             art: None,
-            from_hero: false,
         };
         Some((v, Step::Ask(show)))
     }
@@ -301,7 +298,7 @@ impl ShowView {
 
     /// Whether what a menu of `scope` is for is watched: the whole show, the season shown,
     /// the focused episode.
-    fn watched(&self, scope: Scope) -> bool {
+    pub fn watched(&self, scope: Scope) -> bool {
         match scope {
             Scope::Series | Scope::Film => {
                 all_watched(self.seasons.iter().flat_map(|s| s.episodes.iter()))

@@ -8,10 +8,11 @@
 use std::time::Duration;
 
 use tern_api::library::{
-    Collection, Details, Item, Kind, LibraryError, NotYet, ScanCounts, Season, Sort, Title,
-    UserState,
+    Awaited, Collection, Details, Item, Kind, LibraryError, NotYet, ScanCounts, Season, Sort,
+    Title, UserState,
 };
 
+use crate::clock::{Day, Today};
 use crate::player::words::{clock, refusal as playback_refusal};
 
 /// An episode's number as people write it: `S01E02`, `S01E02-E03`, `E05` without a season;
@@ -43,8 +44,8 @@ fn film_name(title: &str, edition: Option<&str>, part: Option<u8>) -> String {
     s
 }
 
-/// A date as people write it in most places: `5 March 2024`.
-pub fn date(d: tern_api::library::Date) -> String {
+/// A date's day and month: `5 March`.
+fn day_month(d: tern_api::library::Date) -> String {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -63,7 +64,93 @@ pub fn date(d: tern_api::library::Date) -> String {
         .get(usize::from(d.month).saturating_sub(1))
         .copied()
         .unwrap_or("");
-    format!("{} {month} {}", d.day, d.year).trim().to_string()
+    format!("{} {month}", d.day)
+}
+
+/// A date as people write it in most places: `5 March 2024`.
+pub fn date(d: tern_api::library::Date) -> String {
+    format!("{} {}", day_month(d), d.year)
+}
+
+/// When a series' next episode comes, `today` where the box is (none before its clock is
+/// set): `Next episode today`, `tomorrow`, `Monday` within the week, `14 January` past it
+/// (its year too, when it is another); once its day has passed with it not on the box yet,
+/// `Episode 3 came out Monday`. The day is its air time's where the box is, when Sonarr
+/// says it, else TMDB's date.
+pub fn awaited(a: &Awaited, today: Option<&Today>) -> String {
+    const WEEKDAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    let Some(today) = today else {
+        return format!("Next episode {}", date(a.date));
+    };
+    let day = a.at.map_or_else(|| Day::of(a.date), |t| today.day_of(t));
+    let away = day.0 - today.day.0;
+    let when = match away {
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        -6..=6 => WEEKDAYS
+            .get(day.weekday())
+            .copied()
+            .unwrap_or_default()
+            .to_string(),
+        _ if day.date().year == today.day.date().year => day_month(day.date()),
+        _ => date(day.date()),
+    };
+    if away < 0 {
+        format!("Episode {} came out {when}", a.episode)
+    } else {
+        format!("Next episode {when}")
+    }
+}
+
+/// The episode a series waits for, which its last one watched stands in Continue for: what
+/// its tile and the hero say of it. Its show's names, pictures and details; none of the
+/// watched episode's, nor its mark (there is nothing of it to go on with).
+pub fn awaited_face(item: &Item, a: &Awaited) -> Item {
+    let mut face = item.clone();
+    if let Title::Episode { show, .. } = &item.title {
+        face.title = Title::Episode {
+            show: show.clone(),
+            season: Some(a.season),
+            episodes: vec![a.episode],
+            hint: a.name.clone(),
+            aired: None,
+        };
+    }
+    face.details = None;
+    face.state = UserState::default();
+    if let Some(a) = face.artwork.as_mut() {
+        a.still = None;
+    }
+    face
+}
+
+/// The show an item of its own or one of its episodes stands for, as far as the item says
+/// it: its name, its pictures and what TMDB says of it, nothing of the episode's.
+pub fn show_face(item: &Item) -> Item {
+    let Title::Episode { show, .. } = &item.title else {
+        return item.clone();
+    };
+    let mut face = item.clone();
+    face.title = Title::Show {
+        name: show.clone(),
+        episodes: 0,
+        seasons: 0,
+    };
+    face.details = item.show_details.clone();
+    face.show_details = None;
+    face.state = UserState::default();
+    if let Some(a) = face.artwork.as_mut() {
+        a.still = None;
+    }
+    face
 }
 
 /// An episode's line under its show: its number, or its date, and the title its name hints.
@@ -606,6 +693,67 @@ mod tests {
         );
         assert_eq!(tile_lines(&unknown), ("[Grp] [1080p]".to_string(), None));
         assert!(hero_facts(&unknown).contains("file's name"));
+    }
+
+    #[test]
+    fn a_series_next_episode_is_told_by_its_day_from_today() {
+        use tern_api::library::Date;
+        let date = |year, month, day| Date { year, month, day };
+        let coming = |date| Awaited {
+            season: 1,
+            episode: 3,
+            name: None,
+            date,
+            at: None,
+        };
+        // Tuesday 29 December 2026
+        let noon = Day::of(date(2026, 12, 29)).0 * 86_400 + 43_200;
+        let today = Today::at(noon, std::sync::Arc::default());
+        for (day, line) in [
+            (date(2026, 12, 29), "Next episode today"),
+            (date(2026, 12, 30), "Next episode tomorrow"),
+            (date(2026, 12, 31), "Next episode Thursday"),
+            (date(2027, 1, 4), "Next episode Monday"),
+            // a week on: the weekday would be today's
+            (date(2027, 1, 5), "Next episode 5 January 2027"),
+            // its day passed
+            (date(2026, 12, 28), "Episode 3 came out Monday"),
+            (date(2026, 12, 23), "Episode 3 came out Wednesday"),
+            (date(2026, 12, 22), "Episode 3 came out 22 December"),
+        ] {
+            assert_eq!(awaited(&coming(day), Some(&today)), line);
+        }
+        let summer = Today::at(noon - 200 * 86_400, std::sync::Arc::default());
+        assert_eq!(
+            awaited(&coming(date(2026, 12, 14)), Some(&summer)),
+            "Next episode 14 December"
+        );
+        // the clock not set yet: the date alone
+        assert_eq!(
+            awaited(&coming(date(2027, 1, 4)), None),
+            "Next episode 4 January 2027"
+        );
+    }
+
+    #[test]
+    fn a_waiting_series_tile_says_the_coming_episode_and_nothing_of_the_watched_one() {
+        let d = tern_api::library::Date {
+            year: 2027,
+            month: 1,
+            day: 4,
+        };
+        let item = crate::testing::waiting(502, 7, d, None);
+        let a = item.show_details.as_ref().and_then(|d| d.awaited.clone());
+        let face = awaited_face(&item, &a.expect("it waits"));
+        let (name, line) = caption(&face);
+        assert_eq!(name, "Show 7");
+        assert_eq!(line.as_deref(), Some("S01E03 \u{b7} Part 3"));
+        assert_eq!(state(&face.state), None);
+        assert_eq!(progress(&face.state), None);
+        // and the show's face nothing of any episode
+        let show = show_face(&item);
+        assert_eq!(hero_facts(&show), "2024  \u{b7}  Drama");
+        assert_eq!(overview(&show), Some("What the series is about."));
     }
 
     #[test]

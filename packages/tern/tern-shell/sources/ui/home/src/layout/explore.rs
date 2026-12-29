@@ -28,7 +28,7 @@ use super::{
     Art, BOTTOM_ROOM, BUTTON_GAP, BUTTON_H, CAPTION, COL, DIMMED, HERO_BUTTONS, HeroShows, LENS,
     MARGIN, POSTER_ASK, POSTER_H, POSTER_W, ROW_GAP, ROWS_PEEK, Row, TILE_GROW, TINT, WHITE, Words,
     below_alpha, button_ink, button_width, dim_since, glass, grey, plain_ground_seeded,
-    plain_picture, play_word, shadow, text, tile_state,
+    plain_picture, shadow, text, tile_state,
 };
 
 /// The switch's top: a small gap under the quad-bar (whose glass ends at 120), just wider
@@ -133,11 +133,14 @@ pub fn page_scroll(home: &Home) -> f32 {
 }
 
 /// What an Explore title's words say: the library item's when it is one (its state among its
-/// facts), else what the list carried and its fuller details once they came.
+/// facts), else what the list carried and its fuller details once they came, its logo among
+/// them (`told` of the way in, `View::told`). The list's overview stays when it had one, so
+/// nothing under the title moves as the details come.
 fn title_words<'a>(
     home: &'a Home,
     e: &'a ExploreItem,
     details: Option<&'a lib::Details>,
+    told: f32,
 ) -> Words<'a> {
     if let Some(item) = home.explore.library_item(e) {
         let mut w = Words::of(item);
@@ -146,27 +149,25 @@ fn title_words<'a>(
         }
         return w;
     }
-    // the fuller details its screen had, once it was opened
-    let details = details.or_else(|| {
-        home.explore
-            .last_details
-            .as_ref()
-            .filter(|(kind, tmdb, _)| (*kind, *tmdb) == (e.kind, e.tmdb_id))
-            .map(|(_, _, d)| d.as_ref())
-    });
-    let ratings = details
-        .map(|d| &d.ratings)
-        .filter(|r| !r.is_empty())
-        .unwrap_or(&e.ratings);
+    let details = details.or_else(|| home.explore.told.of(e.kind, e.tmdb_id));
+    let some = |o: &&str| !o.trim().is_empty();
+    let listed = e.overview.as_deref().filter(some);
     Words {
-        logo: None,
+        logo: details.and_then(|d| d.logo),
         title: e.title.clone(),
         facts: words::explore_facts(e.kind, e.year, details),
-        ratings: Some(ratings),
-        overview: details
-            .and_then(|d| d.overview.as_deref())
-            .or(e.overview.as_deref())
-            .filter(|o| !o.trim().is_empty()),
+        ratings: details
+            .map(|d| &d.ratings)
+            .filter(|r| !r.is_empty())
+            .or(Some(&e.ratings)),
+        overview: listed.or(details.and_then(|d| d.overview.as_deref()).filter(some)),
+        card: None,
+        before: details.map(|_| super::Before {
+            facts: words::explore_facts(e.kind, e.year, None),
+            ratings: Some(&e.ratings),
+            overview: listed.is_some(),
+            told,
+        }),
     }
 }
 
@@ -257,14 +258,7 @@ pub(super) fn title_row(l: &mut Layer, fonts: &Fonts, view: &View, row: &TitleRo
     let details = on(HeroButton::Details);
     x += super::morph_button(l, fonts, super::DETAILS, super::OPTIONS, x, y, details, p)
         + BUTTON_GAP;
-    let word = "Not in your library";
-    let ww = fonts.measure(Face::Label, word) + 48.0;
-    let h = 52.0;
-    let cy = y + (BUTTON_H - h) * 0.5;
-    l.shapes
-        .push(Shape::new(Kind::Fill, x, cy, ww, h, h * 0.5).color(grey(0.0, 0.5)));
-    let base = cy + h * 0.5 + 9.0;
-    text(l, fonts, Face::Label, word, x + 24.0, base, grey(1.0, 0.9));
+    super::said(l, fonts, "Not in your library", x, y);
     let hint = super::go_out(p);
     if hint > 0.0 {
         let line = fonts.fit(Face::Body, &b.hint, 1500.0);
@@ -306,16 +300,21 @@ const LIST_GAP: f32 = 16.0;
 /// What the hero shows: the shown title's words and buttons, cross-fading from the one
 /// before (of the same half). None with no hero.
 pub(super) fn hero_shows<'a>(home: &'a Home, view: &View) -> Option<HeroShows<'a>> {
+    let half = home.explore.half;
     let h = home.explore.hero_item()?;
     let was = view
         .explore_was
         .filter(|(half, t)| *half == home.explore.half && Some(*t) != Some(h.tmdb_id))
         .and_then(|(_, t)| home.explore.find(t));
     Some(HeroShows {
-        now: title_words(home, h, None),
-        was: was.map(|w| title_words(home, w, None)),
+        now: title_words(home, h, None, view.told.value),
+        was: was.map(|w| title_words(home, w, None, 1.0)),
         mix: view.explore_mix.value.clamp(0.0, 1.0),
-        upcoming_logo: None,
+        // asked ahead with its backdrop, unseen
+        upcoming_logo: home
+            .upcoming_explore_hero(half)
+            .and_then(|t| home.explore.find(t))
+            .and_then(|e| title_words(home, e, None, 1.0).logo),
         row: hero_row(home, h),
         row_was: was.map(|w| hero_row(home, w)),
     })
@@ -324,7 +323,11 @@ pub(super) fn hero_shows<'a>(home: &'a Home, view: &View) -> Option<HeroShows<'a
 /// The bubbles of the title `e` in the hero.
 fn hero_row(home: &Home, e: &ExploreItem) -> Row {
     if e.in_library.is_some() {
-        Row::Play(play_word(home.explore.library_item(e)))
+        match (home.explore.library_item(e), home.explore_waits(e)) {
+            (_, Some(line)) => Row::Waits(line),
+            (Some(item), None) => super::library_row(home, item),
+            (None, None) => Row::Play(crate::home::PLAY),
+        }
     } else {
         Row::Ask(TitleRow::of(home, e))
     }
@@ -772,7 +775,7 @@ pub fn title_screen(
         ..Layer::new()
     };
     let dy = DOWN + (REST_DY - DOWN) * p + drop;
-    let w = title_words(home, &v.item, v.details.as_deref());
+    let w = title_words(home, &v.item, v.details.as_deref(), view.told.value);
     let lower = super::grown_text(&mut l, fonts, art, &w, 1.0, dy, home.ratings_mono, 2, p);
     let y = HERO_BUTTONS + dy + lower;
     let row = TitleRow::of(home, &v.item);
@@ -825,13 +828,10 @@ fn title_pane(
         col_w,
         first,
     } = pane(&mut l, fonts, top, heads);
-    let d = v.details.as_deref().or_else(|| {
-        home.explore
-            .last_details
-            .as_ref()
-            .filter(|(kind, tmdb, _)| (*kind, *tmdb) == (v.item.kind, v.item.tmdb_id))
-            .map(|(_, _, d)| d.as_ref())
-    });
+    let d = v
+        .details
+        .as_deref()
+        .or_else(|| home.explore.told.of(v.item.kind, v.item.tmdb_id));
     let rows = d
         .map(|d| crate::detail::words::title_facts(shows, d))
         .unwrap_or_default();

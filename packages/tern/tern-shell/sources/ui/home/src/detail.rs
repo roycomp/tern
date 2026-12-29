@@ -19,14 +19,24 @@
 //! its length, its date and ratings, and its file as the core reads it (asked as the
 //! screen opens: [`FileState`]). All of it shows at once: nothing scrolls, so Up and Down
 //! do nothing on the buttons (the focus stays where it is).
+//!
+//! A series has the same screen (the user, 2026-12-29), opened by a hero's Details from any
+//! of its episodes or its own item ([`DetailView::open_series`]): the show's words, never an
+//! episode's; in the bottom half who made it and what of it is on the box; a third button,
+//! Episodes, at Options' right, opens its seasons and episodes (`crate::show`), whose state
+//! the screen holds meanwhile ([`DetailView::series`]). Its menu is the series', asked of the
+//! show's own item, so it opens once the core gave that. A series waiting for its next
+//! episode has nothing to play: its Play is greyed and never has the focus.
 
 use tern_api::input::Key;
 use tern_api::library::{
     ArtworkChoice, ArtworkChoices, FileInfo, Item, ItemId, LibraryError, MatchState, PictureId,
-    ProbeError,
+    ProbeError, ShowEpisodes, ShowId,
 };
 
+use crate::library::words::show_face;
 use crate::options::{Choice, Options, Picked, Scope};
+use crate::show::ShowView;
 
 pub mod words;
 
@@ -35,6 +45,8 @@ pub mod words;
 pub enum Button {
     Play,
     Options,
+    /// A series' only: its seasons and episodes.
+    Episodes,
 }
 
 /// What the screen knows of the film's file (asked as the screen opens).
@@ -57,6 +69,11 @@ pub enum Step {
     AskArtwork(ItemId),
     /// What the film's file is, asked of the core (as the screen opens).
     AskFileInfo(ItemId),
+    /// A series' own item with its seasons and episodes, asked of the core (as the screen
+    /// opens).
+    AskEpisodes(ShowId),
+    /// A series' seasons and episodes, opened.
+    Episodes,
     /// One chosen: the title's poster or its backdrop.
     SetArtwork {
         item: ItemId,
@@ -70,7 +87,15 @@ pub enum Step {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DetailView {
+    /// The film; a series' show, as far as what it was opened from says it, then its own item
+    /// ([`DetailView::own`]).
     pub item: Item,
+    /// A series: its seasons and episodes as its view shows them (`crate::show`), which
+    /// Episodes opens and Back from it returns here. None for a film.
+    pub series: Option<Box<ShowView>>,
+    /// The series waits for its next episode: nothing to play, so Play never has the focus
+    /// (Home's to say, before each key).
+    pub waits: bool,
     pub button: Button,
     /// The Options menu, open.
     pub menu: Option<Options>,
@@ -213,6 +238,8 @@ impl DetailView {
     pub fn open(item: Item) -> DetailView {
         DetailView {
             item,
+            series: None,
+            waits: false,
             button: Button::Play,
             menu: None,
             art: None,
@@ -221,6 +248,53 @@ impl DetailView {
             slides: false,
             file: None,
             collection: None,
+        }
+    }
+
+    /// The screen of the series `item` is of (its own item or one of its episodes), by a
+    /// hero's Details: its details show at once. Its request; none for an item of no series.
+    pub fn open_series(item: Item) -> Option<(DetailView, Step)> {
+        let (v, _) = ShowView::open(item)?;
+        let show = v.show;
+        let mut d = DetailView::open(show_face(&v.item));
+        d.series = Some(Box::new(v));
+        d.opened_from_hero();
+        Some((d, Step::AskEpisodes(show)))
+    }
+
+    /// The item what is asked of the title is asked of: the film's; a series' show's own,
+    /// once the core gave it, never the episode's the screen was opened from.
+    pub fn own(&self) -> Option<ItemId> {
+        match &self.series {
+            Some(v) => v.own().map(|i| i.id),
+            None => Some(self.item.id),
+        }
+    }
+
+    /// The core's answer to the episodes asked for `show`; whether it was this screen's.
+    pub fn episodes_answered(
+        &mut self,
+        show: ShowId,
+        episodes: Result<Box<ShowEpisodes>, LibraryError>,
+    ) -> bool {
+        let ours = self
+            .series
+            .as_mut()
+            .is_some_and(|v| v.answered(show, episodes));
+        if ours {
+            self.series_follows();
+        }
+        ours
+    }
+
+    /// A series' show and its menu's words as its episodes have them now.
+    pub fn series_follows(&mut self) {
+        let Some(v) = &self.series else {
+            return;
+        };
+        self.item = show_face(&v.item);
+        if let Some(m) = self.menu.as_mut() {
+            m.watched = v.watched(Scope::Series);
         }
     }
 
@@ -281,6 +355,13 @@ impl DetailView {
     /// (one played since stands for it now) brings only the versions' states: the screen
     /// stays on the version, and the file, it shows.
     pub fn item_changed(&mut self, item: &Item) -> bool {
+        if let Some(v) = self.series.as_mut() {
+            let changed = v.item_changed(item);
+            if changed {
+                self.series_follows();
+            }
+            return changed;
+        }
         if self.item.id == item.id && self.item != *item {
             self.item = item.clone();
             if let Some(m) = self.menu.as_mut() {
@@ -314,9 +395,14 @@ impl DetailView {
         }
     }
 
-    /// The Options menu, opened: artwork only of a title TMDB knows.
+    /// The Options menu, opened: artwork only of a title TMDB knows. A series', not before
+    /// its own item is there.
     fn open_menu(&mut self) {
-        let mut m = Options::new(Scope::Film, self.item.state.watched, false);
+        let mut m = match &self.series {
+            Some(v) if v.own().is_none() => return,
+            Some(v) => Options::new(Scope::Series, v.watched(Scope::Series), false),
+            None => Options::new(Scope::Film, self.item.state.watched, false),
+        };
         if self.item.matched != MatchState::Matched {
             m = m.off(Choice::Artwork, NO_ARTWORK);
         }
@@ -350,8 +436,21 @@ impl DetailView {
 
     fn key_buttons(&mut self, key: Key) -> Step {
         match key {
-            Key::Left => self.button = Button::Play,
-            Key::Right => self.button = Button::Options,
+            Key::Left => {
+                self.button = match self.button {
+                    Button::Episodes => Button::Options,
+                    Button::Options if self.waits => Button::Options,
+                    Button::Play | Button::Options => Button::Play,
+                }
+            }
+            Key::Right => {
+                self.button = match self.button {
+                    Button::Play => Button::Options,
+                    Button::Options | Button::Episodes if self.series.is_some() => Button::Episodes,
+                    Button::Options | Button::Episodes => Button::Options,
+                }
+            }
+            Key::Select if self.button == Button::Episodes => return Step::Episodes,
             // Details: the details come; Options, once they show: its menu
             Key::Select if self.button == Button::Options && !self.open => self.open = true,
             Key::Select if self.button == Button::Options => self.open_menu(),
@@ -402,15 +501,16 @@ impl DetailView {
                 Step::Nothing
             }
             Picked::Chose(c) => {
+                let watched = self.menu.as_ref().is_some_and(|m| m.watched);
                 self.menu = None;
                 match c {
-                    Choice::Watched => Step::SetWatched(self.item.id, !self.item.state.watched),
+                    Choice::Watched => Step::SetWatched(self.item.id, !watched),
                     Choice::Artwork => {
                         self.art = Some(ArtView::new());
                         Step::AskArtwork(self.item.id)
                     }
                     Choice::Remove => Step::Remove(self.item.clone()),
-                    // not a film's row
+                    // not a film's row, nor a series'
                     Choice::StartOver => Step::Nothing,
                 }
             }

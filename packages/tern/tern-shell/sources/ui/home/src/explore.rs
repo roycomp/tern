@@ -12,9 +12,10 @@
 //! mark, progress, details screen, series view and Play are the library's). A title not in
 //! the library opens a
 //! screen of its own ([`ExploreDetail`]): its fuller details asked of the core, what the list
-//! carried shown until they come.
+//! carried shown until they come. Those details bring its logo, so they are asked for the
+//! title the hero shows too, and for the next one ([`Told`]: each once, the last kept).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use tern_api::library::{
     self as lib, Details, Explore, ExploreError, ExploreItem, ExploreList, ItemId, Kind,
@@ -155,10 +156,76 @@ impl Half {
 /// What OK asked of a title the library has, before the core said what it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
-    /// OK on its poster: a film's screen (or it plays, in progress), a show's series.
+    /// OK on its poster: a film's screen (or it plays, in progress), a show's episodes.
     Poster,
-    /// The hero's Details: a film's screen, a show's series.
+    /// The hero's Details: a film's screen, a show's own.
     Details,
+}
+
+/// The titles' fuller details kept at most: the last answered.
+const TOLD: usize = 64;
+
+/// The fuller details of titles not in the library (a title: its kind and TMDB id): what
+/// was answered last, what is on its way, and what couldn't be had.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    kept: VecDeque<((Kind, u64), Box<Details>)>,
+    asking: Vec<(Kind, u64)>,
+    /// Not asked again by the hero (their own screen does) until the page is come to anew.
+    failed: Vec<(Kind, u64)>,
+}
+
+impl Told {
+    pub fn of(&self, kind: Kind, tmdb: u64) -> Option<&Details> {
+        self.kept
+            .iter()
+            .find(|(t, _)| *t == (kind, tmdb))
+            .map(|(_, d)| d.as_ref())
+    }
+
+    /// Whether the hero is to ask for a title's: neither kept, on their way, nor failed.
+    pub fn lacks(&self, title: (Kind, u64)) -> bool {
+        self.of(title.0, title.1).is_none()
+            && !self.asking.contains(&title)
+            && !self.failed.contains(&title)
+    }
+
+    /// A title's to be asked now, for the hero or its own screen: whether they are, neither
+    /// kept nor on their way.
+    pub fn ask(&mut self, title: (Kind, u64)) -> bool {
+        self.failed.retain(|t| *t != title);
+        let ask = self.lacks(title);
+        if ask {
+            self.asking.push(title);
+        }
+        ask
+    }
+
+    fn answered(&mut self, title: (Kind, u64), details: Option<Box<Details>>) {
+        self.asking.retain(|t| *t != title);
+        match details {
+            Some(d) => {
+                self.kept.retain(|(t, _)| *t != title);
+                self.kept.push_back((title, d));
+                if self.kept.len() > TOLD {
+                    self.kept.pop_front();
+                }
+            }
+            None if self.failed.contains(&title) => {}
+            None => self.failed.push(title),
+        }
+    }
+
+    /// What was kept may name pictures that are gone (the artwork reset): asked anew.
+    pub fn forget(&mut self) {
+        self.kept.clear();
+        self.failed.clear();
+    }
+
+    /// The page come to anew: what couldn't be had may be asked again.
+    pub fn try_again(&mut self) {
+        self.failed.clear();
+    }
 }
 
 /// A library title chosen before its item came: opened when it comes, if the focus is still
@@ -208,9 +275,9 @@ pub struct ExploreView {
     pub by_setting: RatingSource,
     /// OK on a library title before its item came: opened when it comes.
     pub pending: Option<Pending>,
-    /// The fuller details of the last title not in the library whose screen was opened (its
-    /// kind and TMDB id): its hero's words say them too.
-    pub last_details: Option<(Kind, u64, Box<Details>)>,
+    /// The fuller details of the titles not in the library: the hero's words say them, and
+    /// the title's own screen.
+    pub told: Told,
 }
 
 impl ExploreView {
@@ -223,7 +290,7 @@ impl ExploreView {
             asking: Vec::new(),
             by_setting,
             pending: None,
-            last_details: None,
+            told: Told::default(),
         }
     }
 
@@ -458,6 +525,11 @@ impl ExploreView {
         }
         self.known.insert(item.id, item.clone());
         true
+    }
+
+    /// A title's fuller details answered, or not to be had.
+    pub fn details_answered(&mut self, kind: Kind, tmdb: u64, details: Option<Box<Details>>) {
+        self.told.answered((kind, tmdb), details);
     }
 
     /// A library item asked for couldn't be had: it may be asked again later.

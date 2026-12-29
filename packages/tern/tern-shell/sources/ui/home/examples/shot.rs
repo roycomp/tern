@@ -17,7 +17,8 @@
 //!      wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|
 //!      phone-refused|phone-closed>|
 //!      slide-<movies|tile|recent|search|explore|title|show|poster|collection>-<open|close>-<percent>|
-//!      hero-<movies|request|popular|popular-own|top|top-own|downloading|more|seasons>|
+//!      hero-<movies|request|popular|popular-own|top|top-own|downloading|more|seasons|logo|
+//!      waiting|waiting-tile|series|series-waiting>|
 //!      versions-<hero|detail>-<percent>|collection-card|collection-view|collection-view-<n>|
 //!      collection-info|
 //!      subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|

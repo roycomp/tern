@@ -2225,6 +2225,68 @@ fn show(r: &mut Rig) {
     r.press("close the show (Back)", Key::Back);
 }
 
+/// The fake core's series in Continue, its hero: its own screen by Details, then its
+/// episodes and back; and once it is all watched, waiting for its next episode (on the
+/// rig's first of January 1970, a Thursday: "Next episode Sunday").
+fn series(r: &mut Rig) {
+    use crate::home::{Focus, HeroButton};
+    use tern_api::library::{Awaited, Date, LibraryRequest, fake};
+    start(r);
+    r.go(&[Key::Right]);
+    r.wait(600);
+    r.rest();
+    r.go(&[Key::Down, Key::Right]);
+    let of_show = |r: &Rig| {
+        let next = r.front.home.content[1].rows.first()?.items.first()?;
+        (next.show == Some(fake::SHOW)).then_some(next.id)
+    };
+    let on_hero = |r: &mut Rig| {
+        r.front.home.content[1].hero = of_show(r);
+        r.front.home.focus = Focus::Hero(HeroButton::Details);
+        r.rest();
+        r.wait(500);
+        r.rest();
+    };
+    on_hero(r);
+    r.part("open a series' Details from the hero (Select)", |r| {
+        r.key(Key::Select);
+        r.rest();
+        r.wait(400);
+        r.rest();
+    });
+    r.press("a series' Details: Right (Episodes)", Key::Right);
+    r.part("its episodes (Select) and back (Back)", |r| {
+        r.key(Key::Select);
+        r.rest();
+        r.key(Key::Back);
+        r.rest();
+    });
+    r.press("close a series' Details (Back)", Key::Back);
+    r.core.library_mut().set_awaited(Some(Awaited {
+        season: 1,
+        episode: 9,
+        name: None,
+        date: Date {
+            year: 1970,
+            month: 1,
+            day: 4,
+        },
+        at: None,
+    }));
+    r.core
+        .send(tern_api::Request::Library(LibraryRequest::SetWatched {
+            item: fake::show_item(),
+            watched: true,
+        }));
+    r.rest();
+    on_hero(r);
+    r.part("a series that waits: its hero, one redraw", |r| {
+        r.next(Next::Plane(PlaneEvent::Redraw));
+        r.rest();
+    });
+    r.press("a series that waits: its tile (Down)", Key::Down);
+}
+
 fn explore(r: &mut Rig) {
     start(r);
     r.part("tab change: to Explore (Right, Right)", |r| {
@@ -2540,12 +2602,13 @@ fn notice(r: &mut Rig) {
     });
 }
 
-const SCENARIOS: [Scenario; 13] = [
+const SCENARIOS: [Scenario; 14] = [
     ("Home: rest, rows, hero, tabs", home),
     ("Details: open, move, close; a tile's slide", details),
     ("A collection's view", collection),
     ("A film's versions", versions),
     ("A show: seasons and episodes", show),
+    ("A series: its own screen, and waiting", series),
     ("Explore", explore),
     ("A shelf's full list (the grid)", all),
     ("Search and its keyboard", search),

@@ -116,7 +116,9 @@ Power) is the **clock bar**.
 
 - Moving the selection up into the bar highlights an icon, which widens smoothly to show
   its word ("Movies", "TV" and so on).
-- Moving the selection from one tab to the next changes the tab shown below.
+- Moving the selection from one tab to the next changes the tab shown below: one fades out
+  as the other fades in, and nothing moves (the user, 2026-12-29; it slid up a little until
+  then), a page left scrolled included.
 - OK on an icon acts:
 
 | Icon | Moving onto it | OK |
@@ -275,9 +277,28 @@ The same as Movies, except the first row, **Resume / Continue**, which joins two
 As built (2026-12-15): Resume is the core's (episodes stopped partway) as wide stills (see
 Movies); Continue comes later.
 
+**A series waiting for its next episode** (the user, 2026-12-29: "it should show in the
+resume list, just with the play/resume button greyed out and a tag saying when the next ep
+is available"): a series whose episodes on the box are all watched stays in Continue while
+the season's next is to come (the core says which and when, `Details::awaited`; never for a
+new season's first).
+
+- **Its tile** says the coming episode (`S01E03`, its name in the caption), with no progress
+  bar and no watched mark.
+- **The hero** says that episode's number and name and the show's overview. **Continue** is
+  greyed and never has the focus, which starts on Details; beside the buttons a dark capsule,
+  Explore's "Not in your library" one, says when: "Next episode today", "tomorrow", "Monday"
+  (two to six days on), "14 January" (later; its year when it isn't this one), and once its
+  day has passed with it not on the box, "Episode 3 came out Monday". The day is its air
+  time's in the box's time zone, else TMDB's date; the words change as midnight passes.
+- **Nothing plays for it**, wherever the series stands (its tile, the hero here and on
+  Explore, its own screen, Search): the Play key says the same line as a message. OK on its
+  tile opens its episodes, where any of them can be played again.
+
 ### A show's seasons and episodes
 
-Opened by OK on a show in the full TV list (Play there plays its next episode at once).
+Opened by OK on a show in the full TV list (Play there plays its next episode at once), on
+its tile, or by **Episodes** on its own screen ("A series' screen"), which Back returns to.
 Over the show's backdrop: its logo (else its name, large) and year · runtime ·
 certification · genres; under them the **season chooser**, a glass capsule of the seasons
 like the sort chooser (the one shown on a faint fill, a lens of brighter glass while it has
@@ -299,7 +320,7 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
   chooser's first season, Down to the list. On an episode Left or Menu open its options, and
   so does Right unless the list has a scroll bar (more than four episodes), which it then
   goes onto ("Scroll bars"); OK or Play plays it. Back closes an open menu, else returns to
-  the full list.
+  where the show was opened from.
 - **Options** (a menu of smoked glass, the film screen's):
   - the series' (under the bubble): mark the series watched or unwatched (every episode of
     every season, the specials among them; the show's item, one request; "Mark series as
@@ -414,7 +435,7 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
    Popular, and on the way (the user, 2026-12-28). Movies at start; the half chosen is kept
    for the session.
    Changing it cross-fades the page as a change of tab does (its content slides in a
-   little), the switch itself staying as it is.
+   little here), the switch itself staying as it is.
 2. **The hero cluster**: the first Popular title at first, then, as on Movies, a new one
    of the half's **Popular** picked at random every *Hero rotation* seconds (each of them
    before any again; never one of Top rated) while the focus is on the quad-bar, the switch
@@ -423,16 +444,21 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
    a new pick). On a poster it follows the title the focus rests on, after the Movies tab's
    delay (250 ms), and holds there; once the focus leaves the rows it rotates again from
    Popular an interval on. The half not shown waits (its interval starts when it shows).
-   The next hero's backdrop is fetched ahead. Its text (logo or
-   title, facts with ratings, overview) over its backdrop, which cross-fades from title to
-   title. Under it, for a title the library has, the Movies hero's **Play** and **Details**
-   (Play reads "Resume" for a film in progress); for one it hasn't, **what its own screen
-   shows** (the user, 2026-12-28; a dimmed Play until then): **Request** with the word of its
-   state (dimmed when it takes no OK), **Request more** for a show that has it, **Details**,
-   the dark "Not in your library" capsule, and the state's line under them ("Request",
-   below). One function draws that row for both (`layout::explore::title_row`). The cluster
-   sits low while the rows peek (the focus on the bar, the switch or the hero) and goes up
-   with them, as on Movies.
+   The next hero's backdrop and logo are fetched ahead. A title the library hasn't has its
+   **logo** and fuller facts from TMDB's details (the user, 2026-12-29), asked once for each
+   title the hero settles on (at once on the poster the focus rests on, else after 250 ms)
+   and for the next one, the last 64 kept (`explore::Told`): the logo cross-fades from the
+   title in large type, the facts line and ratings from the list's; the list's overview
+   stays, so nothing under them moves. No logo, or no answer: the title in large type. Its
+   text (logo or title, facts with ratings, overview) over its backdrop, which cross-fades
+   from title to title. Under it, for a title the library has, the Movies hero's **Play** and
+   **Details** (Play reads "Resume" for a film in progress); for one it hasn't, **what its own
+   screen shows** (the user, 2026-12-28; a dimmed Play until then): **Request** with the word of
+   its state (dimmed when it takes no OK), **Request more** for a show that has it, **Details**,
+   the dark "Not in your library" capsule, and the state's line under them ("Request", below).
+   One function draws that row for both (`layout::explore::title_row`). The cluster sits low
+   while the rows peek (the focus on the bar, the switch or the hero) and goes up with them, as
+   on Movies.
 3. **Popular** and **Top rated** of the half's kind, up to 40 plain posters each, scrolling
    like Movies' rows, the corner's carets as Movies'; a library title
    carries its watched tick and progress bar. Popular's focused poster has **no caption**
@@ -476,15 +502,16 @@ refreshes a list it already showed; a failure later keeps the titles shown.
 **A title from Explore:** one the library has is that library item everywhere. A film: OK
 on its poster opens its own screen, or plays it if in progress (as on Movies); the hero's
 Details opens its screen; Play (the button or the key) plays it from where it stopped. A
-show: OK on its poster and the hero's Details open its seasons and episodes (the TV tab's
-series view); Play plays its next episode. A title the library hasn't opens **its own
-screen** (OK on its poster, or Details), in the film screen's look (backdrop, logo or title,
-facts with ratings, overview, who directed and who is in it, once TMDB's fuller details
-come; what the list carried until then), with no Options, a dark capsule saying
-**"Not in your library"**. A show's facts there: its
-seasons, its years ("2019–2023", or "2019–" while it runs), certification and genres; "Created
-by" its creators. Back returns to where it was opened from. The Play key on such a poster
-says it isn't in the library. A TMDB search result opens the same screen.
+show: OK on its poster opens its seasons and episodes (the TV tab's series view), the
+hero's Details its own screen ("A series' screen"); Play plays its next episode ("Resume" or
+"Continue" when it is in TV's Continue; greyed while it waits for one). A title the library
+hasn't opens **its own screen** (OK on its poster, or Details), in the film screen's look
+(backdrop, logo or title, facts with ratings, overview, who directed and who is in it, once
+TMDB's fuller details come; what the list carried until then), with no Options, a dark
+capsule saying **"Not in your library"**. A show's facts there: its seasons, its years
+("2019–2023", or "2019–" while it runs), certification and genres; "Created by" its
+creators. Back returns to where it was opened from. The Play key on such a poster says it
+isn't in the library. A TMDB search result opens the same screen.
 
 **OK on a poster brings the hero down, as on Movies' Recently added** (the user, 2026-12-28;
 it cross-faded until then): for a film the library has and for any title it hasn't, in both
@@ -1262,9 +1289,6 @@ Two candidates, off in what ships (`AUDIT_CANDIDATE`), to be measured on the box
   from 0.55 to 0.45), would look calmer and cost what a step does (about 4 ms of the Pi 5's
   GPU a frame, where the way onto the TV takes 22 and the way back about twice that): to
   choose.
-- **A show's information** (2026-12-18): a film's screen shows its people and file under its buttons; a show's screen is its seasons and episodes list and has no place for its
-  creators and cast yet. Where should they go (a part above the seasons, an Info key)?
-
 - **Hero:** ten titles back; its time is now a setting (8 s by default; the design said
   about 5 s): the default to confirm. Behind the full list and a show the background is the
   generated one (the full list) or the show's backdrop.
@@ -1477,9 +1501,7 @@ details should slide up from below and take up half the screen."). As built:
   opens the film's Options menu, as before), Play plays, Back leaves.
 - **No cast row**: the core's credits are left as they are (an Explore title's pane names
   its cast, "With"); the screen shows no portraits and asks for none.
-- **A show's screen** has no information part yet: its screen is the seasons and episodes
-  list, with no buttons to scroll down from; its creators and cast would need a place of
-  their own there (open, below).
+- **A show's screen** is the same ("A series' screen", below).
 
 ### Details only by Details, sliding both ways (the user, 2026-12-19)
 
@@ -1522,20 +1544,35 @@ described earlier. the two buttons should be play and options."
   its dimmed Play and its Details cross-faded into them), so they rise with the cluster and
   only the line under them goes out, over the first third (the pane says it). *Open*: what
   Options should hold for such a title.
-- **An Explore title's details** (not in the library): the top half as a film's (its title
-  in large type, it has no logo; facts and ratings on the whole width; the whole overview),
+- **An Explore title's details** (not in the library): the top half as a film's (its logo
+  once TMDB's details bring it; facts and ratings on the whole width; the whole overview),
   the bottom half a pane of two columns: **the film** or **the show** (Directors, Writers,
   Runtime, Released, Rated, or Created by, Seasons, Aired "2019–2023", Rated; then With, the
   first six of the cast; Ratings), "Asking TMDB…" until TMDB's details come (or why they
   can't); and **your request**: Radarr's (Sonarr's) state ("Requested", "Downloading 45%")
   and its line. The seasons' list for a show opens under the buttons, over the pane. The
-  hero's words keep what the screen learnt of the title (`ExploreView::last_details`), so
-  going back changes no word.
-- **A show from a hero's Details** (Explore's TV half; TV's hero when it shows a show): the
-  hero's cluster lifts towards the top as it fades out (gone at 70 % of the way) while the
-  episodes' list comes up from below the frame into its place; the bar of seasons and its
-  bubbles cross-fade in where Home's bars were. Back: the list goes down out of the frame,
-  the cluster comes down fading in. A show opened from a tile cross-fades as before.
+  hero and the screen say the same details (`ExploreView::told`), so opening it and going
+  back change no word.
+
+### A series' screen (the user, 2026-12-29)
+
+"add the same details page for series. the details button for a show that is in progress
+should just show the details of the whole series. details of individual episodes are shown in
+the episode list anyway." A hero's **Details** on any series of the library, TV's or
+Explore's, opens a film's screen for the whole show, with the film's motion both ways:
+
+- **Top half:** the show's logo, facts, ratings and whole overview, never an episode's: the
+  hero's words for its episode cross-fade into them as they rise. **Play** says and plays
+  what TV's Continue has of the series (Resume, Continue, greyed while it waits), else Play
+  and the series from its next episode; **Options** is the series' menu (marks, artwork,
+  removal, asked of the show's own item, so not before the core gave it).
+- **Episodes**, a third button at Options' right, fades in as the screen opens and opens the
+  seasons and episodes (a cross-fade, and back): from the hero OK, Right, OK.
+- **Bottom half:** **the show** (Created by, First aired, Runtime, Rated, With, Ratings) and
+  **in your library** (its episodes and how many are watched, then each season's; past the
+  pane's room "and 3 more").
+
+OK on a series' tile opens its episodes as before.
 
 **A file's name whole** (the user, 2026-12-19: "file names that are too long and get
 truncated should just wrap to a new line so they are fully visible"): the File value wraps
