@@ -3721,3 +3721,11 @@ free, but nothing has been played since the image's restart, so the fix is not s
 - Image `devel-20261228231259-436065c-home`: gate 17 of 17, installed with one reboot, healthy
   (`docs/logs/2026-12-28-after-second-install.txt`). The decoder's fix is still to be tried: nothing was played between
   the two installs.
+
+## 2026-12-29 — Streaming researched; a handover
+
+Compared debrid services, Easynews and reading straight from Usenet. No published test puts a debrid service beside
+Usenet on the same titles; the figures there are don't show it faster, but it is simpler to build and its files are whole.
+Proposed: test both on the user's line, then build one. The user hasn't approved it: no branch, no code. Plan, research
+and handover: `docs/logs/2026-12-29-streaming-plan.md`, `docs/logs/2026-12-29-streaming-research.md`,
+`docs/logs/handoff-next.md`.

@@ -1043,3 +1043,14 @@ After trying image `bac9910-home`:
 - Added the same evening, Explore: the Movies/TV switch covers the top of the logo; the name, year and "In your
   library" under the poster row aren't needed (the hero has them): "move everything down a bit so that the movies/tv
   bubble doesnt cover the top of the clearlogo and everything fits nicely".
+
+## 2026-12-29 — Streaming titles that aren't in the library (research only)
+
+- The best way to stream, with the fewest extra subscriptions: a debrid service, or straight from Usenet. Up to remux
+  quality, the first frame in about 2 s and certainly under 5 s, skipping fairly free of lag; light on the hardware,
+  sensibly sized buffers. In Search and Explore only, a Stream bubble for a title not available locally, chosen by a
+  quality profile or scoring list as Radarr and Sonarr do. "we will discuss the details later when implementing this, for
+  now just research what the best method of streaming is". On a new feature branch, merged into `main` later.
+- Then: would a debrid service start faster and skip more steadily? If so its price is fine, for popular and recent titles
+  only, the rest the existing way.
+- Then: "create a handoff package for a new session".
