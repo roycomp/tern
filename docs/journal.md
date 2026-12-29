@@ -3729,3 +3729,19 @@ Usenet on the same titles; the figures there are don't show it faster, but it is
 Proposed: test both on the user's line, then build one. The user hasn't approved it: no branch, no code. Plan, research
 and handover: `docs/logs/2026-12-29-streaming-plan.md`, `docs/logs/2026-12-29-streaming-research.md`,
 `docs/logs/handoff-next.md`.
+
+## 2026-12-29 — A fade, a series' own screen, Explore's logos, a series that waits
+
+- **Main views** cross-fade only, nothing slides up (`d4cbf77`).
+- **A series' own screen** (`d4cbf77`): a hero's Details on any series opens the film screen for the whole show; Episodes
+  is its third button.
+- **Logos, two causes.** TMDB's `.svg` logos (16 titles) could not be decoded and were given up after three tries: asked
+  as `.png` now, which the image server makes of any of them; schema step 18 made them due again (`11beeed`). Explore
+  never asked for the logo of a title not in the library: `Details::logo` (`73660ca`), asked for the hero settled on and
+  the next (`d4cbf77`).
+- **A show waiting for its season's next episode** stays in Continue (`11beeed`, `d4cbf77`): TMDB's day, Sonarr's time
+  from its calendar when within two days of it (TMDB has the US date only). My choices: dropped a week after the day if
+  the file hasn't come; a season still airing is fetched again daily.
+- Checked: the whole workspace's tests, clippy, fmt. Image `f02bf92-home` installed on the box: the gate passed, no
+  restart, schema 18, 16 of 16 `.svg` logos fetched, 33 air times kept, one show meets the waiting rule, with the right
+  day. Not looked at on the TV yet: the screens themselves and how the series' screen moves.

@@ -8,7 +8,7 @@ requests as the user worded them are in [requests.md](requests.md). Older handof
 
 The tag `v0.1` (local until the user pushes it) marks the state to come back to: `git switch -c
 from-v0.1 v0.1`, then `TERN_UI=home make image` (at the tag the default was still the text UI;
-on `main` a plain `make image` builds Home). The box runs a later one, `436065c-home` (2026-12-28).
+on `main` a plain `make image` builds Home). The box runs a later one, `f02bf92-home` (2026-12-29).
 
 ## Tern today
 
@@ -28,7 +28,7 @@ reading straight from Usenet, side by side, then build one of them as one seekab
 
 - **Streaming:** whether to run the side-by-side test, or what to change in the plan.
 
-- **To try on the TV** (the box runs `436065c-home`, 2026-12-28): Up and Down held in a 4K film, then another film;
+- **To try on the TV** (the box runs `f02bf92-home`, 2026-12-29): a series' own screen, Explore's logos, a series that waits in Continue;
   a series marked watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the
   bigger bubbles; Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear
   of the switch; a collection's fade. Then read, over SSH: "HEVC decoder opens with … of CMA free" level over the skips,
