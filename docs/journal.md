@@ -3758,3 +3758,15 @@ The user gave the box a config; it had connected again by itself after a restart
 - busybox's `ip rule` shows rule 91 as a bare "lookup main": it is DHCP's, its ports aren't printed (`DHCP_RULE`).
 - One short reading through the tunnel: well above what a 4K remux needs.
 - Not tried on the box: the tunnel dropping (it would mean changing its state); the e2e tests cover it.
+
+## 2026-12-29 — A show in two groups is one (b87cda9)
+
+- Cause: a season's first episodes were found by a scan (group key: name and year), the rest told by Sonarr with its ids
+  (key `tmdb:<id>`). Both groups were matched to the same title, and shows are listed by group. Films weren't affected:
+  their versions fold by title.
+- Fix: `Library::set_matched` gives the files of all of a show's groups to the lowest; `group_for` sends later files there
+  by either key; `News::Joined` has the rows, list and episodes asked again; schema step 19 joins those there already.
+- Tried on a copy of the box's library: the files moved, one show with all its episodes, no show twice, user state unchanged.
+- Asked too: does Update library clean? Yes: a file gone from a share that lists is hidden at once, its row (with the
+  user's marks) dropped after 30 days; at once when Radarr or Sonarr says it was deleted. Titles' details without any file
+  are never deleted: unseen, but kept past TMDB's 6 months; not changed here.

@@ -362,3 +362,8 @@ registration vs typed by the user; a listening port on the box.
   LAN leaves the table until the next look (a private one is never touched).
 - private-check looks at no commit date's UTC offset: all are +0000 so far; one made in summer time or
   elsewhere would show a time zone.
+
+## Details of titles no longer on the box (2026-12-29, open)
+
+`titles` rows are never deleted, so those of deleted films and shows stay (unseen, a few kB each), also past the 6 months
+TMDB allows. Drop those without a group that has a file, after a while?

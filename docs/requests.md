@@ -1072,3 +1072,9 @@ After trying image `bac9910-home`:
 
 "wireguard is connected, thoroughly check it. make sure all traffic goes through wireguard". Streaming: the debrid
 service's side of the test first, once this holds.
+
+## 2026-12-29 — A show twice in the library, then an image on the box
+
+"there is also one bug which should be addressed on the main branch where [a show] is showing up twice. both are [the same
+season] but one has the first [episodes], and the other has the rest. figure out the cause of this and fix it. once fixed, build from main
+and update the pi. also, just to check, updating the library also cleans the library right?"
