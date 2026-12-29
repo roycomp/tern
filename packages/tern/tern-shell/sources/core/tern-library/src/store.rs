@@ -68,6 +68,7 @@
 //! - Step 18: `air_times`, when the coming episodes air (UTC), by the show's TMDB id, as the
 //!   user's Sonarr has it ([`Library::put_air_times`]); the logos TMDB has as `.svg`, which
 //!   were given up as unreadable, due again (asked as `.png` now: `tmdb::api::picture`).
+//! - Step 19: the episodes of a show that was in two groups are in one ([`meta`]'s comment).
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -431,6 +432,12 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (tmdb, season, episode)
     ) STRICT;
     UPDATE pictures SET failures = 0 WHERE file IS NULL AND path LIKE '%.svg';",
+    // 19: a show in two groups (some of its files known by name, others by an instance's
+    // ids) is one: its files are the lowest group's, as `Library::set_matched` has it now
+    "UPDATE recognised SET grp = (SELECT min(o.id) FROM groups g JOIN groups o
+        ON o.kind = 2 AND o.title = g.title WHERE g.id = recognised.grp)
+        WHERE grp IN (SELECT g.id FROM groups g WHERE g.kind = 2 AND EXISTS (
+            SELECT 1 FROM groups o WHERE o.kind = 2 AND o.title = g.title AND o.id < g.id));",
 ];
 
 /// The connection's settings, at every open.

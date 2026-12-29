@@ -1431,6 +1431,28 @@ fn tell(notify: &Notify, lib: &mut Library, news: News) {
         }
         News::PictureFailed(_) => return,
         News::Changed { group, kind } => (group, kind),
+        // a show that was two is one: the rows and the list of shows, and its episodes
+        News::Joined { into } => {
+            log!("library: a show's files found under two names are one show now");
+            for row in Row::ALL {
+                notify(LibraryNote::Event(
+                    LibraryEvent::RowChanged {
+                        row,
+                        kind: Kind::Shows,
+                    },
+                    Vec::new(),
+                ));
+            }
+            for event in [
+                LibraryEvent::ListChanged { kind: Kind::Shows },
+                LibraryEvent::EpisodesChanged {
+                    show: conv::show_id(into),
+                },
+            ] {
+                notify(LibraryNote::Event(event, Vec::new()));
+            }
+            return;
+        }
         // a batch of ratings: the kind's rows and lists asked again by a UI that shows them
         // (a few notices, merged in the UI's queue, never one per title; not `ListChanged`,
         // which says files came or went)

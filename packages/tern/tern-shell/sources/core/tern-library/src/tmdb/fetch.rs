@@ -82,6 +82,8 @@ pub enum News {
     Matched { group: GroupId, kind: TitleKind },
     /// A group was tried and has no clear answer.
     Unmatched { group: GroupId, kind: TitleKind },
+    /// The files of another group of the same show are this one's now: a show fewer.
+    Joined { into: GroupId },
     /// A picture is in the cache now.
     Picture(PictureId),
     /// A picture can't be had (not found, not a picture).
@@ -483,16 +485,20 @@ impl Fetcher<'_> {
         match record {
             Ok(t) => {
                 let title = self.lib.put_title(task.kind, &t, &ctx.language, now)?;
-                self.lib.set_matched(task.id, title, now)?;
+                let joined = self.lib.set_matched(task.id, title, now)?;
+                let group = joined.unwrap_or(task.id);
+                if let Some(into) = joined {
+                    ctl.tell(self.lib, News::Joined { into });
+                }
                 ctl.tell(
                     self.lib,
                     News::Matched {
-                        group: task.id,
+                        group,
                         kind: task.kind,
                     },
                 );
                 if task.kind == TitleKind::Show {
-                    self.seasons(ctx, task.id, t.tmdb, ctl)?;
+                    self.seasons(ctx, group, t.tmdb, ctl)?;
                 }
             }
             Err(_) => {

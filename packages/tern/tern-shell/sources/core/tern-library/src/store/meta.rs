@@ -14,6 +14,11 @@
 //! again after [`REFRESH_AFTER`] (TMDB's terms: nothing kept longer than 6 months) or when the
 //! library's language changes.
 //!
+//! **A show is one group**: some of its episodes may have only a name for a key and others the
+//! ids an instance gave with them, so two groups can turn out to be the same title. The files of
+//! all are then the lowest one's ([`Library::set_matched`]); the others stay without files, so
+//! that a file recognised later under their key goes to the same one ([`Library::group_for`]).
+//!
 //! **A picture** is a TMDB path at one size; its row is made when a title names it, its file
 //! when it is fetched. The cache's total is held under its cap by dropping the files used
 //! longest ago ([`Library::evict_pictures`]); the row stays, so the picture can be fetched
@@ -592,10 +597,14 @@ fn read_picture(r: &Row<'_>) -> crate::sqlite::Result<PictureRow> {
 impl Library {
     // ---- groups ----
 
-    /// The group of `k`, made if new.
+    /// The group of `k`, made if new; a show's that was matched to the same title as another
+    /// is that title's one group (the module's comment).
     pub(crate) fn group_for(&mut self, k: &GroupKey) -> Result<GroupId> {
         if let Some(id) = self
-            .stmt("SELECT id FROM groups WHERE key = ?1")?
+            .stmt(
+                "SELECT coalesce((SELECT min(o.id) FROM groups o WHERE g.kind = 2 \
+                 AND o.kind = 2 AND o.title = g.title), g.id) FROM groups g WHERE g.key = ?1",
+            )?
             .query_one(&[Value::Text(&k.key)], |r| r.int(0))?
         {
             return Ok(GroupId(id));
@@ -688,11 +697,27 @@ impl Library {
             .unwrap_or_default())
     }
 
-    /// The group is matched to the title `title`, at `now`.
-    pub fn set_matched(&mut self, group: GroupId, title: i64, now: i64) -> Result<()> {
-        self.stmt("UPDATE groups SET state = 1, title = ?2, tried = ?3 WHERE id = ?1")?
-            .execute(&[Value::Int(group.0), Value::Int(title), Value::Int(now)])?;
-        Ok(())
+    /// The group is matched to the title `title`, at `now`. The files of every group of a show
+    /// so matched become the lowest one's (the module's comment): that one, if any moved.
+    pub fn set_matched(&mut self, group: GroupId, title: i64, now: i64) -> Result<Option<GroupId>> {
+        self.transaction(|lib| {
+            lib.stmt("UPDATE groups SET state = 1, title = ?2, tried = ?3 WHERE id = ?1")?
+                .execute(&[Value::Int(group.0), Value::Int(title), Value::Int(now)])?;
+            let Some(one) = lib
+                .stmt("SELECT min(id) FROM groups WHERE kind = 2 AND title = ?1")?
+                .query_one(&[Value::Int(title)], |r| r.opt_int(0))?
+                .flatten()
+            else {
+                return Ok(None);
+            };
+            let moved = lib
+                .stmt(
+                    "UPDATE recognised SET grp = ?1 WHERE grp IN \
+                     (SELECT id FROM groups WHERE kind = 2 AND title = ?2 AND id != ?1)",
+                )?
+                .execute(&[Value::Int(one), Value::Int(title)])?;
+            Ok((moved > 0).then_some(GroupId(one)))
+        })
     }
 
     /// No clear answer for the group, at `now`: tried again after [`RETRY_UNMATCHED`].

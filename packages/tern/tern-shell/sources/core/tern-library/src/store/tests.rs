@@ -863,3 +863,54 @@ fn schema_18_tries_the_drawn_logos_again() {
     let got = lib.stmt(failures).expect("sql").query(&[], |r| r.int(0));
     assert_eq!(got, Ok(vec![0, 3]));
 }
+
+/// A show left in two groups by an older version is one, with every episode; another show, a
+/// film in two groups (its versions fold by title) and a show not matched stay as they were.
+#[test]
+fn schema_19_joins_a_show_in_two_groups() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-v18");
+    {
+        let conn = Connection::open_writable(&s.0).expect("open");
+        for step in &MIGRATIONS[..18] {
+            conn.execute_batch(step).expect("a step");
+        }
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = 18; PRAGMA application_id = {APPLICATION_ID};
+             INSERT INTO places (id, root) VALUES (1, X'2F6D');
+             INSERT INTO titles (id, kind, tmdb, title, language, fetched) VALUES
+                 (1, 2, 701, 'Harbour Lights', 'en-US', 0), (2, 2, 702, 'Night Ferry', 'en-US', 0),
+                 (3, 1, 501, 'The Paper Boat', 'en-US', 0);
+             INSERT INTO groups (id, kind, key, name, state, title) VALUES
+                 (1, 2, '2|harbour lights|', 'Harbour Lights', 1, 1),
+                 (2, 2, '2|night ferry|', 'Night Ferry', 1, 2),
+                 (3, 2, '2|tmdb:701', 'Harbour Lights', 1, 1),
+                 (4, 1, '1|the paper boat|', 'The Paper Boat', 1, 3),
+                 (5, 1, '1|tmdb:501', 'The Paper Boat', 1, 3),
+                 (6, 2, '2|quiet meadow|', 'Quiet Meadow', 0, NULL);"
+        ))
+        .expect("a schema 18 library");
+        for (id, kind, grp) in [
+            (1, 2, 1),
+            (2, 2, 3),
+            (3, 2, 2),
+            (4, 1, 4),
+            (5, 1, 5),
+            (6, 2, 6),
+        ] {
+            conn.execute_batch(&format!(
+                "INSERT INTO files (id, place, path, size, mtime, first_seen)
+                     VALUES ({id}, 1, X'0{id}', 1, 0, 0);
+                 INSERT INTO recognised (file, rules, kind, title, grp)
+                     VALUES ({id}, 1, {kind}, 'x', {grp});"
+            ))
+            .expect("a file");
+        }
+    }
+    let mut lib = open(&s);
+    let groups = "SELECT grp FROM recognised ORDER BY file";
+    let got = lib.stmt(groups).expect("sql").query(&[], |r| r.int(0));
+    assert_eq!(got, Ok(vec![1, 1, 2, 4, 5, 6]));
+}

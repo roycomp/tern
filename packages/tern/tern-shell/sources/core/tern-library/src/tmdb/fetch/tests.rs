@@ -412,6 +412,51 @@ fn ids_in_names_go_first() {
     assert!(targets.iter().any(|t| t.starts_with("/3/movie/77?")));
 }
 
+/// A show's episodes known by its name and others by an instance's ids are one show once both
+/// are matched, whichever came first; those that come later, known either way, join it.
+#[test]
+fn a_show_known_by_name_and_by_id_is_one() {
+    if no_sqlite() {
+        return;
+    }
+    let named = |e: u8| format!("Harbour Lights/Season 1/Harbour Lights S01E0{e}.mkv");
+    let by_id = |e: u8| format!("Harbour Lights/Season 1/Harbour Lights S01E0{e} {{tmdb-701}}.mkv");
+    for (tag, names) in [
+        ("one-name", [named(1), by_id(2)]),
+        ("one-id", [by_id(1), named(2)]),
+    ] {
+        let mut w = world(tag, &[&names[0], &names[1]]);
+        let before = w.lib.show_list(Order::Title, 10).expect("shows");
+        assert_eq!(before.len(), 2, "{tag}: not known to be one yet");
+        let mut ctl = FakeControl::new(w.clock.clone());
+        assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+        let shows = w.lib.show_list(Order::Title, 10).expect("shows");
+        assert_eq!(shows.len(), 1, "{tag}: {shows:?}");
+        assert_eq!((shows[0].episodes, shows[0].seasons), (2, 1), "{tag}");
+        let one = shows[0].group;
+        let joined = |n: &&News| matches!(n, News::Joined { .. });
+        assert_eq!(
+            ctl.news.iter().filter(joined).collect::<Vec<_>>(),
+            [&News::Joined { into: one }],
+            "{tag}"
+        );
+        // two more, one known each way
+        let place = w.lib.place(Path::new("/storage/videos")).expect("place");
+        for (i, n) in [named(3), by_id(4)].iter().enumerate() {
+            let id = w
+                .lib
+                .add_file(place, n.as_bytes(), 1000, 0, 10 + i as i64)
+                .expect("add");
+            w.lib
+                .put_recognised(id, &recognise(n, PlaceKind::Auto))
+                .expect("recognised");
+        }
+        let shows = w.lib.show_list(Order::Title, 10).expect("shows");
+        assert_eq!(shows.len(), 1, "{tag}: {shows:?}");
+        assert_eq!((shows[0].group, shows[0].episodes), (one, 4), "{tag}");
+    }
+}
+
 #[test]
 fn the_pace_429s_and_failures() {
     if no_sqlite() {
