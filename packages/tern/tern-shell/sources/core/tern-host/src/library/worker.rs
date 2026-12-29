@@ -100,7 +100,7 @@ impl Worker {
                     Row::RecentlyAdded => lib.recent_row(k, limit),
                     // films have no "next": theirs is the films in progress
                     Row::Continue if kind == Kind::Films => lib.resume_row(k, limit),
-                    Row::Continue => lib.continue_row(limit),
+                    Row::Continue => lib.continue_row(limit, (self.wall)()),
                     Row::TopOfYear => return self.top_of_year(lib, id, kind, None, limit),
                     Row::TopRated(w) => return self.top_of_year(lib, id, kind, Some(w), limit),
                 };

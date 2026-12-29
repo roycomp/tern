@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 16, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 18, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -64,6 +64,10 @@
 //!   overview, how many films TMDB counts in it (`parts`), and its pictures chosen as a
 //!   title's are (a logo when TMDB has one); every matched film due to be fetched again (as
 //!   step 15) for its collection.
+//! - Step 17: `runtimes`, a film's versions' lengths as their files' probe read them.
+//! - Step 18: `air_times`, when the coming episodes air (UTC), by the show's TMDB id, as the
+//!   user's Sonarr has it ([`Library::put_air_times`]); the logos TMDB has as `.svg`, which
+//!   were given up as unreadable, due again (asked as `.png` now: `tmdb::api::picture`).
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -417,6 +421,16 @@ pub const MIGRATIONS: &[&str] = &[
         mtime INTEGER NOT NULL,
         runtime_ms INTEGER
     ) STRICT;",
+    // 18: when the coming episodes air, as Sonarr has it (Continue's shows waiting for their
+    // next one); the logos given up because they were asked as .svg tried again
+    "CREATE TABLE air_times (
+        tmdb INTEGER NOT NULL,
+        season INTEGER NOT NULL,
+        episode INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (tmdb, season, episode)
+    ) STRICT;
+    UPDATE pictures SET failures = 0 WHERE file IS NULL AND path LIKE '%.svg';",
 ];
 
 /// The connection's settings, at every open.
@@ -541,6 +555,8 @@ pub struct Item {
     pub versions: Vec<films::Version>,
     /// A matched film's collection, when that is shown (`films`); filled as `versions`.
     pub collection: Option<films::CollectionRef>,
+    /// The episode its show waits for ([`Library::continue_row`] only).
+    pub awaited: Option<Box<rows::Awaited>>,
 }
 
 /// A film's files (versions, editions, parts), by title and year.
@@ -690,6 +706,7 @@ fn read_item(r: &sqlite::Row<'_>) -> sqlite::Result<Item> {
         episode: meta::read_episode(r, 40)?,
         versions: Vec::new(),
         collection: None,
+        awaited: None,
     })
 }
 
@@ -1356,7 +1373,7 @@ impl Library {
 pub mod films;
 pub mod meta;
 pub mod ratings;
-mod rows;
+pub mod rows;
 mod search;
 pub mod told;
 

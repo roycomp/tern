@@ -428,7 +428,7 @@ fn schema_16_fetches_every_film_again_for_its_collection() {
     Connection::open_writable(&s.0)
         .expect("open")
         .execute_batch(
-            "DROP TABLE runtimes;
+            "DROP TABLE runtimes; DROP TABLE air_times;
              DROP TABLE collections;
              DROP INDEX titles_by_collection;
              ALTER TABLE titles DROP COLUMN collection;

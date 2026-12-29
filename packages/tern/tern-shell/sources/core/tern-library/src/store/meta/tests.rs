@@ -407,7 +407,7 @@ fn shows_grouped_their_seasons_and_episodes() {
     assert_eq!(added[0].name, "Night Ferry");
     let g = shows[0].group;
     assert_eq!(
-        lib.seasons_needed(g, "en-US", 0),
+        lib.seasons_needed(g, "en-US", NOW),
         Ok(vec![]),
         "not matched yet"
     );
@@ -424,9 +424,9 @@ fn shows_grouped_their_seasons_and_episodes() {
         )
         .expect("title");
     lib.set_matched(g, t, NOW).expect("matched");
-    assert_eq!(lib.seasons_needed(g, "en-US", NOW - DAY), Ok(vec![1, 2]));
+    assert_eq!(lib.seasons_needed(g, "en-US", NOW), Ok(vec![1, 2]));
     assert_eq!(
-        lib.shows_needing_seasons("en-US", NOW - DAY, 10),
+        lib.shows_needing_seasons("en-US", NOW, 10),
         Ok(vec![(g, 701)])
     );
     lib.put_season(
@@ -448,13 +448,12 @@ fn shows_grouped_their_seasons_and_episodes() {
         NOW,
     )
     .expect("season");
-    assert_eq!(lib.seasons_needed(g, "en-US", NOW - DAY), Ok(vec![2]));
-    assert_eq!(lib.seasons_needed(g, "fr-FR", NOW - DAY), Ok(vec![1, 2]));
-    assert_eq!(
-        lib.seasons_needed(g, "en-US", NOW + 1),
-        Ok(vec![1, 2]),
-        "old"
-    );
+    assert_eq!(lib.seasons_needed(g, "en-US", NOW), Ok(vec![2]));
+    assert_eq!(lib.seasons_needed(g, "fr-FR", NOW), Ok(vec![1, 2]));
+    let month = NOW + 30 * DAY;
+    assert_eq!(lib.seasons_needed(g, "en-US", month), Ok(vec![2]));
+    let old = NOW + to_i64(REFRESH_AFTER.as_secs()) + 1;
+    assert_eq!(lib.seasons_needed(g, "en-US", old), Ok(vec![1, 2]), "old");
     let eps = lib.episodes_of(g).expect("episodes");
     assert_eq!(eps.len(), 3);
     assert_eq!(eps[0].episode, None, "E01 not in TMDB's season");
@@ -888,7 +887,7 @@ fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
              ALTER TABLE ratings DROP COLUMN rt_critics_at;
              ALTER TABLE ratings DROP COLUMN rt_audience_at;
              DROP TABLE arr_hints;
-             DROP TABLE runtimes;
+             DROP TABLE runtimes; DROP TABLE air_times;
              DROP TABLE collections;
              DROP INDEX titles_by_collection;
              ALTER TABLE titles DROP COLUMN collection;
@@ -1076,4 +1075,60 @@ fn resetting_the_artwork_undoes_the_choices_and_empties_the_cache() {
     assert_eq!(lib.artwork_reset_pending(), Ok(false));
     let again = lib.reset_artwork().expect("again");
     assert_eq!((again.picked, again.files.len()), (0, 0));
+}
+
+#[test]
+fn a_season_still_airing_is_fetched_again_daily() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-airing");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(
+        &mut lib,
+        place,
+        "Harbour Lights/Harbour Lights S01E01.mkv",
+        1,
+    );
+    let g = lib.show_list(Order::Title, 10).expect("shows")[0].group;
+    let title = TitleRecord {
+        tmdb: 701,
+        title: "Harbour Lights".into(),
+        ..TitleRecord::default()
+    };
+    let t = lib
+        .put_title(TitleKind::Show, &title, "en-US", NOW)
+        .expect("title");
+    lib.set_matched(g, t, NOW).expect("matched");
+    // its last episode's day against the day it was fetched
+    let season = |lib: &mut Library, days: i64| {
+        let record = SeasonRecord {
+            number: 1,
+            episodes: vec![EpisodeRecord {
+                number: 1,
+                date: Some(crate::explore::iso_day(NOW + days * DAY)),
+                ..EpisodeRecord::default()
+            }],
+            ..SeasonRecord::default()
+        };
+        lib.put_season(t, &record, "en-US", NOW).expect("season");
+        [NOW + DAY / 2, NOW + DAY + 1].map(|now| {
+            let one = lib.seasons_needed(g, "en-US", now).expect("asked");
+            let all = lib.shows_needing_seasons("en-US", now, 10).expect("asked");
+            assert_eq!(all.len(), one.len());
+            !one.is_empty()
+        })
+    };
+    assert_eq!(season(&mut lib, 7), [false, true], "to come");
+    assert_eq!(season(&mut lib, -5), [false, true], "out lately");
+    assert_eq!(season(&mut lib, -30), [false, false], "over");
+    // no answer this time: what was fetched stays, and it isn't asked again at once
+    season(&mut lib, 7);
+    let later = NOW + 2 * DAY;
+    assert_eq!(lib.keep_season(t, 1, "en-US", later), Ok(true));
+    assert_eq!(lib.seasons_needed(g, "en-US", later), Ok(vec![]));
+    assert!(lib.episodes_of(g).expect("episodes")[0].episode.is_some());
+    assert_eq!(lib.keep_season(t, 2, "en-US", later), Ok(false), "none had");
+    assert_eq!(lib.keep_season(t, 1, "fr-FR", later), Ok(false));
 }

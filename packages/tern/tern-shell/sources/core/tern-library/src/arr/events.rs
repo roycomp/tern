@@ -532,6 +532,8 @@ pub fn dedup(events: Vec<ArrEvent>) -> Vec<ArrEvent> {
 /// A title of an instance's list (`GET /api/v3/movie`, `GET /api/v3/series`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ArrTitle {
+    /// Its id in the instance (0: none given), as the calendar names a show.
+    pub id: i64,
     pub folder: String,
     pub tmdb: Option<u32>,
     pub tvdb: Option<u32>,
@@ -568,6 +570,7 @@ pub fn titles_of(service: Service, list: &Value) -> Vec<ArrTitle> {
                 ),
             };
             Some(ArrTitle {
+                id: t.get("id").and_then(Value::as_i64).unwrap_or(0),
                 folder,
                 tmdb: id_of(t.get("tmdbId")),
                 tvdb: match service {
@@ -579,6 +582,48 @@ pub fn titles_of(service: Service, list: &Value) -> Vec<ArrTitle> {
             })
         })
         .collect()
+}
+
+/// When an episode airs, of `GET /api/v3/calendar` (Sonarr's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AirTime {
+    /// Its show, by its id in the instance ([`ArrTitle::id`]).
+    pub series: i64,
+    pub season: u16,
+    pub episode: u16,
+    /// Seconds since the epoch.
+    pub at: i64,
+}
+
+/// The calendar's episodes with a time (`airDateUtc`), at most [`MAX_AIR_TIMES`].
+pub fn air_times(list: &Value) -> Vec<AirTime> {
+    let small = |v: Option<&Value>| u16::try_from(v?.as_i64()?).ok();
+    list.items()
+        .iter()
+        .filter_map(|e| {
+            Some(AirTime {
+                series: e.get("seriesId")?.as_i64()?,
+                season: small(e.get("seasonNumber"))?,
+                episode: small(e.get("episodeNumber"))?,
+                at: utc_seconds(e.get("airDateUtc")?.as_text()?)?,
+            })
+        })
+        .take(MAX_AIR_TIMES)
+        .collect()
+}
+
+/// The calendar's episodes read at most.
+pub const MAX_AIR_TIMES: usize = 5000;
+
+/// `YYYY-MM-DDThh:mm:ssZ` (a fraction of a second allowed) as seconds since the epoch.
+fn utc_seconds(text: &str) -> Option<i64> {
+    let (day, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let day = crate::recognise::Date::from_iso(day)?.days();
+    let time = time.split_once('.').map_or(time, |(t, _)| t);
+    let mut parts = time.split(':').map(|p| p.parse::<u32>().ok());
+    let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+    (parts.next().is_none() && h < 24 && m < 60 && s <= 60)
+        .then(|| day * 86_400 + i64::from(h * 3600 + m * 60 + s))
 }
 
 /// The root folders of `GET /api/v3/rootfolder`.

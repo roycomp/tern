@@ -18,6 +18,10 @@
 //! at wake (the wall clock gone ahead of the monotonic one: the box slept) and every
 //! [`ArrTiming::catch_up`]; its titles at start and every [`ArrTiming::titles`]. Each a step
 //! of its own between the jobs, which go first: a `RequestTitle` waits one call at most.
+//! After Sonarr's titles, its calendar (`arr::calendar`): when the coming episodes air, kept
+//! in the store by the show's TMDB id for Continue's shows that wait for one (a show Sonarr
+//! names by its TVDB id alone looked up at TMDB, one a step, [`MAX_AIR_LOOKUPS`] at most
+//! each time); TV's Continue is said changed when they did.
 //! What they told goes to the scanner's queue (`super::Shared::tell`), which carries it out
 //! ([`super::told`]). The place in each history (the last row's time and id, and which
 //! instance: a digest of its URL) is kept in the store's `state` ([`STATE_KEYS`]); the first
@@ -64,10 +68,11 @@ use std::time::{Duration, Instant};
 use tern_api::library::{
     ArrApp, ArrSeason, ArrState, EpisodeCount, HookAction, HookChange, HookEvent, HookFailure,
     HookPreview, HookState, InstanceChoices, Kind, LibraryError, LibraryEvent, LibraryRequest,
-    MAX_SEASONS, QualityProfile, QueryId, RequestError, RequestOutcome, RootFolder, TitleState,
+    MAX_SEASONS, QualityProfile, QueryId, RequestError, RequestOutcome, RootFolder, Row,
+    TitleState,
 };
 use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
-use tern_library::arr::events::{ArrEvent, Cursor};
+use tern_library::arr::events::{AirTime, ArrEvent, ArrTitle, Cursor};
 use tern_library::arr::hook::{self, HookFail, HookKind, HookSetup, Standing};
 use tern_library::arr::http::ArrTransport;
 use tern_library::arr::seasons::Pick;
@@ -391,6 +396,23 @@ struct Catching {
     titles_fails: usize,
     /// Its titles as last read in this run (for the news; none before the first reading).
     titles: Option<HashMap<TitleKey, bool>>,
+    /// Sonarr's calendar, to read or under way.
+    air: Air,
+}
+
+/// Where the reading of Sonarr's calendar is, a step at a time.
+#[derive(Debug, Default)]
+enum Air {
+    /// Read already (or Radarr's: never).
+    #[default]
+    Done,
+    /// Due, its shows by their ids there.
+    Due(HashMap<i64, TitleKey>),
+    /// Read: its episodes by their show, and the TVDB ids left to look up.
+    Read {
+        times: Vec<(TitleKey, AirTime)>,
+        ask: Vec<u32>,
+    },
 }
 
 /// A title of an instance's list, by its TMDB id, else (a show's) its TVDB id.
@@ -460,6 +482,8 @@ const TVDB_OF_TMDB: usize = 1000;
 const SEASONS_OF_TMDB: usize = 200;
 /// A show's TMDB seasons are asked again after this.
 const SEASONS_KEPT_FOR: Duration = Duration::from_secs(3600);
+/// The shows of a calendar whose TMDB ids are looked up at most (each kept for the run).
+const MAX_AIR_LOOKUPS: usize = 50;
 /// The news one reading of an instance's titles sends at most (a UI showing another title
 /// asks it again when it shows it anyway).
 pub(crate) const MAX_NEWS: usize = 50;
@@ -606,6 +630,7 @@ impl ArrThread {
                     history_fails: 0,
                     titles_fails: 0,
                     titles: None,
+                    air: Air::Done,
                 },
             );
         }
@@ -633,12 +658,16 @@ impl ArrThread {
         let next = c
             .instances
             .values()
-            .map(|i| i.history_at.min(i.titles_at))
+            .map(|i| match i.air {
+                Air::Due(_) | Air::Read { .. } if c.store.is_some() => Instant::now(),
+                Air::Done | Air::Due(_) | Air::Read { .. } => i.history_at.min(i.titles_at),
+            })
             .min()?;
         Some(next.min(Instant::now() + TICK))
     }
 
-    /// One step of the catch-up that is due: an instance's history, else its titles.
+    /// One step of the catch-up that is due: an instance's history, else its titles, else
+    /// Sonarr's calendar.
     fn catch_up(&mut self, c: &mut CatchUp, prefs: &ArrPrefs, ready: &Receiver<bool>) {
         let Some(every) = self.timing.catch_up else {
             return;
@@ -654,7 +683,7 @@ impl ArrThread {
             }
         });
         let Some((service, history)) = due else {
-            return;
+            return self.air(c, prefs);
         };
         let inst = match service {
             Service::Radarr => &prefs.radarr,
@@ -686,6 +715,17 @@ impl ArrThread {
                         i.titles_fails = 0;
                     }
                     self.titles_news(c, service, &list);
+                    if service == Service::Sonarr
+                        && let Some(i) = c.instances.get_mut(&service)
+                    {
+                        i.air = Air::Due(
+                            list.titles
+                                .iter()
+                                .filter(|t| t.id > 0)
+                                .filter_map(|t| Some((t.id, title_key(t)?)))
+                                .collect(),
+                        );
+                    }
                     let n = list.titles.len();
                     if self
                         .library
@@ -707,33 +747,109 @@ impl ArrThread {
         }
     }
 
-    /// A Sonarr's event whose show has a TVDB id and no TMDB id given TMDB's, asked of TMDB
-    /// (`/3/find`) with the library's key and kept: the file is then matched by it, not by
-    /// its name. As it was when TMDB can't be asked or knows none.
+    /// The next step of Sonarr's calendar, one call at most: read, then its shows' TMDB ids
+    /// looked up one by one, then kept in the store. One that fails waits for the next
+    /// reading of the titles; what was kept stays.
+    fn air(&mut self, c: &mut CatchUp, prefs: &ArrPrefs) {
+        // the history's step opens the store
+        if c.store.is_none() {
+            return;
+        }
+        let Some(i) = c.instances.get_mut(&Service::Sonarr) else {
+            return;
+        };
+        match std::mem::take(&mut i.air) {
+            Air::Done => {}
+            Air::Due(shows) => {
+                let Some((url, key)) = prefs.sonarr.endpoint() else {
+                    return;
+                };
+                let mut t = (self.make)(Service::Sonarr, url.clone(), key);
+                let read = match arr::calendar(&mut *t, (self.wall)()) {
+                    Ok(read) => read,
+                    Err(f) => return failed(c, Service::Sonarr, &*t, &f),
+                };
+                answered(c, Service::Sonarr);
+                let times: Vec<(TitleKey, AirTime)> = read
+                    .into_iter()
+                    .filter_map(|a| Some((*shows.get(&a.series)?, a)))
+                    .collect();
+                let mut ask: Vec<u32> = times
+                    .iter()
+                    .filter_map(|(k, _)| match k {
+                        TitleKey::Tvdb(id) if !c.tmdb_of.contains_key(id) => Some(*id),
+                        TitleKey::Tvdb(_) | TitleKey::Tmdb(_) => None,
+                    })
+                    .collect();
+                ask.sort_unstable();
+                ask.dedup();
+                ask.truncate(MAX_AIR_LOOKUPS);
+                if let Some(i) = c.instances.get_mut(&Service::Sonarr) {
+                    i.air = Air::Read { times, ask };
+                }
+            }
+            Air::Read { times, mut ask } => {
+                if let Some(tvdb) = ask.pop() {
+                    let _ = self.tmdb_of(c, tvdb);
+                    if let Some(i) = c.instances.get_mut(&Service::Sonarr) {
+                        i.air = Air::Read { times, ask };
+                    }
+                    return;
+                }
+                let rows: Vec<(i64, u16, u16, i64)> = times
+                    .iter()
+                    .filter_map(|(k, a)| {
+                        let tmdb = match k {
+                            TitleKey::Tmdb(id) => *id,
+                            TitleKey::Tvdb(id) => *c.tmdb_of.get(id)?,
+                        };
+                        Some((i64::from(tmdb), a.season, a.episode, a.at))
+                    })
+                    .collect();
+                match c.store.as_mut().map(|lib| lib.put_air_times(&rows)) {
+                    Some(Ok(true)) => {
+                        say!("told: Sonarr's calendar read: {} episode(s)", rows.len());
+                        (self.notify)(LibraryNote::Event(
+                            LibraryEvent::RowChanged {
+                                row: Row::Continue,
+                                kind: Kind::Shows,
+                            },
+                            Vec::new(),
+                        ));
+                    }
+                    Some(Ok(false)) | None => {}
+                    Some(Err(e)) => say!("told: Sonarr's calendar not kept: {e}"),
+                }
+            }
+        }
+    }
+
+    /// A show's TMDB id by its TVDB id, asked of TMDB (`/3/find`) with the library's key and
+    /// kept; none when TMDB can't be asked or knows none.
+    fn tmdb_of(&mut self, c: &mut CatchUp, tvdb: u32) -> Option<u32> {
+        if let Some(id) = c.tmdb_of.get(&tvdb) {
+            return Some(*id);
+        }
+        let t = self.tmdb.as_mut()?;
+        let (ctx, _) = self.fetch.search_context().ok()?;
+        let id = arr::tmdb_of_tvdb(&mut **t, &ctx, tvdb).ok()?;
+        if c.tmdb_of.len() >= TMDB_OF_TVDB {
+            c.tmdb_of.clear();
+        }
+        c.tmdb_of.insert(tvdb, id);
+        Some(id)
+    }
+
+    /// A Sonarr's event whose show has a TVDB id and no TMDB id given TMDB's
+    /// ([`Self::tmdb_of`]): the file is then matched by it, not by its name. As it was when
+    /// that finds none.
     fn with_tmdb(&mut self, c: &mut CatchUp, service: Service, mut e: ArrEvent) -> ArrEvent {
         let title = e.title_mut();
         if service != Service::Sonarr || title.tmdb.is_some() {
             return e;
         }
-        let Some(tvdb) = title.tvdb else {
-            return e;
-        };
-        if let Some(id) = c.tmdb_of.get(&tvdb) {
-            title.tmdb = Some(*id);
-            return e;
-        }
-        let Some(t) = self.tmdb.as_mut() else {
-            return e;
-        };
-        let Ok((ctx, _)) = self.fetch.search_context() else {
-            return e;
-        };
-        if let Ok(id) = arr::tmdb_of_tvdb(&mut **t, &ctx, tvdb) {
-            if c.tmdb_of.len() >= TMDB_OF_TVDB {
-                c.tmdb_of.clear();
-            }
-            c.tmdb_of.insert(tvdb, id);
-            title.tmdb = Some(id);
+        if let Some(tvdb) = title.tvdb {
+            title.tmdb = self.tmdb_of(c, tvdb);
         }
         e
     }
@@ -864,14 +980,7 @@ impl ArrThread {
         let now: HashMap<TitleKey, bool> = list
             .titles
             .iter()
-            .filter_map(|t| {
-                let key = match (t.tmdb, t.tvdb) {
-                    (Some(id), _) => TitleKey::Tmdb(id),
-                    (None, Some(id)) => TitleKey::Tvdb(id),
-                    (None, None) => return None,
-                };
-                Some((key, t.has_file))
-            })
+            .filter_map(|t| Some((title_key(t)?, t.has_file)))
             .collect();
         let Some(i) = c.instances.get_mut(&service) else {
             return;
@@ -1359,6 +1468,13 @@ impl ArrThread {
             Status::Invalid => ArrState::Invalid,
         }
     }
+}
+
+/// How a title of an instance's list is known.
+fn title_key(t: &ArrTitle) -> Option<TitleKey> {
+    t.tmdb
+        .map(TitleKey::Tmdb)
+        .or_else(|| t.tvdb.map(TitleKey::Tvdb))
 }
 
 fn kind_of(service: Service) -> Kind {

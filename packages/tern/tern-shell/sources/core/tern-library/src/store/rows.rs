@@ -14,7 +14,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use super::{FileId, Item, Library, Place, PlaceId, Result, read_item, to_i64, to_u64};
-use crate::recognise::{self, PlaceKind, Recognised};
+use crate::recognise::{self, Date, PlaceKind, Recognised};
 use crate::sqlite::Value;
 
 /// Which shelf: films, or TV (episodes).
@@ -48,6 +48,35 @@ pub enum Order {
     /// users'), more votes first among equals, then by title; those without a score last, by
     /// title. An episode goes by its show's score.
     Rating,
+}
+
+/// The episode a show whose episodes on the box are watched waits for: the next of the same
+/// season ([`Library::continue_row`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Awaited {
+    pub season: u16,
+    pub episode: u16,
+    /// Its name; none for one that only counts it ("Episode 3").
+    pub name: Option<String>,
+    /// Its day where the show is from, as TMDB has it.
+    pub date: Date,
+    /// When it airs (s since the epoch), as Sonarr has it.
+    pub at: Option<i64>,
+}
+
+/// How long after its day an episode not on the box is still waited for (s).
+pub const AWAITED_LATE: i64 = 7 * DAY;
+/// Sonarr's time is taken for an episode only this near TMDB's day (s): further away, the
+/// two count the show's episodes differently, or one of them is out of date.
+const TIMES_AGREE: i64 = 2 * DAY;
+const DAY: i64 = 86_400;
+
+/// Whether an episode's name only counts it, in any language: one word and its number.
+fn counts_only(name: &str, number: u16) -> bool {
+    let mut words = name.split_whitespace();
+    words.next().is_some()
+        && words.next().is_some_and(|n| n.parse() == Ok(number))
+        && words.next().is_none()
 }
 
 /// A place with what it holds.
@@ -147,8 +176,10 @@ impl Library {
 
     /// TV's continue row: one item per show played, the show played last first. Of each,
     /// the episode played last if it is in progress or was only begun; if it was watched,
-    /// the next episode after it not yet watched (a show with none left is left out).
-    pub fn continue_row(&mut self, limit: usize) -> Result<Vec<Item>> {
+    /// the next episode after it not yet watched. With none left on the box, the one played
+    /// last if the season's next is to come at `now`, or came out less than
+    /// [`AWAITED_LATE`] ago ([`Item::awaited`]); else the show is left out.
+    pub fn continue_row(&mut self, limit: usize, now: i64) -> Result<Vec<Item>> {
         let played = self
             .stmt(item_query!(concat!(
                 "WHERE f.missing_since IS NULL AND s.last_played IS NOT NULL AND ",
@@ -164,7 +195,7 @@ impl Library {
             )?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        for last in played {
+        for mut last in played {
             if out.len() == limit {
                 break;
             }
@@ -187,11 +218,110 @@ impl Library {
                 .iter()
                 .position(|e| e.file == last.file)
                 .map_or(0, |i| i + 1);
-            if let Some(next) = episodes.into_iter().skip(after).find(|e| !e.state.watched) {
-                out.push(next);
+            let next = episodes.iter().skip(after).find(|e| !e.state.watched);
+            if let Some(next) = next {
+                out.push(next.clone());
+            } else if let Some(title) = &last.title
+                && let Some(a) = self.awaited(title.id, title.tmdb, &episodes, now)?
+            {
+                last.awaited = Some(Box::new(a));
+                out.push(last);
             }
         }
         self.with_credits(out)
+    }
+
+    /// The episode after the last of `episodes` (a show's on the box, in order) in its
+    /// season, if it is waited for at `now`; none for a season that is all there, whose next
+    /// has no day yet, or for specials.
+    fn awaited(
+        &mut self,
+        title: i64,
+        tmdb: i64,
+        episodes: &[Item],
+        now: i64,
+    ) -> Result<Option<Awaited>> {
+        let numbered = |i: &Item| match &i.what {
+            Recognised::Episode(e) => e.season.zip(e.episodes.iter().max().copied()),
+            Recognised::Film(_) | Recognised::Unknown { .. } => None,
+        };
+        let Some((season, last)) = episodes.iter().filter_map(numbered).max() else {
+            return Ok(None);
+        };
+        if season == 0 {
+            return Ok(None);
+        }
+        let next = self
+            .stmt(
+                "SELECT e.number, e.name, e.date, a.at FROM episodes e \
+                 LEFT JOIN air_times a ON a.tmdb = ?4 AND a.season = e.season \
+                 AND a.episode = e.number \
+                 WHERE e.title = ?1 AND e.season = ?2 AND e.number > ?3 \
+                 ORDER BY e.number LIMIT 1",
+            )?
+            .query_one(
+                &[
+                    Value::Int(title),
+                    Value::Int(i64::from(season)),
+                    Value::Int(i64::from(last)),
+                    Value::Int(tmdb),
+                ],
+                |r| Ok((r.int(0)?, r.opt_text(1)?, r.opt_text(2)?, r.opt_int(3)?)),
+            )?;
+        let Some((number, name, date, at)) = next else {
+            return Ok(None);
+        };
+        let (Ok(episode), Some(date)) = (
+            u16::try_from(number),
+            date.as_deref().and_then(Date::from_iso),
+        ) else {
+            return Ok(None);
+        };
+        let day = date.days() * DAY;
+        let at = at.filter(|at| (at - day).abs() <= TIMES_AGREE);
+        // without a time: from the end of its day
+        if at.unwrap_or(day + DAY) + AWAITED_LATE <= now {
+            return Ok(None);
+        }
+        Ok(Some(Awaited {
+            season,
+            episode,
+            name: name.filter(|n| !counts_only(n, episode)),
+            date,
+            at,
+        }))
+    }
+
+    /// Keeps when the coming episodes air (each a show's TMDB id, a season, an episode and
+    /// the time, s since the epoch) in place of what was kept; whether that changed anything.
+    pub fn put_air_times(&mut self, times: &[(i64, u16, u16, i64)]) -> Result<bool> {
+        let new: std::collections::BTreeMap<(i64, i64, i64), i64> = times
+            .iter()
+            .map(|&(tmdb, s, e, at)| ((tmdb, i64::from(s), i64::from(e)), at))
+            .collect();
+        let old: std::collections::BTreeMap<(i64, i64, i64), i64> = self
+            .stmt("SELECT tmdb, season, episode, at FROM air_times")?
+            .query(&[], |r| Ok(((r.int(0)?, r.int(1)?, r.int(2)?), r.int(3)?)))?
+            .into_iter()
+            .collect();
+        if new == old {
+            return Ok(false);
+        }
+        self.transaction(|lib| {
+            lib.stmt("DELETE FROM air_times")?.execute(&[])?;
+            for ((tmdb, season, episode), at) in &new {
+                lib.stmt(
+                    "INSERT INTO air_times (tmdb, season, episode, at) VALUES (?1, ?2, ?3, ?4)",
+                )?
+                .execute(&[
+                    Value::Int(*tmdb),
+                    Value::Int(*season),
+                    Value::Int(*episode),
+                    Value::Int(*at),
+                ])?;
+            }
+            Ok(true)
+        })
     }
 
     /// Every file of `kind` there, in `order`, at most `limit`.

@@ -32,6 +32,12 @@ use crate::sqlite::{Row, Value};
 /// A matched title is fetched again this long after it was (TMDB keeps the cache to 6
 /// months; 150 days leaves a margin).
 pub const REFRESH_AFTER: Duration = Duration::from_secs(150 * 24 * 3600);
+/// A season still airing (an episode of it to come, or out less than [`AIRED_LATELY`] before
+/// it was fetched) is fetched again this long after: days move, and names, texts and stills
+/// often come late.
+pub const REFRESH_AIRING: Duration = Duration::from_secs(24 * 3600);
+/// See [`REFRESH_AIRING`].
+pub const AIRED_LATELY: Duration = Duration::from_secs(14 * 24 * 3600);
 /// A title with no clear answer is asked again this long after.
 pub const RETRY_UNMATCHED: Duration = Duration::from_secs(7 * 24 * 3600);
 /// A refresh TMDB answered with neither the title nor a 404 (another status, an answer it
@@ -227,6 +233,16 @@ pub struct EpisodeMeta {
     pub date: Option<String>,
     pub runtime: Option<u32>,
     pub still: Option<PictureId>,
+}
+
+/// Whether a season's row (`s.`) needs no fetching: fetched since `?3`, and since `?4` if it
+/// was still airing then: an episode's day after the day `?5` before it was fetched.
+macro_rules! season_fresh {
+    () => {
+        "s.fetched >= ?3 AND (s.fetched >= ?4 OR NOT EXISTS (SELECT 1 FROM episodes a \
+         WHERE a.title = s.title AND a.season = s.number \
+         AND a.date > date(s.fetched - ?5, 'unixepoch')))"
+    };
 }
 
 /// The title's columns as the queries name them (`t.`): what [`read_title`] reads.
@@ -931,6 +947,30 @@ impl Library {
         Ok(Some(PictureId(old)))
     }
 
+    /// A season TMDB gave no answer for this time, kept as it was fetched before in
+    /// `language`: asked again as if fetched at `now`. False when there is none to keep.
+    pub fn keep_season(
+        &mut self,
+        title: i64,
+        number: u16,
+        language: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let kept = self
+            .stmt(
+                "UPDATE seasons SET fetched = ?4 WHERE title = ?1 AND number = ?2 \
+                 AND language = ?3 AND EXISTS (SELECT 1 FROM episodes e \
+                 WHERE e.title = ?1 AND e.season = ?2)",
+            )?
+            .execute(&[
+                Value::Int(title),
+                Value::Int(i64::from(number)),
+                Value::Text(language),
+                Value::Int(now),
+            ])?;
+        Ok(kept > 0)
+    }
+
     /// Keeps a show's season fetched in `language` at `now`, with its episodes.
     pub fn put_season(
         &mut self,
@@ -983,27 +1023,26 @@ impl Library {
     }
 
     /// The seasons of the group's episodes there now that its title doesn't have fetched in
-    /// `language` since `since` (none for a group that isn't a matched show).
-    pub fn seasons_needed(
-        &mut self,
-        group: GroupId,
-        language: &str,
-        since: i64,
-    ) -> Result<Vec<u16>> {
+    /// `language` since `now` less [`REFRESH_AFTER`] (one still airing: [`REFRESH_AIRING`]);
+    /// none for a group that isn't a matched show.
+    pub fn seasons_needed(&mut self, group: GroupId, language: &str, now: i64) -> Result<Vec<u16>> {
         let rows = self
-            .stmt(
+            .stmt(concat!(
                 "SELECT DISTINCT r.season FROM recognised r JOIN files f ON f.id = r.file \
                  JOIN groups g ON g.id = r.grp \
                  WHERE r.grp = ?1 AND g.state = 1 AND g.kind = 2 AND f.missing_since IS NULL \
                  AND r.season IS NOT NULL AND NOT EXISTS (SELECT 1 FROM seasons s \
-                 WHERE s.title = g.title AND s.number = r.season AND s.language = ?2 \
-                 AND s.fetched >= ?3) ORDER BY r.season",
-            )?
+                 WHERE s.title = g.title AND s.number = r.season AND s.language = ?2 AND ",
+                season_fresh!(),
+                ") ORDER BY r.season"
+            ))?
             .query(
                 &[
                     Value::Int(group.0),
                     Value::Text(language),
-                    Value::Int(since),
+                    Value::Int(now - to_i64(REFRESH_AFTER.as_secs())),
+                    Value::Int(now - to_i64(REFRESH_AIRING.as_secs())),
+                    Value::Int(to_i64(AIRED_LATELY.as_secs())),
                 ],
                 |r| r.int(0),
             )?;
@@ -1608,28 +1647,31 @@ impl Library {
             .is_some())
     }
 
-    /// The matched shows whose episodes there are in a season not fetched in `language`
-    /// since `since`: their groups and TMDB ids, at most `limit`.
+    /// The matched shows with a season [`Library::seasons_needed`] has at `now`: their
+    /// groups and TMDB ids, at most `limit`.
     pub fn shows_needing_seasons(
         &mut self,
         language: &str,
-        since: i64,
+        now: i64,
         limit: usize,
     ) -> Result<Vec<(GroupId, i64)>> {
         Ok(self
-            .stmt(
+            .stmt(concat!(
                 "SELECT DISTINCT g.id, t.tmdb FROM groups g JOIN titles t ON t.id = g.title \
                  JOIN recognised r ON r.grp = g.id JOIN files f ON f.id = r.file \
                  WHERE g.kind = 2 AND g.state = 1 AND f.missing_since IS NULL \
                  AND r.season IS NOT NULL AND NOT EXISTS (SELECT 1 FROM seasons s \
-                 WHERE s.title = t.id AND s.number = r.season AND s.language = ?1 \
-                 AND s.fetched >= ?2) ORDER BY g.id LIMIT ?3",
-            )?
+                 WHERE s.title = t.id AND s.number = r.season AND s.language = ?2 AND ",
+                season_fresh!(),
+                ") ORDER BY g.id LIMIT ?1"
+            ))?
             .query(
                 &[
-                    Value::Text(language),
-                    Value::Int(since),
                     Value::Int(to_i64(limit as u64)),
+                    Value::Text(language),
+                    Value::Int(now - to_i64(REFRESH_AFTER.as_secs())),
+                    Value::Int(now - to_i64(REFRESH_AIRING.as_secs())),
+                    Value::Int(to_i64(AIRED_LATELY.as_secs())),
                 ],
                 |r| Ok((GroupId(r.int(0)?), r.int(1)?)),
             )?)

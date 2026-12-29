@@ -100,6 +100,11 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
    file plays (the whole scans still wait), and the TMDB thread goes on while an arrival
    waits for its title, so the notice comes over the video too.
 
+10. **When the coming episodes air** (2026-12-29): with Sonarr's titles, hourly, its calendar
+    too (`GET /api/v3/calendar`, 9 days back to 120 on; read-only): each episode's time by
+    its show's TMDB id, for TV's Continue to say when the next one comes in the box's own
+    time zone (TMDB has only the day where the show is from).
+
 ## Consequences
 
 - Without the notification, new titles show up within about 5 minutes (catch-up); with it,

@@ -223,6 +223,20 @@ fn minutes(m: Option<u32>) -> Option<Duration> {
         .map(|m| Duration::from_secs(u64::from(m) * 60))
 }
 
+/// The episode a show in Continue waits for.
+fn awaited(a: &store::rows::Awaited) -> api::Awaited {
+    api::Awaited {
+        season: a.season,
+        episode: a.episode,
+        name: a.name.clone(),
+        date: date(a.date),
+        at: a.at.and_then(|at| u64::try_from(at).ok()),
+    }
+}
+
+// the API says how long an episode is waited for; the store does it
+const _: () = assert!(api::AWAITED_LATE.as_secs() == store::rows::AWAITED_LATE as u64);
+
 /// A title's details as TMDB gave them.
 pub(crate) fn details(t: &TitleMeta) -> Details {
     Details {
@@ -265,6 +279,8 @@ pub(crate) fn details(t: &TitleMeta) -> Details {
         versions: Vec::new(),
         collection: None,
         in_collection: None,
+        logo: None,
+        awaited: None,
     }
 }
 
@@ -516,7 +532,10 @@ pub(crate) fn item(i: &store::Item) -> Item {
             (Recognised::Film(_) | Recognised::Episode(_) | Recognised::Unknown { .. }, _) => None,
         },
         show_details: match (&i.what, &i.title) {
-            (Recognised::Episode(_), Some(t)) => Some(Box::new(details(t))),
+            (Recognised::Episode(_), Some(t)) => Some(Box::new(Details {
+                awaited: i.awaited.as_deref().map(|a| Box::new(awaited(a))),
+                ..details(t)
+            })),
             (Recognised::Film(_) | Recognised::Episode(_) | Recognised::Unknown { .. }, _) => None,
         },
     }
@@ -570,6 +589,7 @@ mod tests {
             episode: None,
             versions: Vec::new(),
             collection: None,
+            awaited: None,
         }
     }
 

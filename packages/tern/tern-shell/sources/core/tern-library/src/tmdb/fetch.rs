@@ -9,7 +9,7 @@
 //!    ([`super::matcher::pick`]); a show by its name; then the title's details in one
 //!    request, and for a show the seasons of its episodes on the box; after each, one
 //!    matched title's poster (the shelves fill as matching goes);
-//! 3. the seasons new episodes need, then the collections shown on the box (two or more of
+//! 3. the seasons new episodes need and, daily, those still airing, then the collections shown on the box (two or more of
 //!    their films there: `store::films`) whose own details aren't fetched (or are old, or
 //!    in another language), each in two requests (its details, its pictures);
 //! 4. the posters, backdrops, logos and episode stills of the matched titles (never
@@ -295,7 +295,7 @@ impl Fetcher<'_> {
             let since = now - store::meta::REFRESH_AFTER.as_secs() as i64;
             if let Some((group, tmdb)) = self
                 .lib
-                .shows_needing_seasons(&ctx.language, since, 1)?
+                .shows_needing_seasons(&ctx.language, now, 1)?
                 .into_iter()
                 .next()
             {
@@ -589,19 +589,23 @@ impl Fetcher<'_> {
         ctl: &mut dyn Control,
     ) -> Step<usize> {
         let now = ctl.wall();
-        let since = now - store::meta::REFRESH_AFTER.as_secs() as i64;
         let Some(title) = self.lib.title_of_group(group)? else {
             return Ok(0);
         };
         let mut stored = 0;
-        for n in self.lib.seasons_needed(group, &ctx.language, since)? {
+        for n in self.lib.seasons_needed(group, &ctx.language, now)? {
             let resp = self.send(&ctx.season(tmdb, n), ctl)?;
-            // a season TMDB hasn't (or can't read): kept empty, so it isn't asked again
-            let season = match resp.status {
+            let read = match resp.status {
                 200 => api::read_season(&resp.body, ctx).ok(),
                 _ => None,
+            };
+            // fetched before, and no answer this time: what it had stays
+            if read.is_none() && self.lib.keep_season(title, n, &ctx.language, now)? {
+                stored += 1;
+                continue;
             }
-            .unwrap_or(store::meta::SeasonRecord {
+            // a season TMDB hasn't (or can't read): kept empty, so it isn't asked again
+            let season = read.unwrap_or(store::meta::SeasonRecord {
                 number: n,
                 ..store::meta::SeasonRecord::default()
             });

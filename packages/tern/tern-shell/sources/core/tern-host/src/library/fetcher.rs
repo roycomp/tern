@@ -750,6 +750,7 @@ impl Control for Ctl<'_> {
                         let d = Box::new(Details {
                             seasons: got.seasons,
                             last_year: got.last_year,
+                            logo: meta.logo.map(conv::picture_id),
                             ..conv::details(meta)
                         });
                         w.films

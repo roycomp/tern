@@ -36,6 +36,9 @@
 //! or `GET /api/v3/series`), for the titles taken out whole, which leave no history. Both
 //! lists may be large: they alone are read up to [`http::LARGE_BODY`] ([`LARGE_JSON`]).
 //!
+//! **When the coming episodes air** ([`calendar`]): Sonarr's `GET /api/v3/calendar` from
+//! [`CALENDAR_BACK`] days ago to [`CALENDAR_AHEAD`] days on, a show named by its id there.
+//!
 //! **A show's seasons** ([`seasons`]): a show added with some seasons only, or seasons of a
 //! show Sonarr has monitored and searched for; never one unmonitored, nothing deleted.
 //!
@@ -53,7 +56,7 @@ use tern_core::prefs::ArrInstance;
 
 use crate::tmdb::api::{Context, read_tvdb_id};
 use crate::tmdb::http::{Response, Transport};
-use events::{ArrEvent, ArrTitle, Cursor};
+use events::{AirTime, ArrEvent, ArrTitle, Cursor};
 use http::{ArrRequest, ArrTransport};
 
 /// How much of a large list's JSON is read at most: its whole body, and values enough for
@@ -333,6 +336,27 @@ pub fn title_list(t: &mut dyn ArrTransport, service: Service) -> Result<TitleLis
         roots: events::root_folders(&roots),
         titles: events::titles_of(service, &list),
     })
+}
+
+/// The calendar is read from this many days back: an episode is waited for a week after its
+/// day (`store::rows::AWAITED_LATE`).
+pub const CALENDAR_BACK: i64 = 9;
+/// And this many days on (a break within a season included).
+pub const CALENDAR_AHEAD: i64 = 120;
+
+/// When Sonarr's episodes air around `now` (s since the epoch), its unmonitored ones too.
+pub fn calendar(t: &mut dyn ArrTransport, now: i64) -> Result<Vec<AirTime>, Fail> {
+    let day = |days: i64| crate::explore::iso_day(now + days * 86_400);
+    let target = format!(
+        "/api/v3/calendar?start={}&end={}&unmonitored=true",
+        day(-CALENDAR_BACK),
+        day(CALENDAR_AHEAD)
+    );
+    let list = large_json_of(&call(t, &ArrRequest::large(target))?)?;
+    if !matches!(list, Value::Array(_)) {
+        return Err(Fail::Unreachable);
+    }
+    Ok(events::air_times(&list))
 }
 
 /// `v` for a query: every byte but letters, digits, `-`, `.`, `_` and `~` percent-encoded.

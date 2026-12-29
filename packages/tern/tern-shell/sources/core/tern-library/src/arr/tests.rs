@@ -884,3 +884,29 @@ fn a_show_s_tmdb_id_is_found_by_its_tvdb_id() {
         Err(Fail::Unreachable)
     );
 }
+
+#[test]
+fn the_calendar_s_times_by_the_shows_ids() {
+    // 2026-12-29T12:00:00Z
+    let now = 1_798_545_600;
+    let body = r#"[
+        {"seriesId":4,"seasonNumber":1,"episodeNumber":3,"airDateUtc":"2027-01-04T02:00:00Z"},
+        {"seriesId":4,"seasonNumber":1,"episodeNumber":4,"airDateUtc":"2027-01-11T02:00:00.5Z"},
+        {"seriesId":4,"seasonNumber":1,"episodeNumber":5},
+        {"seriesId":5,"seasonNumber":1,"episodeNumber":1,"airDateUtc":"soon"}]"#;
+    let target = "/api/v3/calendar?start=2026-12-20&end=2027-04-28&unmonitored=true";
+    let mut t = Scripted::new(vec![(Method::Get, target, ok(200, body))]);
+    let got = calendar(&mut t, now).expect("read");
+    assert_eq!(t.paths(), [target]);
+    assert!(t.seen[0].large);
+    let time = |episode, at| AirTime {
+        series: 4,
+        season: 1,
+        episode,
+        at,
+    };
+    let third = 1_799_028_000;
+    assert_eq!(got, [time(3, third), time(4, third + 7 * 86_400)]);
+    let mut t = Scripted::new(vec![(Method::Get, target, ok(200, "{}"))]);
+    assert_eq!(calendar(&mut t, now), Err(Fail::Unreachable));
+}

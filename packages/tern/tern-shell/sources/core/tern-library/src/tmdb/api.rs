@@ -474,7 +474,8 @@ fn tmdb_path(kind: TitleKind) -> &'static str {
 }
 
 /// A picture's request: `path` (TMDB's, `/abc.jpg`) at `size`, one of the sizes the
-/// library uses (none for any other).
+/// library uses (none for any other). A logo TMDB has as a drawing (`.svg`, sent as it is at
+/// any size) is asked as the `.png` the image server makes of it, at the size.
 pub fn picture(size: &str, path: &str) -> Option<Request> {
     let file = path.strip_prefix('/')?;
     let ok = !file.is_empty()
@@ -485,9 +486,13 @@ pub fn picture(size: &str, path: &str) -> Option<Request> {
     if !ok || !SIZES.contains(&size) {
         return None;
     }
+    let target = match file.strip_suffix(".svg") {
+        Some(name) => format!("/t/p/{size}/{name}.png"),
+        None => format!("/t/p/{size}/{file}"),
+    };
     Some(Request {
         host: IMAGE_HOST,
-        target: format!("/t/p/{size}/{file}"),
+        target,
         bearer: None,
         api_key: None,
         accept: "image/webp,image/png,image/jpeg",

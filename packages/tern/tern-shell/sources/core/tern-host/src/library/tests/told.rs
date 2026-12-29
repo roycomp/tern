@@ -24,6 +24,9 @@ const KEY: &str = "00112233445566778899aabbccddeeff";
 struct Stand {
     history: Arc<Mutex<String>>,
     movies: Arc<Mutex<String>>,
+    /// Sonarr's.
+    series: Arc<Mutex<String>>,
+    calendar: Arc<Mutex<String>>,
     roots: Arc<Mutex<String>>,
     seen: Arc<Mutex<Vec<String>>>,
     methods: Arc<Mutex<Vec<Method>>>,
@@ -36,6 +39,8 @@ impl ArrTransport for Stand {
         let body = match req.path() {
             "/api/v3/history/since" => self.history.lock().expect("history").clone(),
             "/api/v3/movie" => self.movies.lock().expect("movies").clone(),
+            "/api/v3/series" => self.series.lock().expect("series").clone(),
+            "/api/v3/calendar" => self.calendar.lock().expect("calendar").clone(),
             "/api/v3/rootfolder" => self.roots.lock().expect("roots").clone(),
             _ => {
                 return Ok(Response {
@@ -751,4 +756,50 @@ fn an_import_is_said_arrived_while_a_file_plays_and_a_whole_scan_waits() {
             .expect("read")
             .is_some_and(|(_, missing)| !missing)
     );
+}
+
+#[test]
+fn sonarr_s_calendar_is_kept_and_continue_said_changed() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/network/films/A (2001)/a.mkv", 1)]);
+    let stand = Stand::new();
+    *stand.series.lock().expect("series") = r#"[
+        {"id":4,"path":"/data/tv/S","tmdbId":701,"tvdbId":5},
+        {"id":6,"path":"/data/tv/T","tvdbId":7}]"#
+        .into();
+    *stand.calendar.lock().expect("calendar") = r#"[
+        {"seriesId":4,"seasonNumber":1,"episodeNumber":3,"airDateUtc":"2027-01-04T02:00:00Z"},
+        {"seriesId":6,"seasonNumber":1,"episodeNumber":3,"airDateUtc":"2027-01-04T02:00:00Z"},
+        {"seriesId":9,"seasonNumber":1,"episodeNumber":3,"airDateUtc":"2027-01-04T02:00:00Z"}]"#
+        .into();
+    let mut r = Rig::start(told_config(&scratch, &fs, &stand));
+    r.scanned();
+    r.host.set_arr(ArrPrefs {
+        radarr: ArrInstance::default(),
+        sonarr: radarr().radarr,
+    });
+    r.wait("Continue said changed", |n| {
+        matches!(
+            n,
+            LibraryNote::Event(
+                LibraryEvent::RowChanged {
+                    row: Row::Continue,
+                    kind: Kind::Shows
+                },
+                _
+            )
+        )
+        .then_some(())
+    });
+    // the show it knows by its TMDB id alone (the other's can't be looked up here): kept
+    let mut lib = Library::open(&scratch.db()).expect("open");
+    let kept = lib.put_air_times(&[(701, 1, 3, 1_799_028_000)]);
+    assert_eq!(kept, Ok(false), "as it was kept already");
+    assert!(stand.methods().iter().all(|m| *m == Method::Get));
+    let read = |s: &Stand| s.seen().iter().filter(|t| t.contains("calendar")).count();
+    assert_eq!(read(&stand), 1, "once for each reading of the titles");
+    nothing_private_said();
 }

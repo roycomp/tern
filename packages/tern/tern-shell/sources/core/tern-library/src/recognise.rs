@@ -157,6 +157,16 @@ impl Date {
         }
         date(y.parse().ok()?, m.parse().ok()?, d.parse().ok()?)
     }
+
+    /// The days from 1970-01-01 to it (the proleptic Gregorian calendar;
+    /// `crate::explore::civil`'s other way).
+    pub fn days(&self) -> i64 {
+        // years from March, so that a leap day is a year's last
+        let m = i64::from(self.month);
+        let y = i64::from(self.year) - i64::from(m <= 2);
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(self.day) - 1;
+        y * 365 + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + doy - 719_468
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

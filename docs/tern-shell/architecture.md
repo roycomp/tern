@@ -1850,7 +1850,14 @@ a share.
   recognised by the same key in SQL), `titles`, `seasons`, `episodes`, `people`, `credits`,
   `pictures` (TMDB's path and size, the cache's file, bytes, last use, failures, wanted). A
   group never tried is matched first; an unmatched one is tried again after 7 days; a matched
-  one is fetched again after 150 days (TMDB's 6-month rule) or when the language changes.
+  one is fetched again after 150 days (TMDB's 6-month rule) or when the language changes, a
+  season still airing (an episode to come, or out in the last 14 days) daily.
+- **A show waiting for its next episode** (`rows::continue_row`, `Item::awaited`): TV's
+  Continue keeps a show whose episodes on the box are watched while its season's next has a
+  day to come, or had one up to 7 days ago; never for a new season's first. The day is
+  TMDB's (where the show is from); the time is Sonarr's when it has one within 2 days of it
+  (`air_times`, schema 18, ADR-0016).
+- A logo TMDB has as `.svg` is asked as the `.png` its image server makes of it.
 - `pictures`: the cache at `/storage/.cache/tern-shell/pictures` (a parameter): files named by
   FNV-1a of the TMDB path and size (`ab/ab…`), written through `tern_core::store::save_bytes`
   and removed through `tern_core::store::remove` (both refuse the shares), read through

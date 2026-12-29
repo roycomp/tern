@@ -186,6 +186,9 @@ fn pictures_only_by_tmdb_s_own_paths() {
         assert_eq!(picture(POSTER, bad), None, "{bad}");
     }
     assert_eq!(picture("w342/..", "/a.jpg"), None);
+    // a logo that is a drawing: the image server's .png of it
+    let drawn = picture(LOGO, "/abc.svg").expect("a path");
+    assert_eq!(drawn.target, "/t/p/w500/abc.png");
     // the sizes the library uses, the underscores of the 4K box among them; no other
     for (size, segment) in [
         (backdrop(BackdropSize::P720), "w1280"),

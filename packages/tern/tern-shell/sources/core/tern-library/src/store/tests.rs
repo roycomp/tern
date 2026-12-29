@@ -709,20 +709,157 @@ fn tv_rows_are_one_per_show() {
     assert_eq!(files(lib.recent_shows_row(1).expect("row")), [ids[4]]);
 
     assert!(
-        lib.continue_row(10).expect("row").is_empty(),
+        lib.continue_row(10, 5000).expect("row").is_empty(),
         "nothing played"
     );
     // an episode in progress: itself
     lib.save_progress(ids[0], 60_000, Some(1_800_000), 1000)
         .expect("save");
-    assert_eq!(files(lib.continue_row(10).expect("row")), [ids[0]]);
+    assert_eq!(files(lib.continue_row(10, 5000).expect("row")), [ids[0]]);
     // watched: the next of its show; the other show, played later, comes first
     lib.set_watched(ids[0], true, 2000).expect("watched");
     lib.save_progress(ids[3], 90_000, Some(1_800_000), 3000)
         .expect("save");
-    assert_eq!(files(lib.continue_row(10).expect("row")), [ids[3], ids[1]]);
+    assert_eq!(
+        files(lib.continue_row(10, 5000).expect("row")),
+        [ids[3], ids[1]]
+    );
     // the last of a show watched: nothing left of it, and it is left out
     lib.set_watched(ids[3], true, 3500).expect("watched");
     lib.set_watched(ids[4], true, 4000).expect("watched");
-    assert_eq!(files(lib.continue_row(10).expect("row")), [ids[1]]);
+    assert_eq!(files(lib.continue_row(10, 5000).expect("row")), [ids[1]]);
+}
+
+/// A show whose last episode on the box is watched stays in TV's Continue while its season's
+/// next is to come or came out within the week; not for a season's first, nor for one with no
+/// day yet.
+#[test]
+fn a_show_waits_in_continue_for_its_season_s_next_episode() {
+    if no_sqlite() {
+        return;
+    }
+    const DAY: i64 = 86_400;
+    // Sunday 3 January 2027, and its evening in New York: Monday, UTC
+    let sunday = Date::from_iso("2027-01-03").expect("a day").days() * DAY;
+    let airs = sunday + DAY + 2 * 3600;
+    let s = Scratch::new("store-awaited");
+    let mut lib = open(&s);
+    let place = lib.place(Path::new("/var/media/drive")).expect("place");
+    lib.set_place_kind(place, PlaceKind::Shows).expect("set");
+    let ids: Vec<FileId> = ["S01E01", "S01E02"]
+        .into_iter()
+        .zip(100..)
+        .map(|(n, t)| {
+            let rel = format!("Harbour Lights/Season 1/Harbour Lights {n}.mkv");
+            add(&mut lib, place, &rel, t, t)
+        })
+        .collect();
+    let now = sunday - 5 * DAY;
+    let title = meta::TitleRecord {
+        tmdb: 701,
+        title: "Harbour Lights".into(),
+        ..meta::TitleRecord::default()
+    };
+    let t = lib
+        .put_title(meta::TitleKind::Show, &title, "en-US", now)
+        .expect("title");
+    let g = lib.show_list(Order::Title, 10).expect("shows")[0].group;
+    lib.set_matched(g, t, now).expect("matched");
+    let season = |lib: &mut Library, third: Option<(&str, Option<&str>)>| {
+        let one = |number, name: &str, date: Option<&str>| meta::EpisodeRecord {
+            number,
+            name: Some(name.into()),
+            date: date.map(Into::into),
+            ..meta::EpisodeRecord::default()
+        };
+        let mut episodes = vec![
+            one(1, "Low Tide", Some("2026-12-20")),
+            one(2, "The Keeper", Some("2026-12-27")),
+        ];
+        episodes.extend(third.map(|(name, date)| one(3, name, date)));
+        let record = meta::SeasonRecord {
+            number: 1,
+            episodes,
+            ..meta::SeasonRecord::default()
+        };
+        lib.put_season(t, &record, "en-US", now).expect("season");
+    };
+    let row = |lib: &mut Library, now: i64| {
+        let items = lib.continue_row(10, now).expect("row");
+        items
+            .into_iter()
+            .map(|i| (i.file, i.awaited.map(|a| *a)))
+            .collect::<Vec<_>>()
+    };
+    season(&mut lib, Some(("Episode 3", Some("2027-01-03"))));
+    lib.set_watched(ids[0], true, now - 20).expect("watched");
+    assert_eq!(row(&mut lib, now), [(ids[1], None)], "one left to watch");
+    lib.set_watched(ids[1], true, now - 10).expect("watched");
+    let mut third = rows::Awaited {
+        season: 1,
+        episode: 3,
+        name: None,
+        date: Date::from_iso("2027-01-03").expect("a day"),
+        at: None,
+    };
+    assert_eq!(row(&mut lib, now), [(ids[1], Some(third.clone()))]);
+    // out and not on the box: a week more, from the end of its day
+    let end = sunday + DAY + rows::AWAITED_LATE;
+    assert_eq!(row(&mut lib, end - 1), [(ids[1], Some(third.clone()))]);
+    assert_eq!(row(&mut lib, end), []);
+
+    // Sonarr's time, unless it is another day's altogether
+    assert_eq!(lib.put_air_times(&[(701, 1, 3, airs)]), Ok(true));
+    assert_eq!(lib.put_air_times(&[(701, 1, 3, airs)]), Ok(false));
+    third.at = Some(airs);
+    assert_eq!(row(&mut lib, now), [(ids[1], Some(third.clone()))]);
+    assert_eq!(lib.put_air_times(&[(701, 1, 3, airs + 9 * DAY)]), Ok(true));
+    third.at = None;
+    assert_eq!(row(&mut lib, now), [(ids[1], Some(third.clone()))]);
+
+    // a name of its own is given
+    season(&mut lib, Some(("Fog Bank", Some("2027-01-03"))));
+    third.name = Some("Fog Bank".into());
+    assert_eq!(row(&mut lib, now), [(ids[1], Some(third))]);
+    // no day yet, or the season is all there: left out
+    season(&mut lib, Some(("Fog Bank", None)));
+    assert_eq!(row(&mut lib, now), []);
+    season(&mut lib, None);
+    let second = meta::SeasonRecord {
+        number: 2,
+        episodes: vec![meta::EpisodeRecord {
+            number: 1,
+            date: Some("2027-01-03".into()),
+            ..meta::EpisodeRecord::default()
+        }],
+        ..meta::SeasonRecord::default()
+    };
+    lib.put_season(t, &second, "en-US", now).expect("season");
+    assert_eq!(row(&mut lib, now), [], "a new season's first");
+}
+
+/// The logos TMDB has as `.svg`, given up before they were asked as `.png`, are due again; a
+/// picture given up for another reason isn't.
+#[test]
+fn schema_18_tries_the_drawn_logos_again() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-v17");
+    {
+        let conn = Connection::open_writable(&s.0).expect("open");
+        for step in &MIGRATIONS[..17] {
+            conn.execute_batch(step).expect("a step");
+        }
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = 17; PRAGMA application_id = {APPLICATION_ID};
+             INSERT INTO pictures (id, path, size, failures) VALUES
+                 (1, '/a.svg', 'w500', 3), (2, '/b.png', 'w500', 3);"
+        ))
+        .expect("a schema 17 library");
+    }
+    let mut lib = open(&s);
+    let failures = "SELECT failures FROM pictures ORDER BY id";
+    let got = lib.stmt(failures).expect("sql").query(&[], |r| r.int(0));
+    assert_eq!(got, Ok(vec![0, 3]));
 }
