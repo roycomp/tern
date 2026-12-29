@@ -33,8 +33,8 @@ reading straight from Usenet, side by side, then build one of them as one seekab
   bigger bubbles; Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear
   of the switch; a collection's fade. Then read, over SSH: "HEVC decoder opens with … of CMA free" level over the skips,
   no `linux,cma` dma-buf left when idle.
-- **WireGuard** is on and checked (2026-12-29), blocked traffic with the tunnel down too. It failed at the start after the
-  update of `74ac8a5`: the SD card gave wrong data (journal, the same day). Look again after the next restart.
+- **WireGuard** is on and checked (2026-12-29), blocked traffic with the tunnel down too. It failed at one start, when
+  the SD card gave wrong data (journal, the same day), and connected by itself at the next.
 - **The wizard's TV turn:** one pane that stays, only its content changing?
 - Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out; fonts for
   Arabic, Chinese, Japanese, Korean, Thai and Indic subtitles.

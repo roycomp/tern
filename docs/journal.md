@@ -3783,3 +3783,6 @@ The user gave the box a config; it had connected again by itself after a restart
   the network drive and Sonarr reachable.
 - Streaming (`feature/streaming` `2ce76c6`): the probe searches with its torrent search's hiding off, reads mixed-language names,
   refuses links that aren't https. 20 titles: 8 to 106 good releases each. Still to run against the debrid service.
+
+The user had the box restarted: WireGuard connected by itself, IPv4 and IPv6 at the provider's exit, the ways round it
+blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the build, no card error, `tern-shell` not restarted.
