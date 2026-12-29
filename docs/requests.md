@@ -1054,3 +1054,16 @@ After trying image `bac9910-home`:
 - Then: would a debrid service start faster and skip more steadily? If so its price is fine, for popular and recent titles
   only, the rest the existing way.
 - Then: "create a handoff package for a new session".
+
+## 2026-12-29 — Four small changes, then an image on the box
+
+- "the small short slide up animation when going between the main home screen views can go. it should just be a fade."
+- The same details page for series: "the details button for a show that is in progress should just show the details of the
+  whole series. details of individual episodes are shown in the episode list anyway."
+- "clearlogos dont seem to be loading for new media anymore? perhaps they are missing but in the explore view, most that
+  are not local do not show, only a text title shows."
+- A series in progress and still being released stays in the TV view's Continue, saying when the next episode comes out:
+  all episodes out so far are watched, the next comes out in days, and it went back to Recently added. "it should show in
+  the resume list, just with the play/resume button greyed out and a tag saying when the next ep is available. this should
+  only happen within series, not when waiting for a new season's first episode."
+- "build and update the pi": an image and one install are approved.
