@@ -3803,3 +3803,13 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   blocked, no card error, `SYSTEM` in memory as built, IntroDB fetched (160457 times, 1.7 MB) a minute after the start.
 - Still to be seen on the TV: the card and the button over a film, where Skip intro lands, no black between two episodes
   (journal: "the output stays for the next file", then no modeset), two 4K episodes in a row (CMA).
+
+## 2026-12-30 — The review before a push
+
+- The three things to see on the TV (when the card comes, where Skip intro lands, the lit screen between episodes): good, the
+  user says.
+- `tern-reviewer` over the 16 unpushed commits: nothing in the code blocks the push; its small points are in
+  [considerations](considerations.md). Two functions of `gunzip.rs` follow zlib's puff.c: said in its header and the README.
+- Private details in the notes of the unpushed commits (names of services and shows, a count of the user's files), which
+  private-check didn't know: taken out of the commits themselves, and its terms added. The commits from the first of them on
+  have new ids; the notes name the new ones.

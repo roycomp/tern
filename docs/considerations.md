@@ -367,3 +367,12 @@ registration vs typed by the user; a listening port on the box.
 
 `titles` rows are never deleted, so those of deleted films and shows stay (unseen, a few kB each), also past the 6 months
 TMDB allows. Drop those without a group that has a file, after a while?
+
+## Left from the review before the push of 2026-12-30 (minor)
+
+- OK belongs to the Up next card from the instant it is due, before it has faded in: an OK meant for the player's bar at that
+  moment starts the next episode. Take it once the card is up?
+- IntroDB's kept file damaged at its right length: every look-up fails until the next weekly fetch. Fetch it again at once?
+- A show TMDB doesn't know, whose season stops early on the box, is offered the next season's first episode.
+- `Library::set_matched` joins two shows matched to one title and can't part them again if one match was wrong.
+- A modeset refused right after the output was turned off for new HDR metadata leaves the screen dark until the next one.

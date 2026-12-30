@@ -1089,3 +1089,5 @@ perhaps it would also be possible to detect when the intro/title sequence plays 
 too?"
 
 "once done, build from main and update the pi" (2026-12-30, of Up next and Skip intro).
+
+"all good for points 1,2,3. run a review and push" (2026-12-30: Up next, Skip intro and the lit screen between episodes work on the TV; the push of `main`, this once, is asked of Claude).
