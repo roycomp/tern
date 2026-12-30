@@ -259,9 +259,10 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     want.sort();
     assert_eq!(sorted, want, "each of the core's settings exactly once");
     // the catalogue's rows the core's settings don't stand for (the text UI's 18, and
-    // LibreELEC's old Timezone, which Home's time zone stands for; SSH's two, which Home's
-    // own SSH rows replaced, are gone from the catalogue)
-    assert_eq!(old, 428 - 19);
+    // LibreELEC's old Timezone, which Home's time zone stands for, and the next video's
+    // automatic start, which Up next does; SSH's two, which Home's own SSH rows replaced, are
+    // gone from the catalogue)
+    assert_eq!(old, 428 - 20);
     // the frost in its place: Interface, under Skin
     assert_eq!(words::place(frost::KEY), ("Interface", "Skin"));
     // a key Home doesn't know still shows, in a section of its own
@@ -319,6 +320,49 @@ fn every_row_is_reached_and_back_goes_up_then_out() {
     assert_eq!(r.view.pane, Pane::Rows);
     r.view.key(Nav::Back, LIVE);
     assert!(r.view.key(Nav::Back, LIVE).leave);
+}
+
+#[test]
+fn up_next_and_the_skip_intro_button_are_switches_beside_the_skip_without_chapters() {
+    let mut r = Rig::new();
+    r.go("Player", &setting("player.up_next"));
+    let rows = r.rows();
+    let at = |key: &str| rows.iter().position(|x| x.id == setting(key));
+    let skip = at("player.skip_without_chapters").expect("its row");
+    assert_eq!(at("player.up_next"), Some(skip + 1));
+    assert_eq!(at("player.skip_intro"), Some(skip + 2));
+    for (key, label, note) in [
+        (
+            "player.up_next",
+            "Up next",
+            "Applies from the next video; offers the next episode when the credits start, and \
+             plays it when this one ends",
+        ),
+        (
+            "player.skip_intro",
+            "Skip intro button",
+            "Applies from the next video; shows a button that skips an episode's opening \
+             titles, when Tern knows where they are",
+        ),
+    ] {
+        r.go("Player", &setting(key));
+        let row = r.focused().expect("its row");
+        assert_eq!((row.label.as_str(), row.value.as_str()), (label, "On"));
+        assert_eq!(row.note, note);
+        let ask = r.key(Nav::Ok).expect("switched");
+        assert!(
+            matches!(
+                &ask,
+                SettingsRequest::Set { key: k, value: Value::Switch(false), .. }
+                    if k.as_str() == key
+            ),
+            "{ask:?}"
+        );
+        assert_eq!(r.focused().map(|x| x.value), Some("Off".to_string()));
+    }
+    // what stood for it among the old settings is no longer under Inactive
+    let old = "Play next video automatically";
+    assert!(r.rows().iter().all(|x| x.label != old));
 }
 
 #[test]
@@ -804,7 +848,8 @@ fn the_library_s_settings_carry_no_notice_and_a_key_shows_only_its_end() {
     assert!(
         rows.iter()
             .all(|x| x.label != tern_api::library::TMDB_NOTICE
-                && x.label != tern_api::library::MDBLIST_NOTICE)
+                && x.label != tern_api::library::MDBLIST_NOTICE
+                && x.label != tern_api::library::INTRODB_NOTICE)
     );
     // a key: set or not, never itself
     let key = rows

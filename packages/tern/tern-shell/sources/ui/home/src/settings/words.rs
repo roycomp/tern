@@ -57,7 +57,7 @@ pub const NETWORK: &str = "Network";
 #[cfg(test)]
 pub const LIBREELEC: &str = "LibreELEC: ";
 
-const PLACES: [Place; 53] = [
+const PLACES: [Place; 55] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -125,6 +125,8 @@ const PLACES: [Place; 53] = [
         "Videos",
         "Skip without chapters",
     ),
+    at(UP_NEXT, "Player", "Videos", "Up next"),
+    at(SKIP_INTRO, "Player", "Videos", "Skip intro button"),
     // the look of the front ends that draw glass, where the old look and feel was
     Place {
         shown: Shown::Percent,
@@ -292,6 +294,9 @@ const SUBTITLES: &str = "player.subtitles";
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 /// Up and Down in a video without chapters, in minutes.
 const SKIP_WITHOUT_CHAPTERS: &str = "player.skip_without_chapters";
+/// What an episode offers over the video: the next one, a button past its titles.
+const UP_NEXT: &str = "player.up_next";
+const SKIP_INTRO: &str = "player.skip_intro";
 /// OpenSubtitles.com's key and the optional account ("Get more subs…" in the player).
 const SUBS_KEY: &str = "library.opensubtitles_key";
 const SUBS_USER: &str = "library.opensubtitles_user";
@@ -612,6 +617,14 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         SKIP_WITHOUT_CHAPTERS => {
             format!("{when}; how far Up and Down skip in a video without chapters")
         }
+        UP_NEXT => format!(
+            "{when}; offers the next episode when the credits start, and plays it when this \
+             one ends"
+        ),
+        SKIP_INTRO => format!(
+            "{when}; shows a button that skips an episode's opening titles, when Tern knows \
+             where they are"
+        ),
         SUBS_KEY => "For Get more subs\u{2026} in the player. A free key from your profile on \
                      opensubtitles.com; easier from your phone: System > Setup wizard"
             .to_string(),

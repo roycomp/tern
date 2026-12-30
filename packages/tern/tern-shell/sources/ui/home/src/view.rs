@@ -19,7 +19,7 @@ use tern_api::library::{ItemId, PictureId};
 use crate::home::{ExploreAt, Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
 use crate::motion::{Spring, speed};
-use crate::player::{Control, ListKind};
+use crate::player::{Control, ListKind, Offer};
 use crate::scene::{Layer, Scene, Shape};
 use crate::scrollbar::ListId;
 
@@ -94,8 +94,17 @@ impl SearchSprings {
     }
 }
 
+/// The card of the next episode, as it shows (and as it fades out once the player is on to
+/// that episode).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpNext {
+    pub item: tern_api::library::Item,
+    /// The seconds until it starts by itself, when known.
+    pub starts_in: Option<u64>,
+}
+
 /// The player's springs: the overlay, the thin bar, each control's focus, the file's facts
-/// showing, a list opening and its lens and scroll (in items).
+/// showing, a list opening and its lens and scroll (in items), what an episode offers.
 pub struct PlaySprings {
     pub overlay: Spring,
     pub bar: Spring,
@@ -109,6 +118,10 @@ pub struct PlaySprings {
     /// The item the focus left, and the fade from its lens to the new one's (0 to 1).
     pub pop_was: f32,
     pub pop_fade: Spring,
+    /// The button that skips the title sequence, and the next episode's card.
+    pub skip_intro: Spring,
+    pub up_next: Spring,
+    pub card: Option<Box<UpNext>>,
     /// The list the springs last followed (a new one snaps them).
     popup_kind: Option<ListKind>,
 }
@@ -125,6 +138,9 @@ impl PlaySprings {
             pop_scroll: Spring::new(0.0, speed::MOVE),
             pop_was: 0.0,
             pop_fade: Spring::new(1.0, speed::FADE),
+            skip_intro: Spring::new(0.0, speed::FADE),
+            up_next: Spring::new(0.0, speed::FADE),
+            card: None,
             popup_kind: None,
         }
     }
@@ -138,6 +154,8 @@ impl PlaySprings {
             &mut self.pop_lens,
             &mut self.pop_scroll,
             &mut self.pop_fade,
+            &mut self.skip_intro,
+            &mut self.up_next,
         ])
     }
 
@@ -150,6 +168,8 @@ impl PlaySprings {
             &self.pop_lens,
             &self.pop_scroll,
             &self.pop_fade,
+            &self.skip_intro,
+            &self.up_next,
         ])
     }
 
@@ -160,6 +180,7 @@ impl PlaySprings {
                 s.snap(0.0);
             }
             self.popup_kind = None;
+            self.card = None;
             return;
         };
         let overlay = p.overlay_visible(now);
@@ -169,6 +190,22 @@ impl PlaySprings {
             target(&mut self.controls[c.index()], overlay && p.control == c);
         }
         target(&mut self.info, p.info_visible(now));
+        let offer = p.offer(now);
+        target(&mut self.skip_intro, offer == Some(Offer::Intro));
+        target(&mut self.up_next, offer == Some(Offer::Next));
+        // kept as it was while it fades out: the player may be on to that episode by then
+        if let Some(item) = p.up_next().filter(|_| offer == Some(Offer::Next)) {
+            let starts_in = p.starts_in();
+            match self.card.as_mut().filter(|c| c.item == *item) {
+                Some(c) => c.starts_in = starts_in,
+                None => {
+                    self.card = Some(Box::new(UpNext {
+                        item: item.clone(),
+                        starts_in,
+                    }));
+                }
+            }
+        }
         let kind = p.popup.map(|q| q.kind);
         target(&mut self.popup, kind.is_some());
         if let Some(q) = p.popup {

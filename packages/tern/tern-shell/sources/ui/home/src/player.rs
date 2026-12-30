@@ -31,6 +31,9 @@
 //!   shows it ("Opening…").
 //! - **Back** closes a list, then the facts, then the overlay; with nothing up (the bar or
 //!   not) it stops the file and Home is back where it was. Stop stops at once.
+//! - **An episode's offers** ([`upnext`]): the button that skips its title sequence and the
+//!   card of the episode after it. OK and Back are theirs while one shows; an episode played
+//!   to its end goes on to the next one, unless the card was put away.
 //!
 //! Choosing applies through the core (`tern_api::playback`), and what shows follows its
 //! events: a track's state, the chapter, the position. The core's own stops (the TV's
@@ -47,15 +50,18 @@ use tern_api::playback::status::{
 use tern_api::playback::tracks::{
     AudioState, Playable, SubtitleMode, SubtitleSelection, SubtitleState, TrackId,
 };
-use tern_api::playback::{ChapterStep, PlaybackEvent, PlaybackRequest, SessionId};
+use tern_api::playback::{ChapterStep, End, PlaybackEvent, PlaybackRequest, SessionId};
 use tern_api::subtitles::{
     FindError, KeyState, Language, Match, Shown, SubtitlesEvent, SubtitlesRequest,
 };
 
 pub mod online;
+pub mod upnext;
 pub mod words;
 
 use online::{Ended, Online, Page, Trouble};
+pub use upnext::Offer;
+use upnext::Offers;
 
 /// The overlay stays this long after the last key while the file plays.
 pub const OVERLAY_FOR: Duration = Duration::from_secs(5);
@@ -271,6 +277,8 @@ pub struct Out {
     pub toast: Option<String>,
     /// The session is over (Home shows again).
     pub ended: bool,
+    /// The episode to play now, in this one's place.
+    pub next: Option<Box<LibItem>>,
 }
 
 impl Out {
@@ -326,6 +334,8 @@ pub struct Player {
     last_seek: Option<Duration>,
     resample: bool,
     settle: Option<Duration>,
+    /// What the episode offers over the video.
+    offers: Offers,
 }
 
 impl Player {
@@ -350,6 +360,7 @@ impl Player {
             last_seek: None,
             resample: false,
             settle: None,
+            offers: Offers::default(),
         }
     }
 
@@ -388,9 +399,14 @@ impl Player {
             .is_some_and(|t| now.saturating_sub(t) < BAR_FOR)
     }
 
+    /// Whether the overlay or the thin bar shows.
+    fn panel_shows(&self, now: Duration) -> bool {
+        self.overlay_visible(now) || self.bar_visible(now)
+    }
+
     /// Whether anything shows over the video.
     pub fn shows(&self, now: Duration) -> bool {
-        self.overlay_visible(now) || self.bar_visible(now)
+        self.panel_shows(now) || self.offer(now).is_some()
     }
 
     /// The file's duration, once the core said it.
@@ -550,6 +566,16 @@ impl Player {
         // only the moves and the skips act on a held key's repeats
         if repeat && !held_acts(key) {
             return Out::default();
+        }
+        // what is offered over the video has the focus: OK and Back are its own
+        if let Some(offer) = self.offer(now) {
+            if key == Key::Select {
+                return self.take_offer(offer, now);
+            }
+            if matches!(key, Key::Back | Key::Exit) {
+                self.put_away(offer);
+                return Out::default();
+            }
         }
         let small = SEEK_SMALL_MS;
         match key {
@@ -1066,6 +1092,17 @@ impl Player {
                 chapter_target(self.chapters(), without, from, step, end)
             }
         };
+        self.offers.sought();
+        self.aim(target, now);
+        let session = self.session;
+        Out::ask(match skip {
+            Skip::By(millis) => PlaybackRequest::SeekBy { session, millis },
+            Skip::Chapter(step) => PlaybackRequest::Chapter { session, step },
+        })
+    }
+
+    /// A seek asked at `now` goes to `target`: shown there at once.
+    fn aim(&mut self, target: Duration, now: Duration) {
         let s = self.skips.get_or_insert(Skips {
             target,
             in_flight: 0,
@@ -1076,11 +1113,6 @@ impl Player {
         s.in_flight += 1;
         s.asked = now;
         s.trusted_from = None;
-        let session = self.session;
-        Out::ask(match skip {
-            Skip::By(millis) => PlaybackRequest::SeekBy { session, millis },
-            Skip::Chapter(step) => PlaybackRequest::Chapter { session, step },
-        })
     }
 
     /// Where a skip asked now goes from: where the skips on their way go, else where
@@ -1098,6 +1130,7 @@ impl Player {
     /// A skip the core refused: one less on its way, a seek's distance taken back.
     fn skip_refused(&mut self, millis: Option<i64>, now: Duration) {
         let end = self.duration();
+        self.offers.sought();
         if let Some(s) = &mut self.skips {
             s.in_flight = s.in_flight.saturating_sub(1);
             if let Some(m) = millis {
@@ -1147,6 +1180,15 @@ impl Player {
                 self.clock_moved(now);
             }
             PlaybackEvent::Ended { end, .. } => {
+                // played to its end: the next episode, unless it was put away
+                if end == End::Finished
+                    && let Some(next) = self.up_next().cloned()
+                {
+                    return Out {
+                        next: Some(Box::new(next)),
+                        ..Out::default()
+                    };
+                }
                 return Out {
                     toast: words::end_message(&self.title, end),
                     ended: true,
@@ -1224,7 +1266,8 @@ impl Player {
 
     /// The time moved on: what timed out goes (whether anything did), and the progress is
     /// asked when a key or an event made it stale, once more [`SETTLE`] after an event that
-    /// moved the clock, and every [`SAMPLE_EVERY`] while something shows the file playing.
+    /// moved the clock, every [`SAMPLE_EVERY`] while the overlay or the bar shows the file
+    /// playing, and as the offers want it ([`upnext`]).
     pub fn tick(&mut self, now: Duration) -> (bool, Vec<PlaybackRequest>) {
         let mut changed = false;
         if self.online.until.is_some_and(|t| now >= t) {
@@ -1251,7 +1294,9 @@ impl Player {
             self.skips = None;
             changed = true;
         }
-        let showing = self.shows(now);
+        let (offers, look) = self.tick_offers(now);
+        changed |= offers;
+        let showing = self.panel_shows(now);
         let ticking = showing && self.phase == PlayState::Playing;
         let settled = self.settle.is_some_and(|t| now >= t);
         if settled {
@@ -1259,12 +1304,14 @@ impl Player {
         }
         let due = self.resample
             || settled
+            || look
             || match &self.sampled {
                 Some((_, at)) => ticking && (now >= *at + SAMPLE_EVERY || now < *at),
                 None => showing,
             };
         if due {
             self.resample = false;
+            self.offers.asked = Some(now);
             (
                 changed,
                 vec![PlaybackRequest::Progress {
@@ -1299,12 +1346,15 @@ impl Player {
         if let Some(s) = self.skips {
             consider(s.asked + SKIP_TRUST);
         }
-        if self.shows(now) && self.phase == PlayState::Playing {
+        if self.panel_shows(now) && self.phase == PlayState::Playing {
             let at = self
                 .sampled
                 .as_ref()
                 .map_or(now, |(_, at)| *at + SAMPLE_EVERY);
             consider(at.max(now));
+        }
+        if let Some(t) = self.offers_deadline(now) {
+            consider(t);
         }
         next
     }

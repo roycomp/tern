@@ -1253,6 +1253,18 @@ impl Home {
         (changed, ask.into_iter().collect())
     }
 
+    /// The core says what the episode playing has to skip and which one follows it; whether
+    /// it is the one playing here.
+    pub fn library_marks(&mut self, session: SessionId, marks: Box<lib::Marks>) -> bool {
+        match self.playing.as_mut().filter(|p| p.session == session) {
+            Some(p) => {
+                p.set_marks(marks);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A library request of Home's the core didn't carry out: a play ends with why; a scan,
     /// a removal and a choice of artwork say why; the artwork chooser shows it.
     pub fn library_refused(
@@ -1979,7 +1991,8 @@ impl Home {
         }
     }
 
-    /// Whether anything shows over the video now (the player's overlay or its bar).
+    /// Whether anything shows over the video now (the player's overlay, its bar, or what an
+    /// episode offers).
     pub fn player_shows(&self, now: Duration) -> bool {
         self.playing.as_ref().is_some_and(|p| p.shows(now))
     }
@@ -2198,7 +2211,7 @@ impl Home {
 
     /// Plays a library item as a new session: the core opens its file from where it stopped
     /// (`LibraryRequest::Play`), and plays it.
-    fn play_item(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
+    pub(crate) fn play_item(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
         let mut out = self.play_id(item.id, words::full_title(item), now);
         if let Some(p) = self.playing.as_mut() {
             p.heading = crate::player::Heading::of(item);
@@ -4067,8 +4080,8 @@ impl Home {
         }
     }
 
-    /// What the player asked: its requests sent, its message shown; at its end Home is
-    /// back where it was.
+    /// What the player asked: its requests sent, its message shown, the next episode played
+    /// in its place; at its end Home is back where it was.
     fn player_out(&mut self, out: crate::player::Out, now: Duration) -> Vec<Action> {
         if let Some(t) = &out.toast {
             self.toast(t, now);
@@ -4085,11 +4098,17 @@ impl Home {
             self.playing = None;
         }
         let online = out.subtitles.into_iter().map(Action::Subtitles);
-        out.requests
+        let mut asks: Vec<Action> = out
+            .requests
             .into_iter()
             .map(Action::Playback)
             .chain(online)
-            .collect()
+            .collect();
+        // the next episode, in this one's place: Home doesn't show between them
+        if let Some(item) = out.next {
+            asks.extend(self.play_item(&item, now));
+        }
+        asks
     }
 
     /// What the core tells of subtitles online; what to ask next. A search's end names its

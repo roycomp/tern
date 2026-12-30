@@ -13,8 +13,8 @@
 //! is made once the move has been over for a moment (`REST_AFTER`; the still part's copy,
 //! the other curves' programs: `Painter::at_rest`, `Painter::warm_more`), after which the
 //! loop waits. While a file
-//! plays the plane shows only the player's overlay, its thin bar and messages, and is taken
-//! off when they are gone.
+//! plays the plane shows only the player's overlay, its thin bar, what an episode offers
+//! (Skip intro, Up next) and messages, and is taken off when they are gone.
 //!
 //! The library's pictures (`crate::pictures`) are uploaded at the start of a frame, at most
 //! two a frame, each timed, and a frame is drawn between two rounds of them; a frame is drawn
@@ -64,6 +64,7 @@ use crate::overlay::{self, Facts};
 use crate::pace::{Pace, Part, Stopwatch};
 use crate::paint::{FrameStats, Painter};
 use crate::pictures::{self, Pictures};
+use crate::player::Offer;
 use crate::scene::{Layer, Scene};
 use crate::settings::Ask;
 use crate::stats::Frames;
@@ -712,6 +713,11 @@ impl Front {
                     return;
                 }
             }
+            Update::Marks { session, marks } => {
+                if !self.home.library_marks(session, marks) {
+                    return;
+                }
+            }
             Update::TitleRequested {
                 kind,
                 tmdb_id,
@@ -1065,8 +1071,11 @@ impl Front {
     }
 
     fn wants_frame(&self) -> bool {
-        // pictures to upload or fading in, while Home shows (never over a file playing)
-        let pictures = self.home.playing.is_none() && (self.fading || self.pictures.has_uploads());
+        // pictures to upload or fading in, while Home shows (over a file playing only for the
+        // still on the next episode's card)
+        let card = |p: &crate::player::Player| p.offer(self.ticked) == Some(Offer::Next);
+        let shown = self.home.playing.as_ref().is_none_or(card);
+        let pictures = shown && (self.fading || self.pictures.has_uploads());
         self.dirty || self.view.animating() || pictures || self.turn_rest
     }
 

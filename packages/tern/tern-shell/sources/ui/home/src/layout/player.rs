@@ -11,7 +11,9 @@
 //! own; and the thin bar a skip brings up (a glass capsule with a white fill, the times over
 //! it). Glass over video is the still translucent fallback for now (no tap: `Kind::Glass`
 //! with nothing sampled), dark enough for white text over a bright picture, with a soft
-//! shadow under the bar's times. What the panels say, and where, is data ([`Word`]) the
+//! shadow under the bar's times. What an episode offers (the button that skips its title
+//! sequence, the next one's card) shows alone at the bottom right, clear of the thin bar, drawn
+//! focused. What the panels say, and where, is data ([`Word`]) the
 //! tests read.
 
 use std::time::Duration;
@@ -23,7 +25,7 @@ use crate::player::{Control, Player, Popup, words};
 use crate::scene::{Fit, Kind, Layer, Shape, VIEW_H, VIEW_W};
 use crate::scrollbar::{Extent, ListId};
 use crate::text::{Face, Fonts, Icon, IconSize};
-use crate::view::View;
+use crate::view::{UpNext, View};
 
 use super::scrollbar::{Place, bar};
 use super::{Art, MARGIN, WHITE, clock, grey, icon, picture, scale, shadow, text};
@@ -76,7 +78,8 @@ const THIN_Y: f32 = VIEW_H - 92.0;
 
 /// Glass over the video: dark and translucent (the fallback with no tap).
 const OVER_VIDEO: [f32; 4] = [0.06, 0.07, 0.09, 0.62];
-/// A list's glass: darker, it lies over the panel too.
+/// A list's glass: darker, it lies over the panel too; and an offer's, which the focus's lens
+/// lies on (the words must read over a bright picture through both).
 const LIST_GLASS: [f32; 4] = [0.05, 0.06, 0.08, 0.92];
 /// As a list's body shows, its glass over it: what an edge row fades into.
 const LIST_BODY: [f32; 4] = [0.052, 0.062, 0.082, 1.0];
@@ -230,6 +233,12 @@ pub enum Part {
     /// A fact's label ("Video") and what it says.
     Label,
     Fact,
+    /// "Skip intro", on its button.
+    SkipIntro,
+    /// The next episode's card: "Up next", its number and name, when it starts by itself.
+    UpNext,
+    NextName,
+    StartsIn,
 }
 
 /// A word on the overlay: what it is, its text, where (`x` its left, `y` its baseline, `w`
@@ -301,7 +310,151 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, now: Duration) 
     if b > 0.01 {
         out.push(thin_bar(fonts, p, now, b));
     }
+    let s = view.play.skip_intro.value;
+    if s > 0.01 {
+        out.push(skip_button(fonts, s));
+    }
+    let n = view.play.up_next.value;
+    if let Some(c) = view.play.card.as_deref().filter(|_| n > 0.01) {
+        out.push(next_card(fonts, art, c, n));
+    }
     out
+}
+
+/// What an episode offers, at the bottom right: its right end at the frame's margin, its foot
+/// clear of the thin bar's times (their shade starts 50 px over the bar).
+const OFFER_RIGHT: f32 = VIEW_W - MARGIN;
+const OFFER_BOTTOM: f32 = THIN_Y - 50.0 - 24.0;
+/// The next episode's card: the room round what it holds, its still (16:9), its words' room.
+const CARD_PAD: f32 = 18.0;
+pub const CARD_STILL: (f32, f32) = (256.0, 144.0);
+const CARD_GAP: f32 = 26.0;
+const CARD_WORDS: f32 = 400.0;
+const CARD_END: f32 = 32.0;
+const R_CARD: f32 = 36.0;
+/// The next episode's name's lines, and their pitch.
+const NAME_LINES: usize = 2;
+const NAME_PITCH: f32 = 36.0;
+
+/// The skip button's words.
+pub const SKIP_INTRO: &str = "Skip intro";
+/// The card's.
+pub const UP_NEXT: &str = "Up next";
+
+/// The skip button's place.
+pub fn skip_place(fonts: &Fonts) -> [f32; 4] {
+    let w = (fonts.measure(Face::Label, SKIP_INTRO) + 2.0 * WORD_PAD).round();
+    [OFFER_RIGHT - w, OFFER_BOTTOM - CONTROL_H, w, CONTROL_H]
+}
+
+/// The card's place.
+pub fn card_place() -> [f32; 4] {
+    let w = CARD_PAD + CARD_STILL.0 + CARD_GAP + CARD_WORDS + CARD_END;
+    let h = CARD_STILL.1 + 2.0 * CARD_PAD;
+    [OFFER_RIGHT - w, OFFER_BOTTOM - h, w, h]
+}
+
+/// Glass that stands alone over the video with the focus on it: a shadow, dark glass, and the
+/// lens a focused control has.
+fn offered(l: &mut Layer, rect: [f32; 4], r: f32) {
+    let [x, y, w, h] = rect;
+    l.shapes.push(shadow(rect, r, 36.0, 12.0, grey(0.0, 0.42)));
+    l.shapes.push(video_glass(x, y, w, h, r, 0.0, LIST_GLASS));
+    l.shapes.push(video_glass(x, y, w, h, r, 1.0, LENS));
+}
+
+/// The button that skips the title sequence.
+fn skip_button(fonts: &Fonts, t: f32) -> Layer {
+    let mut l = Layer {
+        alpha: t,
+        ..Layer::new()
+    };
+    let rect = skip_place(fonts);
+    offered(&mut l, rect, CONTROL_H * 0.5);
+    skip_word(fonts).draw(&mut l, fonts, 0.0);
+    l
+}
+
+/// The skip button's word, and where.
+pub fn skip_word(fonts: &Fonts) -> Word {
+    let [x, y, _, h] = skip_place(fonts);
+    word_at(
+        fonts,
+        Part::SkipIntro,
+        Face::Label,
+        SKIP_INTRO,
+        x + WORD_PAD,
+        y + h * 0.5 + 9.0,
+        f32::MAX,
+    )
+}
+
+/// What the card says, and where: "Up next" level with its still's head, the episode's number
+/// and name over two lines at most, and when it starts by itself level with the still's foot.
+pub fn card_words(fonts: &Fonts, c: &UpNext) -> Vec<Word> {
+    let [x, y, _, h] = card_place();
+    let left = x + CARD_PAD + CARD_STILL.0 + CARD_GAP;
+    let at = |part, face, s: &str, y| word_at(fonts, part, face, s, left, y, CARD_WORDS);
+    let mut out =
+        vec![at(Part::UpNext, Face::Small, UP_NEXT, y + CARD_PAD + 20.0).ink(grey(1.0, 0.78))];
+    let name = crate::library::words::episode_heading(&c.item);
+    let lines = fonts.wrap(Face::Heading, &name, CARD_WORDS, NAME_LINES);
+    for (i, line) in lines.iter().enumerate() {
+        let base = y + CARD_PAD + 60.0 + i as f32 * NAME_PITCH;
+        out.push(at(Part::NextName, Face::Heading, line, base));
+    }
+    let starts = match c.starts_in {
+        Some(0) => Some("Starts now".to_string()),
+        Some(n) => Some(format!("Starts in {}", clock(Duration::from_secs(n)))),
+        None => None,
+    };
+    if let Some(s) = starts {
+        let base = y + h - CARD_PAD - 6.0;
+        out.push(at(Part::StartsIn, Face::Small, &s, base).ink(grey(1.0, 0.85)));
+    }
+    out
+}
+
+/// The next episode's picture as the card asks for it, as the lists choose it: its still,
+/// else its show's backdrop.
+pub fn card_still(item: &tern_api::library::Item) -> Option<tern_api::library::PictureId> {
+    item.artwork.as_deref().and_then(|a| a.still.or(a.backdrop))
+}
+
+/// The next episode's card.
+fn next_card(fonts: &Fonts, art: Art, c: &UpNext, t: f32) -> Layer {
+    let mut l = Layer {
+        alpha: t,
+        ..Layer::new()
+    };
+    let rect = card_place();
+    offered(&mut l, rect, R_CARD);
+    let (w, h) = CARD_STILL;
+    let still = [rect[0] + CARD_PAD, rect[1] + CARD_PAD, w, h];
+    let at = l.shapes.len();
+    let shown = match card_still(&c.item) {
+        Some(id) => picture(&mut l, art, id, CARD_STILL, Fit::Cover, still, 0.0, 1.0),
+        None => 0.0,
+    };
+    if shown < 0.999 {
+        // no picture (or not yet): a plain dark ground with a play mark, under it
+        let ground = Shape::new(Kind::Fill, still[0], still[1], w, h, 0.0);
+        l.shapes.insert(at, ground.color(grey(0.0, 0.45)));
+        icon(
+            &mut l,
+            fonts,
+            Icon::Play,
+            true,
+            IconSize::Pill,
+            still[0] + w * 0.5,
+            still[1] + h * 0.5,
+            grey(1.0, 0.55 * (1.0 - shown)),
+        );
+    }
+    for word in card_words(fonts, c) {
+        word.draw(&mut l, fonts, 0.0);
+    }
+    l
 }
 
 /// Where the progress is: position, duration, the part done.

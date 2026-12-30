@@ -7,8 +7,8 @@
 //! Play and Details) and the library's rows of tiles, or what the shelf waits for; on Search
 //! a pane, on Explore the places. A shelf's full list (`full`) or the folder browser
 //! (`browser`) in place of the tab when open. Over them the Power menu, Settings, a message.
-//! While a file plays only the player (`player`: its overlay, a list, the thin bar) and
-//! messages, over the video.
+//! While a file plays only the player (`player`: its overlay, a list, the thin bar, what an
+//! episode offers) and messages, over the video.
 //!
 //! The content scrolls under the bar's band, fading out before it reaches the bar, so the
 //! glass of the bar only ever has the background beneath it (the background is blurred once,
@@ -2286,7 +2286,8 @@ fn row_item(c: &Content, id: Option<lib::ItemId>) -> Option<&lib::Item> {
 }
 
 /// The pictures of the titles the focus is likely to reach next (`Home::near`), as this
-/// layout asks for them once they show, the likeliest first, into `out` (emptied first): a
+/// layout asks for them once they show, the likeliest first, into `out` (emptied first; while
+/// an episode plays, only the next one's still): a
 /// title's backdrop and logo at the hero's place, a tile's poster (a wide tile's still or
 /// backdrop). Only a title's own artwork: never one of its alternatives, and nothing of a
 /// title that is not the library's.
@@ -2297,6 +2298,11 @@ pub fn near_keys(home: &Home, travel: crate::home::Travel, out: &mut Vec<PicKey>
             .pic
             .map(|p| p.key)
     };
+    // while an episode plays, the next one's still, for its card
+    let next = home.playing.as_ref().and_then(|p| p.up_next());
+    if let Some(id) = next.and_then(player::card_still) {
+        out.extend(key(id, player::CARD_STILL));
+    }
     home.near(travel, &mut |item, shows| {
         let Some(art) = item.artwork.as_deref() else {
             return;

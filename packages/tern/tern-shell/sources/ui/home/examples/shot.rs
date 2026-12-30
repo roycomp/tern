@@ -25,12 +25,14 @@
 //!      many|scrolled>|
 //!      scroll-<movies|episodes|browser|search|settings|zones|subtitles|languages|seasons|
 //!      versions>[-<pages down>]|
-//!      chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-setting[-open]]
+//!      chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-setting[-open]|
+//!      skip-intro[-bar]|up-next[-nostill][-long][-bar]]
 //!     [out.png] [frost percent]
 //! ```
 //!
 //! `TERN_SHOT_SCALE=2` draws it at 3840x2160 instead of 1920x1080; `TERN_SHOT_VIDEO=dark`
-//! makes the player's stand-in picture dark all over (its left half is light otherwise).
+//! makes the player's stand-in picture dark all over, `=light` light (its left half is light
+//! otherwise).
 //!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default
 //! frost, written to the system's temporary folder as `tern-home-<scene>.png`. The settings
@@ -280,7 +282,8 @@ fn main() -> ExitCode {
              many|scrolled>|\
              scroll-<movies|episodes|browser|search|settings|zones|subtitles|languages|\
              seasons|versions>[-<pages down>]|\
-             chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-setting[-open]] \
+             chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-setting[-open]|\
+             skip-intro[-bar]|up-next[-nostill][-long][-bar]] \
              [out.png] [frost percent]"
         );
         return ExitCode::from(2);

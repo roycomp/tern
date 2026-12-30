@@ -457,6 +457,7 @@ System | Display | Whitelist -> video.modes
 System | Display | Delay after change of refresh rate -> video.refresh_change_delay_ms
 Player | Videos | Adjust display refresh rate -> video.adjust_refresh_rate
 Player | Videos | Adjust display HDR mode -> video.hdr10
+Player | Videos | Play next video automatically -> player.up_next
 System | Audio | Allow passthrough -> audio.passthrough
 System | Audio | Dolby Digital (AC3) capable receiver -> audio.ac3
 System | Audio | Dolby Digital Plus (E-AC3) capable receiver -> audio.eac3

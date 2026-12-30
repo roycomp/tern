@@ -255,6 +255,8 @@ pub enum Shot {
     Bars(bars::BarsShot),
     /// The chapters' marks on the seek bars, and Settings on the skip without any.
     Chapters(chapters::ChaptersShot),
+    /// What an episode offers over the video: the skip button, the next one's card.
+    Offers(upnext::OffersShot),
     /// Explore's hero, over the scene that has its half.
     Hero(hero::HeroShot),
 }
@@ -385,6 +387,9 @@ impl Shot {
         }
         if let Some(v) = chapters::ChaptersShot::parse(s) {
             return Some(Shot::Chapters(v));
+        }
+        if let Some(v) = upnext::OffersShot::parse(s) {
+            return Some(Shot::Offers(v));
         }
         if let Some(v) = hero::HeroShot::parse(s) {
             return Some(Shot::Hero(v));
@@ -1445,6 +1450,7 @@ fn play(
         | Shot::Subtitles(_)
         | Shot::Bars(_)
         | Shot::Chapters(_)
+        | Shot::Offers(_)
         | Shot::Hero(_)
         | Shot::Browser => &[Key::Select],
     };
@@ -1742,11 +1748,15 @@ fn picture() -> Layer {
             .color([0.10, 0.12, 0.20, 1.0]),
     );
     // its left half light, so the overlay is seen over a bright picture and a dark one;
-    // all dark when asked (`TERN_SHOT_VIDEO=dark`)
-    if std::env::var("TERN_SHOT_VIDEO").as_deref() != Ok("dark") {
+    // all dark or all light when asked (`TERN_SHOT_VIDEO=dark`, `=light`)
+    let light = match std::env::var("TERN_SHOT_VIDEO").as_deref() {
+        Ok("dark") => 0.0,
+        Ok("light") => VIEW_W,
+        Ok(_) | Err(_) => VIEW_W * 0.5,
+    };
+    if light > 0.0 {
         l.shapes.push(
-            Shape::new(Kind::Fill, 0.0, 0.0, VIEW_W * 0.5, VIEW_H, 0.0)
-                .color([0.92, 0.90, 0.84, 1.0]),
+            Shape::new(Kind::Fill, 0.0, 0.0, light, VIEW_H, 0.0).color([0.92, 0.90, 0.84, 1.0]),
         );
     }
     l
@@ -1775,6 +1785,8 @@ pub fn png(
         (b.scene(), Some(Over::Bars(b)))
     } else if let Shot::Chapters(c) = shot {
         (c.scene(), Some(Over::Chapters(c)))
+    } else if let Shot::Offers(o) = shot {
+        (o.scene(), Some(Over::Offers(o)))
     } else if let Shot::Hero(h) = shot {
         (h.scene(), Some(Over::Hero(h)))
     } else {
@@ -1838,6 +1850,7 @@ pub fn png(
         | Shot::Subtitles(_)
         | Shot::Bars(_)
         | Shot::Chapters(_)
+        | Shot::Offers(_)
         | Shot::Hero(_) => None,
     };
     if let Some(make) = reference {
@@ -1949,6 +1962,7 @@ pub fn png(
 enum Over {
     Bars(bars::BarsShot),
     Chapters(chapters::ChaptersShot),
+    Offers(upnext::OffersShot),
     Hero(hero::HeroShot),
 }
 
@@ -2068,6 +2082,7 @@ fn posed(
         | Shot::Subtitles(_)
         | Shot::Bars(_)
         | Shot::Chapters(_)
+        | Shot::Offers(_)
         | Shot::Hero(_) => &[],
         Shot::ArtRow(RowAt::Last) => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
@@ -2500,6 +2515,7 @@ fn posed(
         | Shot::GlassRef2
         | Shot::Bars(_)
         | Shot::Chapters(_)
+        | Shot::Offers(_)
         | Shot::Hero(_) => {}
         Shot::SettingsKeyboard => {
             settings_row(&mut home, "library.tmdb_key");
@@ -2633,6 +2649,7 @@ fn posed(
     match over {
         Some(Over::Bars(b)) => b.show(&mut home, now),
         Some(Over::Chapters(c)) => c.show(&mut home, now),
+        Some(Over::Offers(o)) => now = o.show(&mut home, now),
         Some(Over::Hero(h)) => h.show(&mut home, now),
         None => {}
     }
@@ -3199,6 +3216,7 @@ mod hero;
 mod subtitles;
 #[cfg(test)]
 mod tests;
+mod upnext;
 mod versions;
 
 /// Which film's screen [`Shot::DetailInfo`] shows, and where on it.

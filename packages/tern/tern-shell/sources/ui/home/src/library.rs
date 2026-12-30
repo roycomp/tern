@@ -13,8 +13,10 @@
 //! Nothing it says names a file or a folder: the library hands out items, never paths.
 //!
 //! Data credits: the library's titles, pictures and details come from TMDB, its ratings
-//! from MDBList. "This product uses the TMDB API but is not endorsed or certified by TMDB."
-//! "Ratings data via MDBList." Kept here in the source; the UI shows no notice.
+//! from MDBList, episodes' intros and credits partly from IntroDB. "This product uses the
+//! TMDB API but is not endorsed or certified by TMDB." "Ratings data via MDBList." "Contains
+//! data from IntroDB (introdb.app), available under the ODbL." Kept here in the source; the
+//! UI shows no notice.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -207,6 +209,11 @@ pub enum Update {
     Playing {
         session: tern_api::playback::SessionId,
         item: Item,
+    },
+    /// What the episode playing has to skip, and the one after it.
+    Marks {
+        session: tern_api::playback::SessionId,
+        marks: Box<tern_api::library::Marks>,
     },
     /// The answer to a title asked of Radarr or Sonarr (a refused request as `Busy` or
     /// `Backlog`).
@@ -871,8 +878,7 @@ impl Library {
                 vec![Update::ArtworkReset { titles, pictures }]
             }
             LibraryEvent::Playing { session, item } => vec![Update::Playing { session, item }],
-            // not shown yet (ui-dev's next round)
-            LibraryEvent::Marks { .. } => Vec::new(),
+            LibraryEvent::Marks { session, marks } => vec![Update::Marks { session, marks }],
             // a season marked or removed: the show's view, if open, asks again
             LibraryEvent::EpisodesChanged { show } => vec![Update::EpisodesChanged(show)],
             // only the last search's answers: an older one's (late, or still asking TMDB) dropped

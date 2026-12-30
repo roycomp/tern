@@ -216,6 +216,7 @@ mod chapters;
 mod explore_hero;
 mod online;
 mod series;
+mod upnext;
 
 /// White fills a bar's part done is drawn with, by width.
 fn fills(s: &Scene) -> Vec<f32> {
@@ -2559,36 +2560,55 @@ fn over_video_everything_only_fades_nothing_moves_or_grows() {
     ];
     let mut checked = 0;
     for k in keys {
-        let before = places(&scene(&h, &v, &f, at, Transfer::Sdr));
-        h.key(k, false, at);
-        v.sync(&h, at);
-        let mut mids = Vec::new();
-        for ms in [16u64, 33, 66, 120] {
-            t += Duration::from_millis(ms);
-            v.step(t);
-            mids.push(places(&scene(&h, &v, &f, at, Transfer::Sdr)));
-        }
-        t += Duration::from_secs(3);
-        v.step(t);
-        let after = places(&scene(&h, &v, &f, at, Transfer::Sdr));
-        for (shapes, glyphs) in mids {
-            for s in &shapes {
-                assert!(
-                    before.0.contains(s) || after.0.contains(s),
-                    "{k:?}: {s} is neither where it was nor where it goes"
-                );
-                checked += 1;
-            }
-            for g in &glyphs {
-                assert!(
-                    before.1.contains(g) || after.1.contains(g),
-                    "{k:?}: a glyph part way at {g:?}"
-                );
-            }
-        }
+        let change = |h: &mut Home| {
+            h.key(k, false, at);
+        };
+        checked += only_fades(&mut h, &mut v, &f, &mut t, at, &format!("{k:?}"), change);
     }
     assert!(checked > 100, "{checked}");
     assert!(h.playing.as_ref().is_some_and(|p| p.popup.is_some()));
+}
+
+/// A change at `at` of what shows over the video, caught part way: nothing is anywhere but
+/// where it was or where it goes. How many shapes it saw.
+fn only_fades(
+    h: &mut Home,
+    v: &mut View,
+    f: &Fonts,
+    t: &mut Duration,
+    at: Duration,
+    what: &str,
+    change: impl FnOnce(&mut Home),
+) -> usize {
+    let mut checked = 0;
+    let before = places(&scene(h, v, f, at, Transfer::Sdr));
+    change(h);
+    v.sync(h, at);
+    let mut mids = Vec::new();
+    for ms in [16u64, 33, 66, 120] {
+        *t += Duration::from_millis(ms);
+        v.step(*t);
+        mids.push(places(&scene(h, v, f, at, Transfer::Sdr)));
+    }
+    *t += Duration::from_secs(3);
+    v.step(*t);
+    let after = places(&scene(h, v, f, at, Transfer::Sdr));
+    for (shapes, glyphs) in mids {
+        for s in &shapes {
+            assert!(
+                before.0.contains(s) || after.0.contains(s),
+                "{what}: {s} is neither where it was nor where it goes"
+            );
+            checked += 1;
+        }
+        for g in &glyphs {
+            assert!(
+                before.1.contains(g) || after.1.contains(g),
+                "{what}: a glyph part way at {g:?}"
+            );
+        }
+    }
+    checked
 }
 
 /// Whether anything of the page (a glyph, a tile's picture or pattern) is cut by the frame's

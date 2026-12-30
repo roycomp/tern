@@ -2274,6 +2274,7 @@ fn pictures_with_their_thread_are_looked_for_shortly_and_drawn_once_back() {
 mod ahead;
 mod pacing;
 mod series;
+mod upnext;
 mod wireguard;
 mod wizard;
 

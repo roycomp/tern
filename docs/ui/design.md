@@ -730,6 +730,44 @@ arranged them (2026-12-13):
   a mode the TV no longer takes), why it couldn't play, a fallback (no sound, SDR, the TV's
   usual mode), a track the core refused.
 
+### Skip intro and Up next (the user, 2026-12-30; ADR-0022)
+
+What an episode offers over the video, by the marks the core gives it
+(`LibraryEvent::Marks`; `player/upnext.rs`, `layout/player.rs`). One shows at a time, alone at
+the bottom right: its right end at the frame's margin (96 px), its foot 914 px down, over the
+thin bar's times and their shade, so a skip's bar and it show together. It is drawn focused:
+a list's dark glass (0.92) with the light lens of a focused control over it and a shadow.
+
+- **Skip intro:** a capsule 64 px high, 34 px round its words, while the position is in the
+  title sequence. OK goes to the sequence's end, with no bar and no pause, and the button is
+  gone at once, wherever the seek lands. It goes by itself with less than 3 s of the sequence
+  left. An intro whose time isn't known has no button.
+- **Up next:** a card 732 by 180 px, corners 36, from the credits on when an episode follows.
+  Its picture (256 by 144, 18 px from the card's edges) is the lists' (the episode's still, else
+  its show's backdrop), asked for while nothing shows yet; without one a plain dark ground with a
+  dim play mark, never the lists' coloured pattern. Beside it, 400 px wide: "Up next" (small,
+  78 %) level with the picture's head, the episode's number and name ("S01E03 · The Long Pier";
+  heading type, two lines at most, then cut), and level with the picture's foot "Starts in 0:41",
+  what is left of the file. OK plays the next episode at once, in this one's place: Home never
+  shows between them, and the overlay says the new episode's line from the first frame, while
+  the card fades out as it was.
+- **The end:** a file played to its end goes on to the next episode, whether or not the card
+  was seen. Put away, it goes Home, as it does with no next episode and after any other end. A
+  next episode the core can't play goes Home with the message a refused play has.
+- **Keys:** OK is the offer's, and **Back** puts it away until the file is played again (it
+  doesn't stop the file; the next Back does). Every other key keeps its meaning. The overlay, a
+  list, the facts, the subtitles' panel and a pause hide the offer, and OK means there what it
+  means there; it comes back after. Skipping back before the mark hides it and it comes again when
+  reached; skipping past the credits shows the card at once.
+- **Fades only**, as everything over the video. The card's countdown is the one thing that
+  changes while it shows: a frame a second at most.
+- **Nothing drawn while nothing shows.** The position is reckoned from the core's last answer;
+  the core is asked once more 2 s before the mark it runs to (a stall may have held it back),
+  every 5 s while an offer shows alone or the clock stands still, and else never, so an episode
+  with nothing over it draws no frame and keeps its loop asleep.
+- **Settings** (Player, Videos): **Up next** and **Skip intro button**, both on at first, from
+  the next video on. Off, the core leaves that part out of the marks.
+
 ## Settings
 
 A glass pane over Home, opened by OK on the Settings icon. It shows every setting the core
@@ -924,7 +962,8 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
 - **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
   gives them, never the key. No notice or credit of TMDB's or MDBList's is shown anywhere
   in the UI (the user, 2026-12-17): the credit is kept in the source, at the top of
-  `ui/home/src/library.rs`.
+  `ui/home/src/library.rs`. IntroDB's is kept there with them; whether it must show is open
+  (ADR-0022 says "Credited in Settings").
 - **Moving at the display's rate (2026-12-17).** The pane (the scrim, its shadow and its
   glass: about three screens of fill with the ground) was drawn again in every frame while
   only the focus glided over it; on the Pi that put a frame past the period, so the loop
@@ -1099,8 +1138,9 @@ and on the GPU before the hero shows them (`Home::near`, `layout::near_keys`,
   with once they show. At most 16 pictures. Only a title's own artwork, never one of its
   alternatives; nothing of Explore's titles (they are not the library's: none of their
   pictures is fetched before it shows, beyond the next hero's as before); nothing under a
-  menu, a list or a screen, and nothing while a file plays. The next hero pick is asked by
-  the layout itself, unseen, as before.
+  menu, a list or a screen; while a file plays only the next episode's picture, for its card
+  (asked and prepared then, uploaded with the card's first frame). The next hero pick is asked
+  by the layout itself, unseen, as before.
 - **After what is seen.** What a frame wants is asked first and has six of the eight
   requests to itself: at most two pictures ahead are with the core or the pictures' thread at
   a time, those no longer waited for counted until their answer comes (the core and the

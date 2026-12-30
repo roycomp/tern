@@ -13,6 +13,7 @@ use super::*;
 use tern_api::fake::FakeCore;
 
 mod online;
+mod upnext;
 
 const START: Duration = Duration::from_secs(1000);
 /// The fake's film with chapters (13, ten minutes apart) and one audio track.
