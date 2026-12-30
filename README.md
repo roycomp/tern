@@ -94,5 +94,9 @@ each says so in its header and names the LibreELEC file it comes from:
 each changes a file of the Raspberry Pi's FFmpeg code that is MIT-licensed (John Cox's and Paul
 Kocialkowski's), and stays MIT with that file's copyright line.
 
+`packages/tern/tern-shell/sources/core/tern-library/src/introdb/gunzip.rs` holds two functions
+rewritten in Rust from zlib's `contrib/puff/puff.c` (Mark Adler), under the zlib licence, whose
+notice is in its header.
+
 The image a build produces contains LibreELEC's packages under their own licences; FFmpeg,
 which `tern-shell` links, is built there as GPL-3.0-or-later.

@@ -1,5 +1,24 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MIT AND Zlib
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+//
+// `Code::new`'s check of the lengths and `Code::long_symbol` are rewritten in Rust, and
+// altered, from `construct` and `decode` of puff.c in zlib's contrib/puff, which is:
+//
+//   Copyright (C) 2002-2013 Mark Adler, all rights reserved
+//
+//   This software is provided 'as-is', without any express or implied warranty. In no event
+//   will the author be held liable for any damages arising from the use of this software.
+//
+//   Permission is granted to anyone to use this software for any purpose, including
+//   commercial applications, and to alter it and redistribute it freely, subject to the
+//   following restrictions:
+//
+//   1. The origin of this software must not be misrepresented; you must not claim that you
+//      wrote the original software. If you use this software in a product, an
+//      acknowledgment in the product documentation would be appreciated but is not required.
+//   2. Altered source versions must be plainly marked as such, and must not be
+//      misrepresented as being the original software.
+//   3. This notice may not be removed or altered from any source distribution.
 
 //! A gzip file read as it is inflated (RFC 1951 and 1952), in safe code: [`Gunzip`] is a
 //! reader over a reader, holding the last 32 KB and a piece more, never the whole.
