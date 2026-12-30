@@ -96,6 +96,13 @@
 //!   settings page ([`is_memory`]). A UI shows its first-boot wizard while it is off; the
 //!   setup's requests (`crate::setup`) switch it.
 //!
+//! # Up next
+//!
+//! (docs/decisions/0022-up-next-and-skip-intro.md) Both a [`Kind::Switch`], on by default, from
+//! the next file on:
+//! - `player.up_next`: an episode's end offers the next one, and plays it.
+//! - `player.skip_intro`: a button skips an episode's title sequence, where it is known.
+//!
 //! # The library's
 //!
 //! (docs/decisions/0013-the-library.md) All apply at once:

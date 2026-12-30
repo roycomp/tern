@@ -350,13 +350,27 @@
 //! collection. A collection with one film on the box isn't shown: the film is. Explore and
 //! its [`ExploreItem::in_library`] (a film's own item) are as before.
 //!
+//! # Up next
+//!
+//! (docs/decisions/0022-up-next-and-skip-intro.md) For an episode played through the library,
+//! the core says once, after its session's [`crate::playback::PlaybackEvent::Media`] and
+//! usually before it plays, where its title sequence and its end credits are and which episode
+//! follows ([`LibraryEvent::Marks`]). What to do with them is the UI's: a button to skip the
+//! intro while the position is in [`Marks::intro`] (a `SeekBy` to its end); from
+//! [`Marks::credits`] on, the next episode offered (a [`LibraryRequest::Play`] of
+//! [`Marks::next`] under a new session, which ends this one [`End::Replaced`]), and the same
+//! `Play` once the session has ended [`End::Finished`], unless the person put the offer away.
+//! The settings `player.up_next` and `player.skip_intro` are the core's to apply: off, `next`
+//! or `intro` is none. A film, and a file not played through the library, get no `Marks`.
+//!
 //! # What the core records
 //!
 //! For every file played (through the library or the browser), the core keeps where it
 //! stopped: at a pause, at a stop (the UI's, the TV's policies'), every [`SAVE_EVERY`] of
 //! playback, and at the end. A file is watched once played past [`WATCHED_SHARE`] of it (or,
 //! for a file longer than [`WATCHED_LAST_ABOVE`], into its last [`WATCHED_LAST`], whichever
-//! comes first), or to its end; a watched file has no resume point. A position in the first
+//! comes first; an episode also once its end credits start, [`Marks::credits`]), or to its
+//! end; a watched file has no resume point. A position in the first
 //! [`NO_RESUME_BEFORE`] leaves none either, nor does any position in a file shorter than
 //! [`RESUME_FROM_LENGTH`] ([`Recording::of`]); but only a stop the user asked of the file (a
 //! `Stop`, another file opened) takes a resume point away so: the records while it plays and
@@ -1611,6 +1625,21 @@ impl std::fmt::Debug for HookFailure {
     }
 }
 
+/// What an episode has to skip, and what follows it (the module's comment, "Up next"), on the
+/// position's timeline.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Marks {
+    /// The title sequence, from its start to its end; none when not known (or the setting
+    /// off): never guessed.
+    pub intro: Option<(Duration, Duration)>,
+    /// Where the end credits start: always before the file's end; none only for a file whose
+    /// length isn't known.
+    pub credits: Option<Duration>,
+    /// The episode that follows, on the box, as the lists give it; none when there isn't one
+    /// (or the setting is off).
+    pub next: Option<Item>,
+}
+
 /// What a UI asks of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LibraryRequest {
@@ -1786,6 +1815,13 @@ pub enum LibraryEvent {
     /// item asked, or for a show's item the episode the core chose. Sent once per `Play` that
     /// opens, just before the session's `Opening`; never for a refused `Play`.
     Playing { session: SessionId, item: Item },
+    /// Where the episode playing under `session` has its title sequence and its credits, and
+    /// the episode after it (the module's comment, "Up next"; boxed: an event stays small to
+    /// move).
+    Marks {
+        session: SessionId,
+        marks: Box<Marks>,
+    },
     /// A request not carried out, and why.
     Refused {
         request: LibraryRequest,

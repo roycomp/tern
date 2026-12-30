@@ -871,6 +871,8 @@ impl Library {
                 vec![Update::ArtworkReset { titles, pictures }]
             }
             LibraryEvent::Playing { session, item } => vec![Update::Playing { session, item }],
+            // not shown yet (ui-dev's next round)
+            LibraryEvent::Marks { .. } => Vec::new(),
             // a season marked or removed: the show's view, if open, asks again
             LibraryEvent::EpisodesChanged { show } => vec![Update::EpisodesChanged(show)],
             // only the last search's answers: an older one's (late, or still asking TMDB) dropped

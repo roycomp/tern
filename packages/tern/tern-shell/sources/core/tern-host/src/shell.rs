@@ -2935,6 +2935,7 @@ impl<S: EventSource> Shell<S> {
                 results: Err(_), ..
             }
             | LibraryEvent::Playing { .. }
+            | LibraryEvent::Marks { .. }
             | LibraryEvent::Refused { .. }
             | LibraryEvent::TitleRequested { .. }
             | LibraryEvent::ArrStatus { .. }

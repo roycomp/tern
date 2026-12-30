@@ -1078,3 +1078,12 @@ service's side of the test first, once this holds.
 "there is also one bug which should be addressed on the main branch where [a show] is showing up twice. both are [the same
 season] but one has the first [episodes], and the other has the rest. figure out the cause of this and fix it. once fixed, build from main
 and update the pi. also, just to check, updating the library also cleans the library right?"
+
+## 2026-12-30 — Up next, and a skip button for intros
+
+"One more thing to add to the main branch: - Implement an up next feature. Would it be possible to somehow either pull data
+from some database which says when the credits start for an episode and show a next episode popup when they start? Or somehow
+detect this from the video and audio? On a per episode basis? The fallback being the regular dumb version which just sets a
+certain time before end value depending on episode length. If there is a database or it can cheaply be done audiovisual then
+perhaps it would also be possible to detect when the intro/title sequence plays at the start and shoe a skip button for it
+too?"

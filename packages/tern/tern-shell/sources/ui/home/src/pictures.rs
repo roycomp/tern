@@ -959,6 +959,8 @@ impl Pictures {
             }
             // the player's heading is Home's; its logo is asked as any picture, once drawn
             LibraryEvent::Playing { .. } => false,
+            // the next episode's still: asked as any picture, once drawn
+            LibraryEvent::Marks { .. } => false,
         }
     }
 

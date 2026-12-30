@@ -568,6 +568,8 @@ impl Shelves {
             // the text UI asks no file's information; an arrival is said by the app
             | LibraryEvent::FileInfo { .. }
             | LibraryEvent::Arrived { .. }
+            // the text UI offers no next episode and skips no intro (the GPU UI's)
+            | LibraryEvent::Marks { .. }
             // its player shows the name of the item it asked to play (a show's own, for a
             // show's item)
             | LibraryEvent::Playing { .. } => Vec::new(),
