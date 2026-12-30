@@ -957,6 +957,10 @@ impl Pictures {
                 self.reset();
                 false
             }
+            // the database checked or repaired: Settings' alone
+            LibraryEvent::StoreChecked { .. }
+            | LibraryEvent::StoreRepairing
+            | LibraryEvent::StoreRepaired { .. } => false,
             // the player's heading is Home's; its logo is asked as any picture, once drawn
             LibraryEvent::Playing { .. } => false,
             // the next episode's still: asked as any picture, once drawn

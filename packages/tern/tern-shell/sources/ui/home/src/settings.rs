@@ -34,7 +34,8 @@
 //! setting: OK asks for OK again (any other key lets it be), the second OK asks the core
 //! (`Outcome::reset_artwork`); the row says "Resetting…" and is inactive until the core
 //! answers ([`SettingsView::reset_done`]) or refuses ([`SettingsView::reset_refused`]: why,
-//! in the line under the rows).
+//! in the line under the rows). After it, the last: the check and the repair of the library's
+//! database ([`crate::store`]).
 //!
 //! A change asked shows at once while its answer is on its way (so a held key steps on), and
 //! the snapshot governs again once the core has answered; a refusal goes back and says why.
@@ -66,6 +67,7 @@ pub mod words;
 use std::borrow::Cow;
 use std::time::Duration;
 
+use tern_api::library::LibraryRequest;
 use tern_api::settings::{
     AutoGroup, Kind, Lock, Refusal, Setting, SettingKey, SettingsId, Snapshot, TextRule, Value,
 };
@@ -80,6 +82,7 @@ use crate::keyboard::{self, Keyboard, Press, Step};
 use crate::requests::{self, Arr, ArrPoll, HookAsk, HookDialog, Pick, PickItem, PickOf};
 use crate::sources::{self as media, Dot, SourcesView};
 use crate::ssh::{self, Change, PasswordEntry, SshAsk, SshView, Typed};
+use crate::store::StoreCheck;
 use crate::wireguard::{self, WireGuardView};
 use crate::wizard::TvPart;
 pub use catalogue::Catalogue;
@@ -150,6 +153,8 @@ pub enum RowId {
     AddSource,
     /// Settings › Library's "Reset artwork and download it again".
     ResetArtwork,
+    /// Settings › Library's check of the library's database, its repair once damaged.
+    Store,
     /// An instance's status, under its address.
     ArrState(Arr),
     /// Tern's entry on an instance, ending its group while it is connected.
@@ -322,6 +327,9 @@ pub struct Outcome {
     pub browse: Option<SourceName>,
     /// Reset the artwork (`LibraryRequest::ResetArtwork`): OK twice on its row.
     pub reset_artwork: bool,
+    /// The library's database checked, or repaired (OK twice): the request, as it goes to the
+    /// core.
+    pub store: Option<LibraryRequest>,
     /// Tern's entry on an instance: its preview, or the user's Add, Update or Remove.
     pub hook: Option<(Arr, HookAsk)>,
     /// An SSH request (`crate::ssh`): its id is Home's to mint.
@@ -375,6 +383,8 @@ pub struct SettingsView {
     pub sources: SourcesView,
     /// The reset of the artwork, as its row shows it.
     pub reset: Reset,
+    /// The check and the repair of the library's database, as their row shows them.
+    pub store: StoreCheck,
     /// Radarr's and Sonarr's states, as their status rows show them, asked while the section
     /// shows.
     pub arr: ArrPoll,
@@ -613,6 +623,7 @@ impl SettingsView {
             keyboard: None,
             sources: SourcesView::new(),
             reset: Reset::Idle,
+            store: StoreCheck::default(),
             arr: ArrPoll::default(),
             hook: None,
             pick: None,
@@ -634,10 +645,12 @@ impl SettingsView {
         self.hook = None;
         self.pick = None;
         self.ssh_entry = None;
-        self.wireguard.sure = false;
-        if self.reset == Reset::Sure {
-            self.reset = Reset::Idle;
-        }
+        self.let_be();
+    }
+
+    /// Closed, Home behind it: what the check of the library's database found is forgotten.
+    pub fn closed(&mut self) {
+        self.store.closed();
     }
 
     /// Whether the section shown is Media sources.
@@ -888,6 +901,7 @@ impl SettingsView {
         }
         if (section, category) == RESET_PLACE && !out.is_empty() {
             out.push(self.reset_row());
+            out.push(self.store_row());
         }
         out
     }
@@ -908,6 +922,22 @@ impl SettingsView {
             detail: String::new(),
             control: Control::None,
             dim: self.reset == Reset::Running,
+            indent: false,
+            note,
+        }
+    }
+
+    /// The library's database checked, repaired once damaged; inactive while the core is at it.
+    fn store_row(&self) -> Row {
+        let (label, note) = self.store.row();
+        Row {
+            id: RowId::Store,
+            kind: RowKind::Setting,
+            label: label.to_string(),
+            value: String::new(),
+            detail: String::new(),
+            control: Control::None,
+            dim: self.store.runs(),
             indent: false,
             note,
         }
@@ -1283,7 +1313,7 @@ impl SettingsView {
                     .core_rows(s, cat, Some(live))
                     .into_iter()
                     .filter(|r| match (&r.id, part.keys()) {
-                        (RowId::ResetArtwork, _) => false,
+                        (RowId::ResetArtwork | RowId::Store, _) => false,
                         (RowId::Setting(k), Some(keys)) => keys.contains(&k.as_str()),
                         (_, Some(_)) => false,
                         (_, None) => true,
@@ -1587,12 +1617,13 @@ impl SettingsView {
         }
     }
 
-    /// What a row asked about once (the reset of the artwork, WireGuard's Remove) let be: the
-    /// focus went elsewhere.
+    /// What a row asked about once (the reset of the artwork, the database's repair,
+    /// WireGuard's Remove) let be: the focus went elsewhere.
     pub fn let_be(&mut self) {
         if self.reset == Reset::Sure {
             self.reset = Reset::Idle;
         }
+        self.store.let_be();
         self.wireguard.sure = false;
     }
 
@@ -1673,7 +1704,8 @@ impl SettingsView {
                 if sure {
                     self.reset = Reset::Idle;
                 }
-                // and WireGuard's Remove the same
+                // and the database's repair and WireGuard's Remove the same
+                let repair = self.store.let_be();
                 let remove = std::mem::take(&mut self.wireguard.sure);
                 match nav {
                     Nav::Up => {
@@ -1700,6 +1732,7 @@ impl SettingsView {
                         None => self.adjust = true,
                     },
                     Nav::Ok if row.id == RowId::ResetArtwork => out = self.act_reset(sure),
+                    Nav::Ok if row.id == RowId::Store => out.store = self.store.ok(repair),
                     Nav::Ok if row.id == RowId::WireGuardRemove => {
                         if remove {
                             out.wireguard = Some(wireguard::Ask::Remove);
@@ -1745,6 +1778,7 @@ impl SettingsView {
             | RowId::Source(_)
             | RowId::AddSource
             | RowId::ResetArtwork
+            | RowId::Store
             | RowId::ArrState(_)
             | RowId::Hook(_)
             | RowId::SetupWizard
@@ -1949,10 +1983,11 @@ impl SettingsView {
                 }
             }
             // the old settings, the headings, a status and a server: nothing to change; the
-            // reset is `act_reset`'s, WireGuard's Remove `key_at`'s
+            // reset is `act_reset`'s, the database's and WireGuard's Remove `key_at`'s
             RowId::Old(_)
             | RowId::Heading(_)
             | RowId::ResetArtwork
+            | RowId::Store
             | RowId::ArrState(_)
             | RowId::WireGuardServer
             | RowId::WireGuardRemove => {}

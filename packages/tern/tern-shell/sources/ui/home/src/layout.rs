@@ -2772,12 +2772,15 @@ pub fn clock(d: Duration) -> String {
     }
 }
 
+/// A message's words' widest: one line.
+const TOAST_WORDS: f32 = 1400.0;
+
 fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Layer> {
     let t = view.toast.value;
     if t <= 0.01 || view.toast_text.is_empty() {
         return None;
     }
-    let s = fonts.fit(Face::Body, &view.toast_text, 1400.0);
+    let s = fonts.fit(Face::Body, &view.toast_text, TOAST_WORDS);
     let w = fonts.measure(Face::Body, &s) + 72.0;
     let h = 64.0;
     let x = ((VIEW_W - w) * 0.5).round();

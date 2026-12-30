@@ -122,15 +122,18 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
         "core/tern-core/src/store.rs",
         "fs::rename",
-        1,
-        "store::save: the temporary file over the store (atomic)",
+        2,
+        "store::save: the temporary file over the store (atomic); store::rename: the \
+         library's database repaired, put in the damaged one's place, inside the folder held, \
+         refused under the shares as save is",
     ),
     // the library's database (ADR-0013): a SQLite file on the box's own card, opened by
     // tern-library's binding (its prototype, its stand-in without SQLite, its one call, and the
     // two flags that make it read-write and created), and asked for in one place, the store's
-    // Library::open, which refuses a relative path and anything under /storage/network by the
-    // path's text and by its folder's real path, and a database that is a symbolic link
-    // (SQLITE_OPEN_NOFOLLOW): store.rs's top comment
+    // Library::connect, which refuses a relative path and anything under /storage/network by
+    // the path's text and by its folder's real path, and a database that is a symbolic link
+    // (SQLITE_OPEN_NOFOLLOW): store.rs's top comment. A repair (store/repair.rs) makes the new
+    // database beside it through the same, and attaches the damaged one to read it
     (
         "core/tern-library/src/sqlite.rs",
         "sqlite3_open_v2",
@@ -154,7 +157,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "core/tern-library/src/store.rs",
         "Connection::open_writable",
         1,
-        "Library::open: the library's database, after refusing the shares (check_path)",
+        "Library::connect: the library's database, after refusing the shares (check_path)",
     ),
     (
         "core/tern-display/src/drm.rs",

@@ -121,6 +121,8 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | TV's OK opens the series' hero; a whole series' words and Play; posters without captions; the hero's shade; the popups' second | `journal.md:3839` 2026-12-30 — The TV view as the films' view | [design](ui/design.md), [ADR-0022](decisions/0022-up-next-and-skip-intro.md) | |
 | /team in every session: the global copy | `journal.md:3854` 2026-12-30 — /team in every session | — | — |
 | OK on a film in progress opens its hero; `pi.sh update --later` | `journal.md:3860` 2026-12-30 — OK on a film in progress | — | — |
+| The library database damaged by the card, repaired on the box | `journal.md:3875` 2026-12-30 — The library database repaired | — | — |
+| Settings: check and repair the library database (`store::repair`, exit 6, `MarksLost`) | `journal.md:3889` 2026-12-30 — Check and repair | — | — |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

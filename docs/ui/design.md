@@ -905,7 +905,7 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   alone for one Home has no name for). OK opens the core's suggestions (Automatic first)
   with **Another country…** last, which opens the keyboard on the value: two letters, any
   case (the core keeps them in upper case and refuses anything else, said as any refusal).
-- **Reset artwork** (Media, Library, its last row, an action rather than a setting):
+- **Reset artwork** (Media, Library, after its settings, an action rather than a setting):
   "Reset artwork and download it again", the line under the rows "Forgets the artwork you
   chose, empties the picture cache and fetches every picture again; this takes a while".
   OK asks for OK again ("Press OK again to reset the artwork", as a source's Remove; any
@@ -916,6 +916,18 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   says they changed, and an open film's, series', Explore title's or the playing item's
   details are asked again. A refusal ("Tern is busy...", "TMDB can't be reached just now")
   is said in the line under the rows.
+- **Check the library database** (Media, Library, after Reset artwork, the last row;
+  `crate::store`): OK checks at once, a check changing nothing ("Checking…", dimmed), then the
+  line under the rows says "No problems found.", or the row becomes **Repair the library
+  database**, its line saying whether watched marks or resume points may be lost and that
+  Tern restarts. That needs OK twice ("Press OK again to repair and restart Tern"; any other
+  key lets it be), then reads "Repairing…" until the program ends. The program started next
+  says on Home how it went, for 8 s (a common message's 3.5 s is short for two sentences):
+  repaired, how many files' marks were lost ("some" when that can't be told, or all), a new
+  database started, or nothing changed. A
+  refusal is said under the rows. What a check found is kept while Settings stays open and
+  forgotten as it closes; a check still running then goes on, and its answer waits there for
+  the next opening.
 - **Media sources** (ADR-0014; the section second in the column, before Media, its count
   the number of sources): the network shares the box mounts read-only, as the core lists
   them, a capsule each, `name · type host path`, ending with the source's state, a word

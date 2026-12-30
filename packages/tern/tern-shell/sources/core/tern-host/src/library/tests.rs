@@ -13,8 +13,8 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use tern_api::library::{
-    Kind, LibraryEvent, List, NotYet, PlaceSetting, QueryId, Recording, Row, ScanCounts,
-    ShowEpisodes, ShowId, Sort, Title, Window,
+    Kind, LibraryEvent, List, MarksLost, NotYet, PlaceSetting, QueryId, Recording, Row, ScanCounts,
+    ShowEpisodes, ShowId, Sort, StoreHealth, StoreRepair, Title, Window,
 };
 use tern_core::browse::{self, Entry, ListError, ListErrorKind, Listed, Listing, Place, RootKind};
 use tern_library::scan::Stat;
@@ -1061,6 +1061,109 @@ fn without_a_store_every_request_is_answered_no_library() {
         LibraryNote::Event(LibraryEvent::Scanning { .. }, _)
     )));
     assert_eq!(fs.listed(VIDEOS), 0);
+}
+
+impl Rig {
+    /// The notes `pick` takes among those that came until the worker answered a row.
+    fn until_a_row(&mut self, pick: impl Fn(&LibraryEvent) -> bool) -> Vec<LibraryEvent> {
+        let _ = self.row(Row::Resume, Kind::Films);
+        self.heard
+            .iter()
+            .filter_map(|n| match n {
+                LibraryNote::Event(e, _) if pick(e) => Some(e.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The store checked while it is open; its repair asked, done by the next start before any
+/// thread opens it, and said by that start only.
+#[test]
+fn the_store_is_checked_and_repaired_by_the_next_start() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let sound = LibraryEvent::StoreChecked {
+        health: StoreHealth::Sound,
+    };
+    let repaired = |e: &LibraryEvent| matches!(e, LibraryEvent::StoreRepaired { .. });
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.scanned();
+    let films = r.all(Kind::Films, Sort::Title);
+    r.host.ask(LibraryRequest::CheckStore).expect("asked");
+    assert!(r.told(&sound));
+    // the marker can't be written: refused, nothing under way
+    let marker = scratch.db().with_file_name("library.sqlite.repair");
+    std::fs::create_dir(&marker).expect("a folder in its place");
+    assert!(matches!(
+        r.refused(LibraryRequest::RepairStore),
+        LibraryError::Store { .. }
+    ));
+    std::fs::remove_dir(&marker).expect("removed");
+    r.host.ask(LibraryRequest::RepairStore).expect("asked");
+    assert!(r.told(&LibraryEvent::StoreRepairing));
+    assert_eq!(r.until_a_row(repaired), []);
+    drop(r);
+    assert!(marker.exists());
+
+    let mut r = Rig::start(config(&scratch, &fs));
+    let told = LibraryEvent::StoreRepaired {
+        repair: Some(StoreRepair::default()),
+    };
+    assert_eq!(r.until_a_row(repaired), [told]);
+    assert_eq!(r.all(Kind::Films, Sort::Title), films);
+    assert!(!marker.exists());
+    drop(r);
+    let mut r = Rig::start(config(&scratch, &fs));
+    assert_eq!(r.until_a_row(repaired), [], "said once");
+}
+
+/// A store that can't be opened: damaged, so checked and repaired all the same (a new one,
+/// everything lost); a newer program's isn't, and has no repair.
+#[test]
+fn a_store_that_doesn_t_open_is_said_damaged_and_starts_anew() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    std::fs::create_dir_all(scratch.0.join("deep")).expect("scratch");
+    put(&scratch.db(), &[0x5a; 8192]);
+    let fs = library();
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.host.ask(LibraryRequest::CheckStore).expect("asked");
+    assert!(r.told(&LibraryEvent::StoreChecked {
+        health: StoreHealth::Damaged { marks: false },
+    }));
+    r.host.ask(LibraryRequest::RepairStore).expect("asked");
+    assert!(r.told(&LibraryEvent::StoreRepairing));
+    drop(r);
+    let mut r = Rig::start(config(&scratch, &fs));
+    assert!(r.told(&LibraryEvent::StoreRepaired {
+        repair: Some(StoreRepair {
+            refetched: 0,
+            marks_lost: MarksLost::Anew,
+        }),
+    }));
+    // the scan fills it again
+    r.scanned();
+    let films = r.all(Kind::Films, Sort::Title).expect("a list");
+    assert!(!films.items.is_empty());
+    beside(&scratch)
+        .execute_batch("PRAGMA user_version = 99")
+        .expect("a newer one");
+    drop(r);
+    let mut r = Rig::start(config(&scratch, &fs));
+    for request in [LibraryRequest::CheckStore, LibraryRequest::RepairStore] {
+        assert_eq!(r.refused(request), LibraryError::NoLibrary);
+    }
+    // asked all the same (by hand): it can't be done, and the file is left
+    tern_library::store::repair::ask(&scratch.db()).expect("asked");
+    drop(r);
+    let mut r = Rig::start(config(&scratch, &fs));
+    assert!(r.told(&LibraryEvent::StoreRepaired { repair: None }));
 }
 
 #[test]

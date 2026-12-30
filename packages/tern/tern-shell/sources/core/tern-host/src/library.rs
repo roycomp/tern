@@ -42,6 +42,10 @@
 //! TMDB's work in each round, Explore's lists and films when a UI asks (the worker answers at
 //! once from the store, the TMDB thread fetches and says so: [`fetcher`]).
 //!
+//! A repair of the store asked for in the last run (`RepairStore`) is done by the worker before
+//! it opens it (`tern_library::store::repair`): the other threads wait for the worker's word to
+//! open it, and the front end doesn't wait at all.
+//!
 //! Search adds two more ([`search`]): `library-search` (the library's titles from an index in
 //! memory, on a connection of its own, answered at once; TMDB's merged in when they come)
 //! and `library-search-tmdb` (TMDB's search, one request at a time).
@@ -400,6 +404,8 @@ impl LibraryHost {
         let w = worker::Worker {
             probe: prober.asker(),
             path: cfg.path.clone(),
+            pictures: Cache::new(cfg.pictures.clone()),
+            damaged: false,
             source: (cfg.source)(),
             wall: cfg.wall.clone(),
             notify: notify.clone(),
@@ -727,18 +733,18 @@ pub(crate) fn join_within(t: JoinHandle<()>, patience: Duration, name: &str) {
 
 /// Opens the store at `path`, its folder made if missing; logged either way.
 pub(crate) fn open(path: &Path) -> Option<tern_library::store::Library> {
+    open_or_why(path).ok()
+}
+
+/// As [`open`]; why it can't be opened.
+fn open_or_why(path: &Path) -> tern_library::store::Result<tern_library::store::Library> {
     if let Some(dir) = path.parent()
         && let Err(e) = tern_core::store::make_dir(dir)
     {
         log!("library: can't make {}: {e}", dir.display());
     }
-    match tern_library::store::Library::open(path) {
-        Ok(lib) => Some(lib),
-        Err(e) => {
-            log!("library: can't open {}: {e}", path.display());
-            None
-        }
-    }
+    tern_library::store::Library::open(path)
+        .inspect_err(|e| log!("library: can't open {}: {e}", path.display()))
 }
 
 #[cfg(test)]

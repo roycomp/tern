@@ -40,12 +40,17 @@ use std::sync::Arc;
 pub const SQLITE_OK: c_int = 0;
 pub const SQLITE_ERROR: c_int = 1;
 pub const SQLITE_BUSY: c_int = 5;
+pub const SQLITE_NOMEM: c_int = 7;
+pub const SQLITE_IOERR: c_int = 10;
+pub const SQLITE_CORRUPT: c_int = 11;
 pub const SQLITE_CANTOPEN: c_int = 14;
 pub const SQLITE_TOOBIG: c_int = 18;
 pub const SQLITE_CONSTRAINT: c_int = 19;
 pub const SQLITE_MISUSE: c_int = 21;
 pub const SQLITE_RANGE: c_int = 25;
 pub const SQLITE_NOTADB: c_int = 26;
+/// The extended code of a read the card refused (`SQLITE_IOERR | 1 << 8`).
+pub const SQLITE_IOERR_READ: c_int = 266;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
 
@@ -323,6 +328,16 @@ impl Error {
     /// The primary result code (`SQLITE_BUSY`, `SQLITE_CONSTRAINT`, …).
     pub fn primary(&self) -> i32 {
         self.code & 0xff
+    }
+
+    /// Whether what was read is damaged: not SQLite's format any more, a value of a size none
+    /// can have (SQLite may ask for the memory first, and says there is none), or a part of the
+    /// file the card doesn't give back.
+    pub fn damage(&self) -> bool {
+        matches!(
+            self.primary(),
+            SQLITE_CORRUPT | SQLITE_NOTADB | SQLITE_TOOBIG | SQLITE_NOMEM
+        ) || self.code == SQLITE_IOERR_READ
     }
 
     fn misuse(message: &str) -> Error {

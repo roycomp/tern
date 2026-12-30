@@ -65,6 +65,9 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
         | Update::RatingsChanged(_)
         | Update::Search(_)
         | Update::ArtworkReset { .. }
+        | Update::StoreChecked(_)
+        | Update::StoreRepairing
+        | Update::StoreRepaired(_)
         | Update::Playing { .. }
         | Update::Marks { .. }
         | Update::TitleRequested { .. }

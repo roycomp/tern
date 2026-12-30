@@ -15,6 +15,7 @@
 //!   size that fits the one asked ([`fit`]); [`premultiply`] makes it what a UI gets.
 
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 /// Where the program keeps the pictures: the box's cache folder, on its own card.
@@ -109,6 +110,16 @@ impl Cache {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "too large"));
         }
         Ok(out)
+    }
+
+    /// The size of the file `name` and when it was written (s since the epoch): a regular
+    /// file only.
+    pub fn stat(&self, name: &str) -> io::Result<(u64, i64)> {
+        let m = tern_core::readonly::metadata(&self.path(name)?)?;
+        if !m.is_file() {
+            return Err(bad_name());
+        }
+        Ok((m.len(), m.mtime()))
     }
 
     /// Drops the file `name` (gone already: no error).
@@ -277,8 +288,9 @@ mod tests {
         let n = file_name("w300", "/s.jpg");
         c.save(&n, &[0xFF, 0xD8, 0xFF, 1]).expect("saved");
         assert_eq!(c.read(&n).ok(), Some(vec![0xFF, 0xD8, 0xFF, 1]));
+        assert!(c.stat(&n).is_ok_and(|(size, at)| size == 4 && at > 0));
         c.remove(&n).expect("removed");
-        assert!(c.read(&n).is_err());
+        assert!(c.read(&n).is_err() && c.stat(&n).is_err());
         c.remove(&n).expect("gone: no error");
         let _ = std::fs::remove_dir_all(&c.dir);
     }

@@ -405,6 +405,28 @@ pub fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Renames the file `from` to `to`, both in one folder on the box's own storage (the
+/// library's database made anew put in a damaged one's place: `tern-library`'s
+/// `store::repair`), with [`save`]'s checks; what is at `to` is replaced, and the folder is
+/// flushed, so that a later rename is never on the card without this one.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    if !writable_path(from) || !writable_path(to) {
+        return Err(refuse(from, "a relative path or one under the shares"));
+    }
+    let (Some(dir), Some(old), Some(new)) = (from.parent(), from.file_name(), to.file_name())
+    else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no directory"));
+    };
+    if to.parent() != Some(dir) {
+        return Err(refuse(to, "another folder than the file's"));
+    }
+    std::fs::symlink_metadata(from)?;
+    let held = hold_dir(dir)?;
+    std::fs::rename(inside(&held, old), inside(&held, new))?;
+    let _ = held.sync_all();
+    Ok(())
+}
+
 /// Removes the folder `dir` on the box's own storage once it is empty (a film's, whose kept
 /// subtitles are gone: `tern-library`'s `subtitles::keep`), with [`remove`]'s checks. One
 /// already gone is no error; one that holds anything is.
@@ -876,6 +898,24 @@ mod tests {
         );
         assert!(!dir.join("cfg").join("list.secrets.tmp").exists());
         assert!(save_with_mode(Path::new("/storage/network/a/x.conf"), b"", 0o600).is_err());
+        std::fs::remove_dir_all(&dir).expect("cleaned up");
+    }
+
+    #[test]
+    fn a_file_is_renamed_within_its_folder_on_the_box_only() {
+        let dir = scratch(line!());
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        save_bytes(&a, b"new").expect("saved");
+        save_bytes(&b, b"old").expect("saved");
+        rename(&a, &b).expect("renamed");
+        assert!(!a.exists());
+        assert_eq!(std::fs::read(&b).ok(), Some(b"new".to_vec()), "replaced");
+        assert!(rename(&a, &b).is_err_and(|e| e.kind() == io::ErrorKind::NotFound));
+        assert!(rename(&b, &dir.join("sub").join("b")).is_err(), "elsewhere");
+        let share = Path::new("/storage/network/share");
+        assert!(rename(&b, &share.join("b")).is_err());
+        assert!(rename(&share.join("b"), &share.join("c")).is_err());
+        assert!(b.exists());
         std::fs::remove_dir_all(&dir).expect("cleaned up");
     }
 

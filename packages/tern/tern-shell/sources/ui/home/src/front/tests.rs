@@ -617,6 +617,92 @@ fn update_library_scans_and_says_its_counts_once_done() {
 }
 
 #[test]
+fn the_database_is_checked_and_repaired_through_the_core_and_its_end_said_and_logged() {
+    use crate::settings::{Pane, RowId};
+    use tern_api::library::{LibraryEvent, MarksLost, StoreHealth, StoreRepair};
+    let mut r = Rig::new();
+    r.stock();
+    let mut keys = TO_FROST.to_vec();
+    // the column alone
+    keys.truncate(5);
+    for k in keys {
+        r.key(k);
+    }
+    // onto the row
+    let s = &mut r.front.home.settings;
+    s.section = s
+        .sections()
+        .iter()
+        .position(|x| x.name == "Media")
+        .expect("Media");
+    s.pane = Pane::Rows;
+    let live = r.front.home.frost_now();
+    let rows = r.front.home.settings.rows(live);
+    r.front.home.settings.row = rows
+        .iter()
+        .position(|x| x.id == RowId::Store)
+        .expect("the database's row");
+    let label = |r: &Rig| r.front.home.settings.store.row().0;
+    r.front.take_lines();
+    r.core
+        .library_mut()
+        .set_store_health(StoreHealth::Damaged { marks: false });
+    r.key(Key::Select);
+    assert_eq!(label(&r), crate::store::CHECKING);
+    r.turn();
+    assert_eq!(label(&r), crate::store::REPAIR);
+    assert_eq!(
+        r.front.take_lines(),
+        vec!["home-ui: library: database checked, damaged, the marks too"]
+    );
+    r.key(Key::Select);
+    r.key(Key::Select);
+    // the core says it repairs, then ends the program (the fake goes on at once)
+    r.next(Next::Event(CoreEvent::Library(
+        LibraryEvent::StoreRepairing,
+    )));
+    assert_eq!(label(&r), crate::store::REPAIRING);
+    r.turn();
+    let toast = |r: &Rig| r.front.home.toast.as_ref().map(|t| t.text.clone());
+    assert_eq!(
+        toast(&r).as_deref(),
+        Some(
+            "Library database repaired, but the watched marks or resume points of 2 files \
+             couldn't be saved"
+        )
+    );
+    let lines = r.front.take_lines();
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            "home-ui: library: database repaired, 41 entries to fetch again, marks lost: Files(2)"
+        )
+    );
+    // nothing of the old one read; one that couldn't be done
+    for (repair, starts, line) in [
+        (
+            Some(StoreRepair {
+                refetched: 0,
+                marks_lost: MarksLost::Anew,
+            }),
+            "The library database couldn't be read, so Tern started a new one.",
+            "home-ui: library: database not readable, a new one started",
+        ),
+        (
+            None,
+            "The library database couldn't be repaired.",
+            "home-ui: library: database not repaired, left as it was",
+        ),
+    ] {
+        r.next(Next::Event(CoreEvent::Library(
+            LibraryEvent::StoreRepaired { repair },
+        )));
+        assert!(toast(&r).is_some_and(|t| t.starts_with(starts)));
+        assert_eq!(r.front.take_lines(), vec![line]);
+    }
+}
+
+#[test]
 fn explore_s_tv_half_asks_the_show_lists_and_its_shows_open_as_the_tv_tab_s() {
     use crate::explore::POPULAR;
     use crate::home::{ExploreAt, Focus};

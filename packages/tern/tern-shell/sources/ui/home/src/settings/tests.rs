@@ -232,6 +232,7 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                 | RowId::Source(_)
                 | RowId::AddSource
                 | RowId::ResetArtwork
+                | RowId::Store
                 | RowId::ArrState(_)
                 | RowId::Hook(_)
                 | RowId::SetupWizard
@@ -1410,6 +1411,66 @@ fn reset_artwork_needs_ok_twice_sends_once_and_says_a_refusal_under_the_rows() {
     assert!(r.view.key(Nav::Ok, LIVE).reset_artwork);
     r.view.reset_done();
     assert_eq!(r.focused().map(|x| x.label), Some(RESET_LABEL.to_string()));
+}
+
+#[test]
+fn the_database_s_row_is_the_library_s_last_checks_at_once_and_repairs_after_ok_twice() {
+    use crate::store::{CHECK, CHECK_NOTE, CHECKING, REPAIR, REPAIRING, SURE};
+    use tern_api::library::StoreHealth;
+    let mut r = Rig::new();
+    r.go("Media", &RowId::Store);
+    let row = r.focused().expect("the database's row");
+    assert_eq!((row.label.as_str(), row.dim), (CHECK, false));
+    assert_eq!(r.view.note(&r.rows()), CHECK_NOTE);
+    // after Reset artwork, the last of Media, Library
+    let rows = r.rows();
+    let at = r.view.row;
+    assert_eq!(rows[at - 1].id, RowId::ResetArtwork);
+    assert!(
+        rows.get(at + 1).is_none_or(|x| !x.focusable()
+            || matches!(&x.id, RowId::Setting(k) if words::place(k) != RESET_PLACE))
+    );
+    assert_eq!(rows.iter().filter(|x| x.id == RowId::Store).count(), 1);
+    // OK checks at once; nothing more while it runs, whatever is pressed
+    let out = r.view.key(Nav::Ok, LIVE);
+    assert_eq!(out.store, Some(LibraryRequest::CheckStore));
+    let row = r.focused().expect("the database's row");
+    assert_eq!((row.label.as_str(), row.dim), (CHECKING, true));
+    for nav in [Nav::Ok, Nav::Up, Nav::Down, Nav::Ok] {
+        assert_eq!(r.view.key(nav, LIVE).store, None);
+    }
+    // sound: said, and OK checks again
+    r.view.store.checked(StoreHealth::Sound);
+    assert_eq!(r.view.note(&r.rows()), "No problems found.");
+    assert_eq!(
+        r.view.key(Nav::Ok, LIVE).store,
+        Some(LibraryRequest::CheckStore)
+    );
+    // damaged: OK asks for OK again; every other key lets it be
+    r.view.store.checked(StoreHealth::Damaged { marks: true });
+    let label = |r: &Rig| r.focused().map(|x| x.label);
+    assert_eq!(label(&r), Some(REPAIR.to_string()));
+    for (away, back) in [
+        (Nav::Up, Nav::Down),
+        (Nav::Left, Nav::Right),
+        (Nav::Back, Nav::Right),
+        (Nav::Right, Nav::Right),
+    ] {
+        assert_eq!(r.view.key(Nav::Ok, LIVE).store, None);
+        assert_eq!(label(&r), Some(SURE.to_string()));
+        r.view.key(away, LIVE);
+        r.view.key(back, LIVE);
+        assert_eq!(label(&r), Some(REPAIR.to_string()), "{away:?}");
+    }
+    assert_eq!(r.view.key(Nav::Ok, LIVE).store, None);
+    assert_eq!(
+        r.view.key(Nav::Ok, LIVE).store,
+        Some(LibraryRequest::RepairStore)
+    );
+    let row = r.focused().expect("the database's row");
+    assert_eq!((row.label.as_str(), row.dim), (REPAIRING, true));
+    assert_eq!(r.view.note(&r.rows()), "Tern restarts in a moment.");
+    assert_eq!(r.view.key(Nav::Ok, LIVE).store, None);
 }
 
 #[test]

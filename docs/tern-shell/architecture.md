@@ -918,6 +918,11 @@ with a compile error that says so. The contract:
 Both exits are failures: systemd starts the program again 2 s later (`Restart=on-failure`;
 5 starts in 300 s at most), with playback stopped (ADR-0011, point 4).
 
+The user's repair of the library's database ends it so too, exit 6 (`REPAIR_THE_STORE`,
+`shell.rs`), 2 s after the UI was told (`StoreRepairing`); the library's worker does the repair
+at the next start, before anything opens the database (`tern-library`'s `store::repair`, whose
+comment has the files, the marker and what a power cut leaves).
+
 The player getting stuck ends the program the same way, exit 5 (`PLAYER_LEFT_BEHIND`,
 `shell.rs`): a thread of a file left behind ("Threads" below) holds the decoder and its
 memory until the process ends, so later files may not play. On the player's
@@ -1172,7 +1177,8 @@ mode in SDR), the screen thread and the forwarder are joined (the forwarder left
 while a thread the player left behind holds its channel), the display is closed (SDR
 again if anything differs), finished listings joined (one stuck on a dead share is left to
 the process's end), the input closed (grabs released); exit 0. The UI's end or hang ends the
-loop the same way, exit 3 or 4, and so does the restart after a thread left behind, exit 5
+loop the same way, exit 3 or 4, and so do the restarts after a thread left behind, exit 5,
+and for a repair of the library's database, exit 6
 ("The front end" above). A UI left running inside `present`
 keeps the display it was lent: the display's own close (its second SDR check, its "closed"
 line) then doesn't run, the player's teardown having put it in SDR already, and the process

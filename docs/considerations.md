@@ -373,3 +373,9 @@ TMDB allows. Drop those without a group that has a file, after a while?
 - A show TMDB doesn't know, whose season stops early on the box, is offered the next season's first episode.
 - `Library::set_matched` joins two shows matched to one title and can't part them again if one match was wrong.
 - A modeset refused right after the output was turned off for new HDR metadata leaves the screen dark until the next one.
+- **The library database's check and repair** (2026-12-30), known limits: a bad page of the schema itself (a handful of
+  pages) starts a new library though the marks may read in `.damaged`; a value changed inside a page that still reads
+  can't be told; a file just written is checked from memory, not from the card. A kept backup would cover the first
+  (offered to the user, not answered).
+- Opening the setup wizard from Settings and leaving it unfinished brings it back at the next start, which looked to the
+  user like lost settings (2026-12-30). Only a first setup need do that.

@@ -7,7 +7,7 @@
 use super::*;
 use crate::library::tests::{Fs, Scratch, config_for_shell, no_sqlite};
 use tern_api::library::{
-    Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, QueryId, Row,
+    Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, QueryId, Row, StoreRepair,
 };
 
 impl Rig {
@@ -851,4 +851,78 @@ fn the_player_is_told_that_an_episode_follows() {
         assert_eq!(r.library_told().iter().filter(|e| said(e)).count(), 1);
         assert!(r.shell.sessions.playing());
     }
+}
+
+/// A repair of the store: refused while a file is open; else the UI is told, no file begins
+/// any more, and [`REPAIR_AFTER`] later the program ends for systemd to start it again, which
+/// says how it went.
+#[test]
+fn a_repair_of_the_store_restarts_the_program() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/videos/Films/a.mkv", 4_000_000_000)]);
+    let rig = || {
+        let mut r = Rig::new(Options {
+            library: Some(config_for_shell(&scratch, &fs)),
+            ..Options::default()
+        });
+        r.ready();
+        r
+    };
+    let mut r = rig();
+    r.until("the first scan", |r| {
+        r.library_told()
+            .iter()
+            .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+    });
+    let item = r.row(1, Row::RecentlyAdded).expect("a row")[0].id;
+    let refused = |r: &Rig| {
+        let busy = LibraryEvent::Refused {
+            request: LibraryRequest::RepairStore,
+            refusal: LibraryError::Busy,
+        };
+        r.library_told().iter().filter(|e| **e == busy).count()
+    };
+    let s = SessionId(1);
+    r.play_item(s, item);
+    r.ask(LibraryRequest::RepairStore);
+    r.until("the refusal", |r| refused(r) == 1);
+    r.ask(PlaybackRequest::Stop { session: s });
+    r.until("the end", |r| r.shell.sessions.current().is_none());
+
+    r.ask(LibraryRequest::RepairStore);
+    r.ask(LibraryRequest::RepairStore);
+    r.until("one under way", |r| refused(r) == 2);
+    r.until("the answer", |r| {
+        r.library_told().contains(&LibraryEvent::StoreRepairing)
+    });
+    // no file begins meanwhile
+    let s = SessionId(2);
+    r.play_item(s, item);
+    r.until("the refusal", |r| {
+        r.library_told().contains(&LibraryEvent::Refused {
+            request: LibraryRequest::Play { session: s, item },
+            refusal: LibraryError::Playback(Refusal::NoPlayer),
+        })
+    });
+    r.wait(REPAIR_AFTER - Duration::from_millis(1));
+    assert_eq!(r.shell.ending(), None);
+    r.wait(Duration::from_millis(1));
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(REPAIR_THE_STORE)));
+    let (code, ..) = run_until_the_ui_ends(r);
+    assert_eq!(code, ExitCode::from(REPAIR_THE_STORE));
+
+    let mut r = rig();
+    let said = |r: &Rig| {
+        r.library_told()
+            .into_iter()
+            .filter(|e| matches!(e, LibraryEvent::StoreRepaired { .. }))
+            .collect::<Vec<_>>()
+    };
+    r.until("how it went", |r| !said(r).is_empty());
+    r.row(2, Row::RecentlyAdded).expect("a row");
+    let repair = Some(StoreRepair::default());
+    assert_eq!(said(&r), [LibraryEvent::StoreRepaired { repair }]);
 }

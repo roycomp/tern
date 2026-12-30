@@ -15,8 +15,9 @@
 //!   the player's events (a small forwarding thread, as the player reports on an mpsc
 //!   channel), a listing that is done, the UI (a request, or its thread's end);
 //! - the deadline: a listing's, a pending pause, release or stop's retry, the end of a source
-//!   loss's settling time, the program's restart after the player left a thread behind, and
-//!   the UI's hang check while an event of an earlier pass waits unread.
+//!   loss's settling time, the program's restart after the player left a thread behind or to
+//!   repair the library's store, and the UI's hang check while an event of an earlier pass
+//!   waits unread.
 //!
 //! Each pass ([`Shell::turn`]) takes what is there, sends it to the front end as the API's
 //! events (`tern_api::CoreEvent`, turned from the core's own types in `api`), and carries out
@@ -296,6 +297,14 @@ pub(crate) const RESTART_AFTER: Duration = Duration::from_secs(3);
 /// as at any quit), so a player that never takes the stop can't keep it from restarting.
 pub(crate) const RESTART_AT_THE_LATEST: Duration = Duration::from_secs(10);
 
+/// The exit code of a restart that repairs the library's store (`RepairStore`): the next start
+/// does it before anything opens the store (`library::worker`), and systemd starts it as after
+/// [`PLAYER_LEFT_BEHIND`].
+pub(crate) const REPAIR_THE_STORE: u8 = 6;
+
+/// How long the program goes on once the UI was told of that restart: it shows it.
+pub(crate) const REPAIR_AFTER: Duration = Duration::from_secs(2);
+
 /// How long the program's end waits for the player events' forwarder once the player is
 /// gone: it ends at once then, unless a thread the player left behind still holds the
 /// events' channel, and that thread never ends on its own (it is why the program restarts).
@@ -327,6 +336,15 @@ struct Restart {
     heard: Option<Duration>,
     /// When the program ends: [`RESTART_AFTER`] after the first pass with no session current.
     at: Option<Duration>,
+}
+
+/// A repair of the library's store asked by the UI: no file begins meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Repairing {
+    /// The worker is asked to have the next start do it.
+    Asked,
+    /// It will: the program ends then ([`REPAIR_AFTER`], [`REPAIR_THE_STORE`]).
+    At(Duration),
 }
 
 /// A pause, release or stop the player's queue couldn't take yet, which must not be lost:
@@ -617,6 +635,8 @@ pub(crate) struct Shell<S: EventSource> {
     source_lost: Option<(u64, Duration)>,
     /// The player left a thread behind: the program restarts.
     restart: Option<Restart>,
+    /// The program restarts to repair the library's store.
+    repairing: Option<Repairing>,
     /// How the box is rebooted or shut down, and the request under way, if any.
     power: Option<PowerFn>,
     pub(crate) powering: Option<Powering>,
@@ -903,6 +923,7 @@ impl<S: EventSource> Shell<S> {
             tv: cfg.tv,
             pending: None,
             restart: None,
+            repairing: None,
             power: cfg.power,
             powering: None,
             library,
@@ -952,11 +973,12 @@ impl<S: EventSource> Shell<S> {
         })
     }
 
-    /// Runs the loop until a stop signal, the UI's end or hang, or the restart after a thread
-    /// the player left behind: then stops the UI and playback (the display back in SDR),
+    /// Runs the loop until a stop signal, the UI's end or hang, or a restart (a thread the
+    /// player left behind, a repair of the library's store): then stops the UI and playback
+    /// (the display back in SDR),
     /// stops the threads, writes the settings that wait, releases the input, and returns
     /// success after a stop signal, [`UI_ENDED`] or [`UI_HUNG`] after the UI's,
-    /// [`PLAYER_LEFT_BEHIND`] for the restart.
+    /// [`PLAYER_LEFT_BEHIND`] or [`REPAIR_THE_STORE`] for the restart.
     pub(crate) fn run(mut self, stop: &SignalFd) -> ExitCode {
         let code = loop {
             let timeout = self.turn(monotonic_now());
@@ -1094,6 +1116,7 @@ impl<S: EventSource> Shell<S> {
         self.subtitle_got();
         self.power_due(now);
         self.restart(now);
+        self.repair_due(now);
         self.sources_scan_due(now);
         self.setup_due(now);
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
@@ -1172,6 +1195,9 @@ impl<S: EventSource> Shell<S> {
                     }
                 }
             }
+        }
+        if let Some(Repairing::At(at)) = self.repairing.filter(|_| self.ending.is_none()) {
+            consider(at);
         }
         if let Some(left) = self.front.as_ref().and_then(|f| f.deadline()) {
             consider(now + left);
@@ -1652,6 +1678,15 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
+    /// The restart for a repair of the library's store, once due.
+    fn repair_due(&mut self, now: Duration) {
+        let due = matches!(self.repairing, Some(Repairing::At(at)) if now >= at);
+        if due && self.ending.is_none() {
+            log!("restarting: the library's store is repaired at the next start");
+            self.ending = Some(ExitCode::from(REPAIR_THE_STORE));
+        }
+    }
+
     /// The core stops the current file for `end` (a policy, a mode the TV no longer takes).
     fn stop_for(&mut self, end: End) {
         if let Some(open) = self.sessions.current_open() {
@@ -1833,8 +1868,10 @@ impl<S: EventSource> Shell<S> {
                 refusal,
             });
         }
-        // the program restarts (a thread left behind): no file begins
-        if self.restart.is_some() && matches!(r, PlaybackRequest::Open { .. }) {
+        // the program restarts (a thread left behind, a repair): no file begins
+        if (self.restart.is_some() || self.repairing.is_some())
+            && matches!(r, PlaybackRequest::Open { .. })
+        {
             let refusal = Refusal::NoPlayer;
             log!(
                 "command: {} refused: {refusal:?} (restarting)",
@@ -2643,6 +2680,23 @@ impl<S: EventSource> Shell<S> {
                     Err(e) => self.library_refused(r, e),
                 }
             }
+            LibraryRequest::RepairStore => {
+                // with a file open or opening, or the program ending already, not now
+                let busy = self.sessions.current_open().is_some()
+                    || self.looking_up.is_some()
+                    || self.repairing.is_some()
+                    || self.restart.is_some()
+                    || self.powering.is_some();
+                let asked = if busy {
+                    Err(LibraryError::Busy)
+                } else {
+                    lib.ask(r.clone())
+                };
+                match asked {
+                    Ok(()) => self.repairing = Some(Repairing::Asked),
+                    Err(e) => self.library_refused(r, e),
+                }
+            }
             LibraryRequest::Row { .. }
             | LibraryRequest::All { .. }
             | LibraryRequest::SetWatched { .. }
@@ -2653,6 +2707,7 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::Artwork { .. }
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::ResetArtwork
+            | LibraryRequest::CheckStore
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
@@ -2762,6 +2817,8 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::ResetArtwork
+            | LibraryRequest::CheckStore
+            | LibraryRequest::RepairStore
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::ArrStatus { .. } => LibraryEvent::Refused {
@@ -2913,6 +2970,16 @@ impl<S: EventSource> Shell<S> {
                         counts.missing
                     );
                 }
+                match &e {
+                    LibraryEvent::StoreRepairing => {
+                        self.repairing = Some(Repairing::At(self.clock + REPAIR_AFTER));
+                    }
+                    LibraryEvent::Refused {
+                        request: LibraryRequest::RepairStore,
+                        ..
+                    } => self.repairing = None,
+                    _ => {}
+                }
                 self.send(e.into());
             }
             LibraryNote::Follows { open, facts } => {
@@ -3003,6 +3070,9 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Artwork { .. }
             | LibraryEvent::ArtworkReset { .. }
+            | LibraryEvent::StoreChecked { .. }
+            | LibraryEvent::StoreRepairing
+            | LibraryEvent::StoreRepaired { .. }
             | LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::RowChanged { .. }

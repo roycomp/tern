@@ -26,7 +26,8 @@
 //! `options` (a title's Options menu: a film's, a series', a season's, an episode's),
 //! `wizard` (the first-start wizard's decisions, ADR-0017), `ssh` (SSH's choice and the new
 //! password typed twice, the wizard's and Settings'), `wireguard` (WireGuard's state asked
-//! while it shows, and its words, ADR-0020),
+//! while it shows, and its words, ADR-0020), `store` (the library's database checked and
+//! repaired: Settings' row and its words),
 //! `scrollbar` (the scroll bar of a list that doesn't fit: its pages, its thumb, what is
 //! remembered of the lists), `folders` (the browser's listings), `view` and `motion` (what
 //! glides, on springs), `layout` (where
@@ -95,6 +96,7 @@ mod sources;
 mod ssh;
 mod stats;
 mod still;
+mod store;
 #[allow(unsafe_code, dead_code)]
 mod sys;
 mod system;

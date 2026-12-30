@@ -161,6 +161,8 @@ pub enum Shot {
     /// Settings on Media, Library: Explore's switch and country, the focus on Reset artwork
     /// (its line under the rows).
     SettingsLibrary,
+    /// The same, the focus on the library's database: its check, or found damaged, its repair.
+    SettingsStore(bool),
     /// Settings on Requests: a made-up Radarr set up and connected, Sonarr off, the focus on
     /// Radarr's URL (its line under the rows).
     SettingsRequests,
@@ -452,6 +454,8 @@ impl Shot {
             "settings-keyboard" => Some(Shot::SettingsKeyboard),
             "settings-zones" => Some(Shot::SettingsZones),
             "settings-library" => Some(Shot::SettingsLibrary),
+            "settings-store" => Some(Shot::SettingsStore(false)),
+            "settings-store-damaged" => Some(Shot::SettingsStore(true)),
             "settings-requests" => Some(Shot::SettingsRequests),
             "settings-hook" => Some(Shot::SettingsHook(HookShot::Confirm)),
             "settings-hook-on" => Some(Shot::SettingsHook(HookShot::On)),
@@ -1455,6 +1459,7 @@ fn play(
         | Shot::SettingsKeyboard
         | Shot::SettingsZones
         | Shot::SettingsLibrary
+        | Shot::SettingsStore(_)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_)
@@ -1877,6 +1882,7 @@ pub fn png(
         | Shot::SettingsKeyboard
         | Shot::SettingsZones
         | Shot::SettingsLibrary
+        | Shot::SettingsStore(_)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_)
@@ -2238,6 +2244,7 @@ fn posed(
         Shot::SettingsKeyboard
         | Shot::SettingsZones
         | Shot::SettingsLibrary
+        | Shot::SettingsStore(_)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_) => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
@@ -2697,6 +2704,22 @@ fn posed(
                 .rows(live)
                 .iter()
                 .position(|r| r.id == crate::settings::RowId::ResetArtwork)
+            {
+                home.settings.row = i;
+            }
+        }
+        Shot::SettingsStore(damaged) => {
+            settings_row(&mut home, "explore.region");
+            if damaged {
+                let health = lib::StoreHealth::Damaged { marks: true };
+                home.settings.store.checked(health);
+            }
+            let live = home.frost_now();
+            if let Some(i) = home
+                .settings
+                .rows(live)
+                .iter()
+                .position(|r| r.id == crate::settings::RowId::Store)
             {
                 home.settings.row = i;
             }

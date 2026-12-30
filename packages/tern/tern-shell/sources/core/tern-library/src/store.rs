@@ -91,7 +91,7 @@
 //! its text or by its folder's real path, and a database file that is a symbolic link
 //! (`SQLITE_OPEN_NOFOLLOW`); the folder must exist (the settings store makes
 //! `/storage/.config/tern-shell`). SQLite itself makes the database's `-wal` and `-shm` files
-//! beside it.
+//! beside it. A damaged database is checked and made anew by [`repair`].
 
 use std::collections::HashMap;
 
@@ -496,6 +496,13 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// Whether the database itself is damaged ([`sqlite::Error::damage`]).
+    pub fn damage(&self) -> bool {
+        matches!(self, Error::Sqlite(e) if e.damage())
+    }
+}
+
 impl From<sqlite::Error> for Error {
     fn from(e: sqlite::Error) -> Error {
         Error::Sqlite(e)
@@ -753,19 +760,35 @@ impl Library {
     /// Opens (or makes) the library at `path`, brings its schema up to date, and sets the
     /// connection up (the module's top comment).
     pub fn open(path: &Path) -> Result<Library> {
+        let mut lib = Library::connect(path)?;
+        let version = lib.our_version()?;
+        // WAL before the first write; it stays set in the file
+        let _ = lib.pragma_text("PRAGMA journal_mode = WAL")?;
+        lib.migrate(version, MIGRATIONS.len())?;
+        Ok(lib)
+    }
+
+    /// A connection to the file at `path` (made if missing) with the library's settings, its
+    /// content as it is.
+    fn connect(path: &Path) -> Result<Library> {
         check_path(path)?;
         let conn = Connection::open_writable(path)?;
         conn.set_busy_timeout(BUSY_MS)?;
         conn.execute_batch(PRAGMAS)?;
-        let mut lib = Library {
+        Ok(Library {
             conn,
             stmts: HashMap::new(),
             #[cfg(test)]
             reads: Reads::default(),
-        };
-        let app = lib.pragma_int("PRAGMA application_id")?;
-        let version = lib.schema_version()?;
-        if app != APPLICATION_ID && (app != 0 || version != 0 || lib.has_tables()?) {
+        })
+    }
+
+    /// The schema's version (0: an empty file), once the file is found to be a library this
+    /// program knows.
+    fn our_version(&mut self) -> Result<i64> {
+        let app = self.pragma_int("PRAGMA application_id")?;
+        let version = self.schema_version()?;
+        if app != APPLICATION_ID && (app != 0 || version != 0 || self.has_tables()?) {
             return Err(Error::NotOurs {
                 application_id: app,
             });
@@ -777,10 +800,7 @@ impl Library {
                 known,
             });
         }
-        // WAL before the first write; it stays set in the file
-        let _ = lib.pragma_text("PRAGMA journal_mode = WAL")?;
-        lib.migrate(version)?;
-        Ok(lib)
+        Ok(version)
     }
 
     fn pragma_int(&mut self, sql: &'static str) -> Result<i64> {
@@ -808,25 +828,25 @@ impl Library {
         self.pragma_text("PRAGMA journal_mode")
     }
 
-    /// Brings the schema from version `from` to [`MIGRATIONS`]' last, each step in a
-    /// transaction of its own. Foreign keys are off meanwhile (a step may make a table anew,
+    /// Brings the schema from version `from` to version `to`, each step in a transaction of
+    /// its own. Foreign keys are off meanwhile (a step may make a table anew,
     /// whose drop would otherwise delete what refers to it), and every step is checked
     /// against them before it commits.
-    fn migrate(&mut self, from: i64) -> Result<()> {
+    fn migrate(&mut self, from: i64, to: usize) -> Result<()> {
         let from = usize::try_from(from).unwrap_or(0);
-        if from >= MIGRATIONS.len() {
+        if from >= to {
             return Ok(());
         }
         // a pragma that does nothing inside a transaction: before it
         self.conn.execute_batch("PRAGMA foreign_keys = OFF")?;
-        let done = self.migrate_steps(from);
+        let done = self.migrate_steps(from, to);
         let on = self.conn.execute_batch("PRAGMA foreign_keys = ON");
         done?;
         Ok(on?)
     }
 
-    fn migrate_steps(&mut self, from: usize) -> Result<()> {
-        for (n, step) in MIGRATIONS.iter().enumerate().skip(from) {
+    fn migrate_steps(&mut self, from: usize, to: usize) -> Result<()> {
+        for (n, step) in MIGRATIONS.iter().enumerate().take(to).skip(from) {
             self.transaction(|lib| {
                 lib.conn.execute_batch(step)?;
                 let broken = lib
@@ -1384,6 +1404,7 @@ pub mod films;
 mod marks;
 pub mod meta;
 pub mod ratings;
+pub mod repair;
 pub mod rows;
 mod search;
 pub mod told;

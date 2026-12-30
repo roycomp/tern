@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The library's worker thread: the store opened, then the UI's library requests and the
-//! loop's records carried out in order, each answer and change sent to the loop.
+//! The library's worker thread: the store repaired if that was asked for and opened, then the
+//! UI's library requests and the loop's records carried out in order, each answer and change
+//! sent to the loop.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,9 +14,11 @@ use tern_api::library::{
     EXPLORE_ITEMS, EXPLORE_POPULAR_FOR, EXPLORE_TOP_FOR, Explore, ExploreError, ExploreList, Item,
     ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
     MAX_TOP_OF_YEAR, NotYet, QueryId, Recording, Row, Season, ShowEpisodes, ShowId, Sort,
+    StoreHealth,
 };
 use tern_library::scan::Source;
 use tern_library::store::ratings::InLibrary;
+use tern_library::store::repair;
 use tern_library::store::{FileId, Library};
 
 use super::recorder::Save;
@@ -27,6 +30,10 @@ pub(crate) type Notify = Arc<dyn Fn(LibraryNote) + Send + Sync>;
 
 pub(super) struct Worker {
     pub(super) path: PathBuf,
+    /// The pictures' files: a repair of the store finds those of its lost rows there.
+    pub(super) pictures: tern_library::pictures::Cache,
+    /// The store couldn't be opened, as it is damaged.
+    pub(super) damaged: bool,
     /// For the `stat` of a file played between two scans.
     pub(super) source: Box<dyn Source + Send>,
     pub(super) wall: WallClock,
@@ -40,15 +47,40 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    /// Opens the store (saying so to the scanner, which waits for it), then carries out the
-    /// jobs until the loop's end of the queue goes and none waits.
+    /// Repairs the store if the last run was asked to, opens it (saying so to the library's
+    /// other threads, which wait for it), then carries out the jobs until the loop's end of
+    /// the queue goes and none waits.
     pub(super) fn run(mut self, jobs: Receiver<Job>, ready: Vec<Sender<bool>>) {
-        let mut lib = super::open(&self.path);
+        let repaired = repair::at_start(&self.path, &self.pictures);
+        match &repaired {
+            Some(Ok(r)) => log!(
+                "library: {} repaired: marks lost: {:?}, {} other row(s) to fetch again, {} made \
+                 again from the indexes; the damaged one is kept beside it",
+                self.path.display(),
+                r.marks_lost,
+                r.refetched,
+                r.rebuilt
+            ),
+            Some(Err(e)) => log!("library: {} not repaired: {e}", self.path.display()),
+            None => {}
+        }
+        let mut lib = match super::open_or_why(&self.path) {
+            Ok(lib) => Some(lib),
+            Err(e) => {
+                self.damaged = e.damage();
+                None
+            }
+        };
         for r in ready {
             let _ = r.send(lib.is_some());
         }
         if lib.is_some() {
             log!("library: {} open", self.path.display());
+        }
+        if let Some(r) = repaired {
+            self.tell(LibraryEvent::StoreRepaired {
+                repair: r.ok().map(conv::repair),
+            });
         }
         for job in jobs {
             match job {
@@ -90,7 +122,15 @@ impl Worker {
 
     fn ask(&mut self, lib: Option<&mut Library>, r: LibraryRequest) {
         let Some(lib) = lib else {
-            return self.refuse(r, LibraryError::NoLibrary);
+            return match r {
+                LibraryRequest::CheckStore if self.damaged => {
+                    self.tell(LibraryEvent::StoreChecked {
+                        health: StoreHealth::Damaged { marks: false },
+                    })
+                }
+                LibraryRequest::RepairStore if self.damaged => self.repair_store(),
+                r => self.refuse(r, LibraryError::NoLibrary),
+            };
         };
         match r {
             LibraryRequest::Row {
@@ -255,6 +295,16 @@ impl Worker {
                     self.refuse(LibraryRequest::ResetArtwork, e);
                 }
             }
+            LibraryRequest::CheckStore => match lib.check() {
+                Ok(h) => {
+                    log!("library: the store checked: {h:?}");
+                    self.tell(LibraryEvent::StoreChecked {
+                        health: conv::health(h),
+                    });
+                }
+                Err(e) => self.refuse(r, conv::error(&e)),
+            },
+            LibraryRequest::RepairStore => self.repair_store(),
             LibraryRequest::Places { id } => {
                 let places = lib
                     .place_summaries()
@@ -336,6 +386,19 @@ impl Worker {
             | LibraryRequest::ArrHookRemove { .. }
             | LibraryRequest::ArrTitleState { .. }
             | LibraryRequest::ArrChoices { .. } => {}
+        }
+    }
+
+    /// The store's repair asked of the program's next start; the loop ends this one when it
+    /// hears so.
+    fn repair_store(&self) {
+        match repair::ask(&self.path) {
+            Ok(()) => self.tell(LibraryEvent::StoreRepairing),
+            Err(e) => {
+                log!("library: can't ask for a repair of the store: {e}");
+                let code = tern_library::sqlite::SQLITE_IOERR;
+                self.refuse(LibraryRequest::RepairStore, LibraryError::Store { code });
+            }
         }
     }
 
@@ -730,6 +793,8 @@ impl Worker {
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::ResetArtwork
+            | LibraryRequest::CheckStore
+            | LibraryRequest::RepairStore
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::ArrStatus { .. } => {
@@ -933,6 +998,8 @@ impl Worker {
             | LibraryRequest::Artwork { .. }
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::ResetArtwork
+            | LibraryRequest::CheckStore
+            | LibraryRequest::RepairStore
             | LibraryRequest::Row { .. }
             | LibraryRequest::All { .. }
             | LibraryRequest::Play { .. }

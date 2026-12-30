@@ -274,6 +274,9 @@ impl ExplorePage {
             | LibraryEvent::Artwork { .. }
             | LibraryEvent::ItemChanged { .. }
             | LibraryEvent::ArtworkReset { .. }
+            | LibraryEvent::StoreChecked { .. }
+            | LibraryEvent::StoreRepairing
+            | LibraryEvent::StoreRepaired { .. }
             | LibraryEvent::Matching { .. }
             | LibraryEvent::RatingsChanged { .. }
             // the text UI has no search (the GPU UI's), nor asks Radarr or Sonarr

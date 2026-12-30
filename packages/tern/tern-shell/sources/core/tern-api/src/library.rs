@@ -120,6 +120,16 @@
 //!   when TMDB can't be asked at all (a build without HTTPS, or no store). A reset cut short
 //!   (the box going off) leaves a working library: what it did is whole or not done, and the
 //!   cache's files left are removed at the next start.
+//! - **Checking and repairing the database** (the user, 2026-12-30, after the box's card
+//!   damaged it): [`LibraryRequest::CheckStore`] reads the whole of the library's database and
+//!   changes nothing; it is answered [`LibraryEvent::StoreChecked`], also when the database
+//!   can't be opened at all. [`LibraryRequest::RepairStore`] is answered
+//!   [`LibraryEvent::StoreRepairing`], and the program then restarts itself: before anything
+//!   opens the database, all that still reads is put in a new one, which takes the damaged
+//!   one's place once it was checked; the damaged one is kept beside it. The program started
+//!   then says once how it went, [`LibraryEvent::StoreRepaired`]. What TMDB and the others
+//!   gave and was lost is fetched again; the user's marks and resume points are kept as far
+//!   as they read. Refused [`LibraryError::Busy`] while a file is open or one is under way.
 //!
 //! # Ratings (step 3: MDBList)
 //!
@@ -931,6 +941,45 @@ pub enum LibraryError {
     Probe(ProbeError),
 }
 
+/// What a check of the library's database found ([`LibraryRequest::CheckStore`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StoreHealth {
+    /// Every part of it reads, and its parts agree.
+    Sound,
+    /// Some of it doesn't. `marks`: whether the user's own part (the files, what was watched
+    /// and where each was left) reads whole, so that a repair loses none of it.
+    Damaged { marks: bool },
+}
+
+/// What a repair of the library's database did ([`LibraryEvent::StoreRepaired`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StoreRepair {
+    /// Entries of what was fetched (titles, episodes, pictures...) that couldn't be read:
+    /// fetched again.
+    pub refetched: u32,
+    pub marks_lost: MarksLost,
+}
+
+/// The user's watched marks and resume points a repair couldn't read ([`StoreRepair`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarksLost {
+    /// Those of this many files.
+    Files(u32),
+    /// Some: how many can't be told.
+    Some,
+    /// All there were.
+    All,
+    /// All, as nothing of the database read: a new one was started, and the scan finds the
+    /// files again.
+    Anew,
+}
+
+impl Default for MarksLost {
+    fn default() -> MarksLost {
+        MarksLost::Files(0)
+    }
+}
+
 /// Why a file's information ([`LibraryRequest::FileInfo`]) can't be had.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProbeError {
@@ -1698,6 +1747,13 @@ pub enum LibraryRequest {
     /// again (the module's comment, "Resetting the artwork"). Answered by
     /// [`LibraryEvent::ArtworkReset`], or refused.
     ResetArtwork,
+    /// The library's database read whole, nothing changed (the module's comment, "Checking and
+    /// repairing the database"). Answered by [`LibraryEvent::StoreChecked`], or refused.
+    CheckStore,
+    /// The library's database made anew from what reads of it, by a restart of the program.
+    /// Answered by [`LibraryEvent::StoreRepairing`], then by the program started next with
+    /// [`LibraryEvent::StoreRepaired`]; or refused.
+    RepairStore,
     /// Scan every place now.
     Scan,
     /// The places, with what each holds.
@@ -1865,6 +1921,13 @@ pub enum LibraryEvent {
     /// emptied; `titles` matched titles are being fetched again (their artwork comes with
     /// [`LibraryEvent::ItemChanged`]), `pictures` of the cache's files were removed.
     ArtworkReset { titles: u32, pictures: u32 },
+    /// The answer to [`LibraryRequest::CheckStore`].
+    StoreChecked { health: StoreHealth },
+    /// The answer to [`LibraryRequest::RepairStore`]: the program restarts in a moment.
+    StoreRepairing,
+    /// How the repair at this start of the program went (said once, as the library opens):
+    /// none for one that couldn't be done, the database then as it was.
+    StoreRepaired { repair: Option<StoreRepair> },
     /// Where matching with TMDB stands: at most once a second while a round runs, and at
     /// each round's end (merged while they wait: only the latest matters).
     Matching { progress: MatchProgress },

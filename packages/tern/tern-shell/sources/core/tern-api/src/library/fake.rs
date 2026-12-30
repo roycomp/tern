@@ -87,10 +87,11 @@ use super::{
     ArrApp, ArrState, Artwork, ArtworkChoice, ArtworkChoices, Awaited, CastMember, Date, Details,
     ExploreList, HookAction, HookEvent, HookFailure, HookPreview, HookState, Image,
     InstanceChoices, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest,
-    List, MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, Marks, MatchState, NotYet, PictureId, PlaceId,
-    PlaceInfo, PlaceSetting, QualityProfile, RatingSource, Ratings, Recording, RequestError,
-    RequestOutcome, RootFolder, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowEpisodes, ShowId,
-    Sort, Title, TitleState, UserState, Window, start_at,
+    List, MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, Marks, MarksLost, MatchState, NotYet, PictureId,
+    PlaceId, PlaceInfo, PlaceSetting, QualityProfile, RatingSource, Ratings, Recording,
+    RequestError, RequestOutcome, RootFolder, Row, SAVE_EVERY, ScanCounts, Score, Season,
+    ShowEpisodes, ShowId, Sort, StoreHealth, StoreRepair, Title, TitleState, UserState, Window,
+    start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -201,6 +202,8 @@ pub struct FakeLibrary {
     /// `player.up_next` and `player.skip_intro`: what an episode's marks have
     /// ([`FakeLibrary::set_marked`]).
     marked: (bool, bool),
+    /// What `CheckStore` finds ([`FakeLibrary::set_store_health`]).
+    health: StoreHealth,
 }
 
 /// The title sequence of every fake episode, from its start to its end.
@@ -674,6 +677,7 @@ impl FakeLibrary {
             held_lists: Vec::new(),
             today: TODAY,
             awaited: None,
+            health: StoreHealth::Sound,
             rated: true,
             search_held: false,
             searching: None,
@@ -925,6 +929,30 @@ impl FakeLibrary {
     /// the one watched last, saying so ([`Details::awaited`]).
     pub fn set_awaited(&mut self, awaited: Option<Awaited>) {
         self.awaited = awaited;
+    }
+
+    /// What a check of the database finds from now on (sound at first; a repair makes it so).
+    pub fn set_store_health(&mut self, health: StoreHealth) {
+        self.health = health;
+    }
+
+    /// `RepairStore` answered as the core does, the program's restart between the two left
+    /// out: [`LibraryEvent::StoreRepairing`], then [`LibraryEvent::StoreRepaired`].
+    fn repair_store(&mut self) -> Vec<CoreEvent> {
+        let repair = match std::mem::replace(&mut self.health, StoreHealth::Sound) {
+            StoreHealth::Sound => StoreRepair::default(),
+            StoreHealth::Damaged { marks } => StoreRepair {
+                refetched: 41,
+                marks_lost: MarksLost::Files(if marks { 0 } else { 2 }),
+            },
+        };
+        vec![
+            LibraryEvent::StoreRepairing.into(),
+            LibraryEvent::StoreRepaired {
+                repair: Some(repair),
+            }
+            .into(),
+        ]
     }
 
     /// Whether ratings were fetched: if not (as with no MDBList key), "Top of the year" and
@@ -1503,6 +1531,13 @@ impl FakeLibrary {
             // every item's artwork back to its default at once (the core fetches it again,
             // its items changed as each title comes), then every row and list changed
             LibraryRequest::ResetArtwork => self.reset_artwork(),
+            LibraryRequest::CheckStore => vec![
+                LibraryEvent::StoreChecked {
+                    health: self.health,
+                }
+                .into(),
+            ],
+            LibraryRequest::RepairStore => self.repair_store(),
             LibraryRequest::Remove { item } if *item == show_item() => {
                 if !self.has_show() {
                     return refused(LibraryError::NoSuchItem);

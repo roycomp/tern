@@ -3993,3 +3993,52 @@ fn top_rated_s_films_open_their_hero_with_the_cross_fade() {
     assert_eq!((run.v.morph_way, run.v.slide_way), (None, None));
     assert!(run.v.turn.value < 0.5, "a cross-fade");
 }
+
+#[test]
+fn the_database_s_check_and_repair_are_said_whole() {
+    use crate::store;
+    use tern_api::library::{LibraryError, MarksLost, StoreRepair};
+    let f = fonts();
+    // the line under the rows: one line, else smaller on two; the row's label on its one
+    let room = settings_pane::LIST_W - 40.0;
+    let whole = |note: &str| {
+        let lines = f.wrap(Face::Small, note, room, 2);
+        assert!(
+            f.measure(Face::Body, note) <= room || lines.join(" ") == note,
+            "{note} is cut"
+        );
+    };
+    for note in [
+        store::CHECK_NOTE,
+        store::CHECKING_NOTE,
+        store::SOUND_NOTE,
+        store::DAMAGED_NOTE,
+        store::MARKS_NOTE,
+        store::REPAIRING_NOTE,
+    ] {
+        whole(note);
+    }
+    let mut s = store::StoreCheck::default();
+    s.ok(false);
+    s.refused(LibraryError::Busy);
+    whole(&s.row().1);
+    for label in [store::CHECK, store::REPAIR, store::SURE] {
+        assert!(f.measure(Face::Body, label) <= room - 60.0, "{label}");
+    }
+    // the message on Home: one line
+    for lost in [
+        None,
+        Some(MarksLost::Files(0)),
+        Some(MarksLost::Files(1)),
+        Some(MarksLost::Files(98_765)),
+        Some(MarksLost::Some),
+        Some(MarksLost::All),
+        Some(MarksLost::Anew),
+    ] {
+        let said = store::repaired(lost.map(|marks_lost| StoreRepair {
+            refetched: 0,
+            marks_lost,
+        }));
+        assert_eq!(f.fit(Face::Body, &said, TOAST_WORDS), said);
+    }
+}

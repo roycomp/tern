@@ -53,7 +53,7 @@ use tern_api::subtitles::SubtitlesRequest;
 use tern_api::ui::{Next, Start};
 use tern_api::{CoreEvent, Request};
 
-use tern_api::library::MatchProgress;
+use tern_api::library::{MarksLost, MatchProgress};
 
 use crate::folders::Folders;
 use crate::frost::{self, Frost};
@@ -705,6 +705,36 @@ impl Front {
                 ));
                 let actions = self.home.artwork_reset(titles, now);
                 self.act(actions);
+            }
+            Update::StoreChecked(health) => {
+                self.say(match health {
+                    tern_api::library::StoreHealth::Sound => "library: database checked, sound",
+                    tern_api::library::StoreHealth::Damaged { marks: true } => {
+                        "library: database checked, damaged, the marks whole"
+                    }
+                    tern_api::library::StoreHealth::Damaged { marks: false } => {
+                        "library: database checked, damaged, the marks too"
+                    }
+                });
+                self.home.settings.store.checked(health);
+            }
+            Update::StoreRepairing => {
+                self.say("library: database repair asked, the program restarts");
+                self.home.settings.store.repairing();
+            }
+            Update::StoreRepaired(repair) => {
+                self.say(&match repair {
+                    None => "library: database not repaired, left as it was".to_string(),
+                    Some(r) if r.marks_lost == MarksLost::Anew => {
+                        "library: database not readable, a new one started".to_string()
+                    }
+                    Some(r) => format!(
+                        "library: database repaired, {} entries to fetch again, marks lost: \
+                         {:?}",
+                        r.refetched, r.marks_lost
+                    ),
+                });
+                self.home.store_repaired(repair, now);
             }
             Update::Playing { session, item } => {
                 let (changed, actions) = self.home.library_playing(session, &item);

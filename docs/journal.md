@@ -3866,3 +3866,40 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
 - `pi.sh update --later`: the gate and the checked copy, no reboot, the copy held to 5 MB/s
   (`docs/workflows/build.md`).
 - Checks: `tern-home-ui` 678 passed, the gate's 38, clippy and fmt clean, target-check.
+
+## 2026-12-30 — `371af96` waiting on the box
+
+- Built and copied with `pi.sh update --later` at the user's word (gate 17 of 17, sha256 equal);
+  not rebooted: the user restarts it. Check the box after that.
+
+## 2026-12-30 — The library database repaired on the box
+
+- After the restart onto `371af96` Tern logged "database disk image is malformed" at each
+  matching: two pages held garbage, a leaf of `pictures` and one of its index
+  `pictures_by_use`; every other table read whole. The card's own copy was the same as the
+  cached one, so the damage was written; the card had stalled three times that evening
+  ("Card stuck being busy"). The cause isn't proven, nor that the update's copy to the card
+  minutes before had no part in it.
+- Repaired on the PC from a copy taken with Tern stopped (the user's word), put back, the
+  damaged one kept as `library.sqlite.damaged-20261230`: the 41 lost rows came back by the
+  table's UNIQUE index, 7 with their file; integrity and references ok, the marks the same.
+- The setup wizard showed at that restart because it had been opened from Settings and not
+  finished (`setup.done` off), as designed; no setting was lost.
+
+## 2026-12-30 — Check and repair the library database, in Settings
+
+- Settings, Media, Library, last row: "Check the library database" (`CheckStore`, changes
+  nothing); damaged, it becomes "Repair the library database" (`RepairStore`, OK twice): the
+  program restarts (exit 6) and the library's worker repairs before anything opens the
+  database (`tern-library`'s `store::repair`: a new file from Tern's own schema, rows read past
+  bad pages, lost pictures, files and places made again from their indexes, taken only when it
+  passes the check; the old one kept as `library.sqlite.damaged`; each power cut resumed or
+  left as it was). `StoreRepaired` then says on Home how it went.
+- Found by spoiling 150 copies by chance before the commit: SQLite says "out of memory" for a
+  garbage row of an absurd size (now damage: 5 of the 150 weren't repaired, now all are), and
+  marks that can't be counted were told as 1 (now `MarksLost`: a number, some, all, or a new
+  database). A test of 60 such runs stays in the suite.
+- On a copy of the box's damaged file: 39 rows made again, no mark lost, integrity ok, 0.23 s
+  in a debug build here. (The repair by hand said 41: it also made again the two rows beside
+  the bad page.) Not run on the box yet.
+- Checks: every crate's tests (2,306 passed), clippy, fmt, target-check.

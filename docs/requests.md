@@ -1150,3 +1150,9 @@ second. same applies to the skip intro popup." Then:
 Asked whether OK on a film in Movies' Continue should go to the hero first, as TV's does: "yes.
 then build from main and push to the pi but dont reboot it yet as im using it. i will just
 reboot it later to apply the update."
+
+## 2026-12-30 — The library database: repair it, and a check and repair in Settings
+
+After a restart the library's database had two damaged pages (its list of pictures). "yes, repair
+it and replace it on the pi. build in a check and repair database function into tern in the
+settings."

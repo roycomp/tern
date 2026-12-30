@@ -1521,6 +1521,120 @@ fn reset_artwork_is_asked_by_ok_twice_and_its_answer_or_refusal_is_said() {
 }
 
 #[test]
+fn the_database_s_check_and_repair_are_asked_kept_while_settings_is_open_and_their_end_is_said() {
+    use crate::settings::RowId;
+    use crate::store::{CHECK, CHECKING, REPAIR};
+    use tern_api::library::{StoreHealth, StoreRepair};
+    let damaged = StoreHealth::Damaged { marks: true };
+    let mut h = home_with(4, 0);
+    // into Settings, onto the row (from anywhere on Home)
+    let to_row = |h: &mut Home| {
+        if h.focus != Focus::Bar(Item::Settings) {
+            press(h, &[Key::Up]);
+        }
+        while h.focus != Focus::Bar(Item::Settings) {
+            press(h, &[Key::Right]);
+        }
+        press(h, &[Key::Select]);
+        assert_eq!(h.overlay, Some(Overlay::Settings));
+        let media = h
+            .settings
+            .sections()
+            .iter()
+            .position(|s| s.name == "Media")
+            .expect("Media");
+        while h.settings.section < media {
+            press(h, &[Key::Down]);
+        }
+        press(h, &[Key::Right]);
+        let live = h.frost_now();
+        for _ in 0..100 {
+            if h.settings.rows(live).get(h.settings.row).map(|r| &r.id) == Some(&RowId::Store) {
+                return;
+            }
+            press(h, &[Key::Down]);
+        }
+        panic!("no row for the database");
+    };
+    let row = |h: &Home| {
+        let rows = h.settings.rows(h.frost_now());
+        let label = rows.get(h.settings.row).map(|r| r.label.clone());
+        (label.unwrap_or_default(), h.settings.note(&rows))
+    };
+    to_row(&mut h);
+    let check = vec![Action::Library(LibraryRequest::CheckStore)];
+    assert_eq!(press(&mut h, &[Key::Select]), check, "at once");
+    assert!(press(&mut h, &[Key::Select]).is_empty(), "once");
+    h.library_refused(&LibraryRequest::CheckStore, LibraryError::Busy, NOW);
+    assert_eq!(
+        row(&h),
+        (
+            CHECK.to_string(),
+            "The database couldn't be checked: something is playing or Tern is busy, try again \
+             in a moment"
+                .to_string()
+        )
+    );
+    assert!(h.toast.is_none(), "said under the rows");
+    // Settings left while it runs: the answer is there as it opens again
+    assert_eq!(press(&mut h, &[Key::Select]), check);
+    press(&mut h, &[Key::Back, Key::Back]);
+    assert_eq!(h.overlay, None);
+    to_row(&mut h);
+    assert_eq!(row(&h).0, CHECKING);
+    press(&mut h, &[Key::Back, Key::Back]);
+    h.settings.store.checked(damaged);
+    to_row(&mut h);
+    assert_eq!(row(&h).0, REPAIR);
+    // seen, and Settings closed: forgotten
+    press(&mut h, &[Key::Back, Key::Back]);
+    to_row(&mut h);
+    assert_eq!(row(&h).0, CHECK);
+    // another section and back: kept
+    press(&mut h, &[Key::Select]);
+    h.settings.store.checked(damaged);
+    press(&mut h, &[Key::Back, Key::Up, Key::Down, Key::Right]);
+    assert!(
+        h.settings
+            .rows(h.frost_now())
+            .iter()
+            .any(|r| r.label == REPAIR)
+    );
+    press(&mut h, &[Key::Back, Key::Back]);
+    to_row(&mut h);
+    press(&mut h, &[Key::Select]);
+    h.settings.store.checked(damaged);
+    assert!(press(&mut h, &[Key::Select]).is_empty(), "OK once");
+    assert_eq!(
+        press(&mut h, &[Key::Select]),
+        vec![Action::Library(LibraryRequest::RepairStore)]
+    );
+    h.library_refused(&LibraryRequest::RepairStore, LibraryError::Backlog, NOW);
+    assert_eq!(
+        row(&h),
+        (
+            REPAIR.to_string(),
+            "The database couldn't be repaired: Tern is busy, try again in a moment".to_string()
+        )
+    );
+    // the program started next, on a fresh Home: said there, longer than a common message
+    let mut h = home_with(4, 0);
+    let toast = |h: &Home| h.toast.as_ref().map(|t| t.text.clone());
+    h.store_repaired(Some(StoreRepair::default()), NOW);
+    assert_eq!(h.overlay, None);
+    assert_eq!(toast(&h).as_deref(), Some("Library database repaired"));
+    h.tick(NOW + TOAST_FOR);
+    assert!(h.toast.is_some());
+    h.tick(NOW + REPAIRED_FOR);
+    assert!(h.toast.is_none());
+    h.store_repaired(None, NOW);
+    assert_eq!(
+        toast(&h).as_deref(),
+        Some("The library database couldn't be repaired. Nothing was changed.")
+    );
+}
+
+#[test]
 fn a_shows_item_played_names_the_episode_the_core_chose() {
     use tern_api::fake::FakeCore;
     use tern_api::library::Title;

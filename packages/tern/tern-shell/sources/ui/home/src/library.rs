@@ -26,7 +26,8 @@ use tern_api::library::{
     ArrApp, ArrSeason, Arrival, Details, Explore, ExploreError, ExploreList, FileInfo, HookAction,
     HookFailure, HookPreview, InstanceChoices, Item, ItemId, Kind, LibraryError, LibraryEvent,
     LibraryRequest, List, MatchProgress, QueryId, RequestError, RequestOutcome, Row, ScanCounts,
-    SearchQuery, SearchResults, SeasonPick, ShowEpisodes, ShowId, Sort, TitleState, Window,
+    SearchQuery, SearchResults, SeasonPick, ShowEpisodes, ShowId, Sort, StoreHealth, StoreRepair,
+    TitleState, Window,
 };
 
 use crate::requests::{HookAsk, Statuses};
@@ -125,6 +126,8 @@ impl Asked {
             | LibraryRequest::SetSeasonWatched { .. }
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::ResetArtwork
+            | LibraryRequest::CheckStore
+            | LibraryRequest::RepairStore
             | LibraryRequest::Search { .. } => None,
             // kept apart, each answered once: `Library::ask_request`, `Library::ask_arr_status`,
             // `Library::ask_hook`, `Library::ask_arr_state`, `Library::ask_choices`
@@ -205,6 +208,12 @@ pub enum Update {
         titles: u32,
         pictures: u32,
     },
+    /// What the check of the library's database found (Settings).
+    StoreChecked(StoreHealth),
+    /// The database is being repaired: the program restarts in a moment.
+    StoreRepairing,
+    /// How the repair at this start of the program went; none: it couldn't be done.
+    StoreRepaired(Option<StoreRepair>),
     /// The item a library Play plays (a show's: the episode the core chose).
     Playing {
         session: tern_api::playback::SessionId,
@@ -783,6 +792,8 @@ impl Library {
                         | LibraryRequest::SetSeasonWatched { .. }
                         | LibraryRequest::RemoveSeason { .. }
                         | LibraryRequest::ResetArtwork
+                        | LibraryRequest::CheckStore
+                        | LibraryRequest::RepairStore
                         | LibraryRequest::Search { .. } => return Vec::new(),
                         // answered above
                         LibraryRequest::RequestTitle { .. }
@@ -877,6 +888,9 @@ impl Library {
             LibraryEvent::ArtworkReset { titles, pictures } => {
                 vec![Update::ArtworkReset { titles, pictures }]
             }
+            LibraryEvent::StoreChecked { health } => vec![Update::StoreChecked(health)],
+            LibraryEvent::StoreRepairing => vec![Update::StoreRepairing],
+            LibraryEvent::StoreRepaired { repair } => vec![Update::StoreRepaired(repair)],
             LibraryEvent::Playing { session, item } => vec![Update::Playing { session, item }],
             LibraryEvent::Marks { session, marks } => vec![Update::Marks { session, marks }],
             // a season marked or removed: the show's view, if open, asks again

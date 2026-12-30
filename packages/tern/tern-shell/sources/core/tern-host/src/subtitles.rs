@@ -526,7 +526,9 @@ fn search(
 /// What the film is: as the library's store has it and TMDB matched it, else from its name and
 /// its two folders'.
 pub(crate) fn title_of(store: Option<&Path>, film: &Path) -> Title {
-    let item = store.filter(|p| p.exists()).and_then(|p| {
+    // not while it is repaired (a file opened in the program's first moments)
+    let there = |p: &&Path| p.exists() && !tern_library::store::repair::pending(p);
+    let item = store.filter(there).and_then(|p| {
         let mut lib = crate::library::open(p)?;
         let file = lib.file_at(film).ok()??;
         lib.item(file).ok()?

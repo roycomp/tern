@@ -94,6 +94,7 @@ use crate::rotation::{Rotation, mix};
 use crate::search::SearchView;
 use crate::settings::{Ask, Nav, SettingsView};
 use crate::show::ShowView;
+use crate::store::{self, StoreCheck};
 use crate::versions::{PickerAt, VersionPicker};
 
 /// The items of the top bar, left to right.
@@ -660,6 +661,9 @@ struct PlayWaits {
 
 /// How long a message shows.
 pub const TOAST_FOR: Duration = Duration::from_millis(3500);
+/// How long the message on a repair of the library's database shows: two sentences at most,
+/// that nobody waits for as the program starts.
+pub const REPAIRED_FOR: Duration = Duration::from_secs(8);
 
 pub struct Home {
     pub tab: Tab,
@@ -1273,6 +1277,13 @@ impl Home {
         }
     }
 
+    /// The program started after a repair of the library's database: how it went, said long
+    /// enough to be read.
+    pub fn store_repaired(&mut self, repair: Option<lib::StoreRepair>, now: Duration) {
+        self.settings.store = StoreCheck::default();
+        self.toast_for(&store::repaired(repair), REPAIRED_FOR, now);
+    }
+
     /// The artwork was reset (Settings' Reset artwork): said for a moment, the row as before.
     /// The rows and lists come again as the core says they changed; the items open on a
     /// screen (a film's, a series', an Explore title's, the one playing) are asked again, for
@@ -1463,6 +1474,10 @@ impl Home {
             }
             // said under Settings' rows, on the reset's row
             LibraryRequest::ResetArtwork => self.settings.reset_refused(words::refusal(refusal)),
+            // the same, on the database's row
+            LibraryRequest::CheckStore | LibraryRequest::RepairStore => {
+                self.settings.store.refused(refusal);
+            }
         }
     }
 
@@ -2107,9 +2122,13 @@ impl Home {
     }
 
     fn toast(&mut self, text: &str, now: Duration) {
+        self.toast_for(text, TOAST_FOR, now);
+    }
+
+    fn toast_for(&mut self, text: &str, long: Duration, now: Duration) {
         self.toast = Some(Toast {
             text: text.to_string(),
-            until: now + TOAST_FOR,
+            until: now + long,
         });
     }
 
@@ -2738,6 +2757,7 @@ impl Home {
             return self.wizard_moved(out.next);
         }
         if out.leave {
+            self.settings.closed();
             self.overlay = None;
             self.focus = Focus::Bar(Item::Settings);
         }
@@ -2762,6 +2782,9 @@ impl Home {
         }
         if out.reset_artwork {
             return vec![Action::Library(LibraryRequest::ResetArtwork)];
+        }
+        if let Some(r) = out.store {
+            return vec![Action::Library(r)];
         }
         if let Some((arr, ask)) = out.hook {
             return vec![Action::Hook(arr, ask)];

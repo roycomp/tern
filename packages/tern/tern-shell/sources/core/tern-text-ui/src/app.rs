@@ -431,6 +431,8 @@ impl App {
                 | LibraryRequest::Artwork { .. }
                 | LibraryRequest::SetArtwork { .. }
                 | LibraryRequest::ResetArtwork
+                | LibraryRequest::CheckStore
+                | LibraryRequest::RepairStore
                 | LibraryRequest::Scan
                 | LibraryRequest::Places { .. }
                 | LibraryRequest::SetPlace { .. }

@@ -15,6 +15,7 @@ use tern_library::explore;
 use tern_library::recognise::{self, PlaceKind, Recognised};
 use tern_library::store::meta::{self, GroupId, MatchCode, ShowEntry, TitleKind, TitleMeta};
 use tern_library::store::ratings::{ExploreRow, InLibrary, RatingsRecord, ScoreRecord};
+use tern_library::store::repair::{Health, MarksLost, Repair};
 use tern_library::store::{self, FileId, Order, PlaceId, PlaceSummary};
 
 /// A show's item id: this bit and its group's id (a file's id never has it).
@@ -186,6 +187,27 @@ pub(crate) fn error(e: &store::Error) -> LibraryError {
         store::Error::Refused { .. }
         | store::Error::NotOurs { .. }
         | store::Error::TooNew { .. } => LibraryError::NoLibrary,
+    }
+}
+
+/// What a check of the store found.
+pub(crate) fn health(h: Health) -> api::StoreHealth {
+    match h {
+        Health::Sound => api::StoreHealth::Sound,
+        Health::Damaged { marks } => api::StoreHealth::Damaged { marks },
+    }
+}
+
+/// What a repair of it did.
+pub(crate) fn repair(r: Repair) -> api::StoreRepair {
+    api::StoreRepair {
+        refetched: r.refetched,
+        marks_lost: match r.marks_lost {
+            MarksLost::Files(n) => api::MarksLost::Files(n),
+            MarksLost::Some => api::MarksLost::Some,
+            MarksLost::All => api::MarksLost::All,
+            MarksLost::Anew => api::MarksLost::Anew,
+        },
     }
 }
 
