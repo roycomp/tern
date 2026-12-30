@@ -148,7 +148,10 @@ This replaces what the two sections below say where they differ; it is not built
   whole width as it does alone, with a small left arrow by its title; Left from its first
   tile, or Back, returns to Continue. Nothing in progress: Recently added alone.
 - **TV shows only series:** every TV tile is the series' poster, never an episode's
-  still. Recently added lists a series once (by its newest episode). **Continue** is in
+  still. Recently added lists a series once (by its newest episode), and not at all while it
+  is in Continue (the user, 2026-12-30: never twice; its episodes are at Details, Episodes).
+  Played from Recently added, it goes to Continue and the hero and the focus go with it; with
+  every series in progress the hero picks from Continue. **Continue** is in
   recently-watched order, one tile per series: the episode in progress (with its progress
   bar), or the next episode after the last one watched; a small `S01E02` tag sits at the
   foot of the poster. OK plays that episode.
@@ -754,7 +757,8 @@ a list's dark glass (0.92) with the light lens of a focused control over it and 
 - **The end:** a file played to its end goes on to the next episode, whether or not the card
   was seen. Put away, it goes Home, as it does with no next episode and after any other end. A
   next episode the core can't play goes Home with the message a refused play has.
-- **Keys:** OK is the offer's, and **Back** puts it away until the file is played again (it
+- **Keys:** OK is the offer's (the card's only once it has been up for 0.5 s, each time it comes
+  up; before that OK pauses, as with no card: the user, 2026-12-30), and **Back** puts it away until the file is played again (it
   doesn't stop the file; the next Back does). Every other key keeps its meaning. The overlay, a
   list, the facts, the subtitles' panel and a pause hide the offer, and OK means there what it
   means there; it comes back after. Skipping back before the mark hides it and it comes again when
@@ -1036,8 +1040,13 @@ Settings pane's glass and corner, 80 px from the top, Home and its bars faded ou
 scrim), the step's title at its top left in the title face, "Back goes a step back" small at
 its top right; the step's words under the title; its buttons as capsules in a column (a
 second line under the word where it says more), the lens gliding over them as in the
-source editor; the content of a new step comes in with a short fade. Remote first: Up/Down
-(and Left/Right) move, OK presses, Back goes one step back everywhere (at Welcome on the
+source editor. **One pane for the whole wizard** (the user, 2026-12-30): it stands still at
+its full opacity from the first step to the last, its parts on the TV too, over one scrim
+(0.55 of black), Home's page and bars out throughout; only what is on it changes. A new
+step's title is there at once, its content comes in with a short fade, the old step's is gone
+at once. A turn draws the one pane's glass, whose blur is kept, and captures at most the
+focused lens's again in a frame. It fades in over Home or Settings; at the end it goes at
+once and Home or Settings fades in. Remote first: Up/Down (and Left/Right) move, OK presses, Back goes one step back everywhere (at Welcome on the
 first start it does nothing; opened from Settings it returns there). The steps:
 
 1. **Welcome to Tern**: what is set and that every part can be skipped; **Begin**.
@@ -1068,12 +1077,15 @@ first start it does nothing; opened from Settings it returns there). The steps:
    shows in Settings whether it is connected."). Its one button is **Done** (**Open the page
    again** before it once the page closed); Done and Back end the session and return to the
    rows, the focus where it was. No other step, and `setup.done` stays as it is.
-4. **On the TV**: Settings' own pane with its rows, scoped to one part at a time: **Media
+4. **On the TV**: Settings' column and rows on the wizard's pane (44 px higher than in
+   Settings, the titles on the line of the other steps'), scoped to one part at a time: **Media
    sources** (the list, its editor, Add a source, Browse), **TMDB and MDBList** (the two key
    rows of Media > Library only), **Radarr and Sonarr** (the whole section, status rows and
    Tern's entry included). The pane's title reads "Set up Tern"; its column lists the parts
    and SSH, this one chosen (those before it in white, those after dimmed), the focus in the
-   rows; no Inactive rows. The last row is **Skip** ("Skips this part: it can be set later in
+   rows; no Inactive rows. From part to part the column stays and the rows, their title and the
+   line under them come in with the fade. A source's Browse covers the wizard with the folder
+   browser until it closes. The last row is **Skip** ("Skips this part: it can be set later in
    Settings") or, once something of the part is set, **Next**, its value naming the part
    after it ("Then: Radarr and Sonarr"). Back (from the rows, not from a list, the keyboard
    or an editor, which close first) goes a part back; Left does nothing.
@@ -1286,49 +1298,18 @@ been over for the moment the rest waits for (200 ms), never while a file plays, 
 a rest where no turn can begin (two quarter-size pictures, 2.8 MB). `ui/home/src/once.rs`,
 `render.rs` ("A pane's turn"), `front.rs`.
 
-### The setup wizard's turns: candidates (2026-12-20)
+### A candidate: `parts` (2026-12-20)
 
-How the wizard and Settings' pane turn into each other today (what ships, and what the
-candidates keep): Continue on the TV takes the wizard's own pane away at once and Settings'
-pane rises in at its opacity `s` over its scrim (0.45 of black at `s`); Home's page shows
-beneath at `(1 - s)(1 - w)` (`w` the wizard's own opacity, falling as `s` rises), up to a
-quarter mid-turn, and its bars at `1 - max(w, s)`, up to a half. The way back (Back from
-the TV's first part, on to SSH from its last) draws Settings' pane going and the wizard's
-own coming, both, over the same flash of Home and its bars (which come in at once and fade).
+Off in what ships (`AUDIT_CANDIDATE`), to be measured on the box:
 
-On the Pi 5 the way onto the TV took 21.9 ms of GPU at worst (22 frames of 51 over a
-flip; 1080p SDR, round 3): per frame of the turn the pane's capture (what is beneath it
-drawn again and blurred, about 4.5 ms with the small ones), the scrim (a screen of fill,
-about 3.3), the pane's glass (0.73 of a screen, about 8.4), its shadow, Home's faded
-layers and the rows. The way back draws two of each (about twice the fill; never measured
-on the box before round 5's audit).
-
-Two candidates, off in what ships (`AUDIT_CANDIDATE`), to be measured on the box:
-
-- **`once-wizard`**: these turns drawn as Settings' own is (above). What lies beneath Settings' pane is one layer
-  over another at two opacities (the page at its share, the bars at theirs), so its blur
-  is a bilinear mix of four pictures made ahead while nothing moves: the ground alone
-  (not made where it is the generated background, which is black), with the bars, with the
-  page, with both. They are made while the wizard shows (one a turn of the loop; the
-  page's pictures are asked for then, though the page is hidden). On the build machine the
-  frames of the way onto the TV differ from today's inside the pane's glass only, by 2 of
-  255 at most; the way back's by 3 (its Settings pane is laid from the mix, the wizard's own
-  pane is drawn as today). Pictures: docs/logs/2026-12-20-wizard-turn/ (local).
 - **`parts`**: any box-like glass's flat inside drawn by the small program in every frame,
   its rim by the glass's, from the shape's own vertices under scissors: the same
   arithmetic, 1 of 255 apart in a few pixels a frame on the build machine's driver.
 
-`ui/home/src/once.rs` (`Picture`), `render.rs` (`lay_turn`, `glass_in_parts`), `layout.rs`.
+`ui/home/src/candidate.rs`, `render.rs` (`glass_in_parts`).
 
 ## Open, for the user
 
-- **The wizard's turns onto Settings' pane and back** (2026-12-20): the wizard's pane
-  vanishes at once and Settings' rises in over a dim flash of Home's page (up to a
-  quarter) and its bars (up to a half; on the way back they come in at once and fade).
-  One pane that stays, its content changing as the wizard's own steps do (the scrim going
-  from 0.55 to 0.45), would look calmer and cost what a step does (about 4 ms of the Pi 5's
-  GPU a frame, where the way onto the TV takes 22 and the way back about twice that): to
-  choose.
 - **Hero:** ten titles back; its time is now a setting (8 s by default; the design said
   about 5 s): the default to confirm. Behind the full list and a show the background is the
   generated one (the full list) or the show's backdrop.

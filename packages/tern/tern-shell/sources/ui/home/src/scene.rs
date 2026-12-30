@@ -275,10 +275,6 @@ pub struct Turn {
     pub over: Vec<Layer>,
     /// Where the pane's glass is at any point of the turn: x, y, width, height.
     pub area: [f32; 4],
-    /// Whether what stays over the page fades too in this turn, at a share of its own
-    /// ([`Turning::over`]; the setup wizard's turns): what is beneath the pane is then a
-    /// mix of four pictures, with and without the page, with and without what is over it.
-    pub over_fades: bool,
     /// While it turns: where it is.
     pub now: Option<Turning>,
 }
@@ -290,12 +286,9 @@ pub struct Turning {
     /// pane's (its first glass is the pane).
     pub scrim: usize,
     pub pane: usize,
-    /// How far: 0 the pane away, 1 there.
+    /// How far: 0 the pane away, 1 there. The page shows at `1 - s` of its opacity, what
+    /// stays over it whole.
     pub s: f32,
-    /// What of its opacity the page shows at (Settings' own turn: `1 - s`), and what stays
-    /// over it (1 but where [`Turn::over_fades`]).
-    pub page: f32,
-    pub over: f32,
 }
 
 impl Scene {

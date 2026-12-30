@@ -32,7 +32,8 @@
 //! - **Back** closes a list, then the facts, then the overlay; with nothing up (the bar or
 //!   not) it stops the file and Home is back where it was. Stop stops at once.
 //! - **An episode's offers** ([`upnext`]): the button that skips its title sequence and the
-//!   card of the episode after it. OK and Back are theirs while one shows; an episode played
+//!   card of the episode after it. OK and Back are theirs while one shows (OK the card's only
+//!   once it has been up for half a second); an episode played
 //!   to its end goes on to the next one, unless the card was put away.
 //!
 //! Choosing applies through the core (`tern_api::playback`), and what shows follows its
@@ -567,9 +568,10 @@ impl Player {
         if repeat && !held_acts(key) {
             return Out::default();
         }
-        // what is offered over the video has the focus: OK and Back are its own
+        // what is offered over the video has the focus: OK (once the card has been up for a
+        // moment) and Back are its own
         if let Some(offer) = self.offer(now) {
-            if key == Key::Select {
+            if key == Key::Select && self.takes_ok(offer, now) {
                 return self.take_offer(offer, now);
             }
             if matches!(key, Key::Back | Key::Exit) {

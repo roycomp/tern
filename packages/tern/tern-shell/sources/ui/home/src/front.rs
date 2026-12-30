@@ -1397,13 +1397,6 @@ impl Front {
         self.pictures.ahead(&[]);
     }
 
-    /// Lays out for these candidates from here on (the audit's and the tests').
-    #[cfg(test)]
-    pub(crate) fn set_candidate(&mut self, c: crate::candidate::Candidate) {
-        self.view.once_wizard = c.once_wizard;
-        self.dirty = true;
-    }
-
     /// With nothing to draw and no frame on its way: one more thing made ready for a
     /// pane's turn over the frame that shows (`Painter::turn_ahead`), until there is none.
     fn turn_ahead(&mut self) {
@@ -1602,7 +1595,7 @@ impl Front {
         }
         self.turn_rest = false;
         if let Some(t) = scene.turn.as_mut().filter(|t| t.now.is_some()) {
-            let moving = !self.view.settings.settled() || !self.view.wiz.shown.settled();
+            let moving = !self.view.settings.settled();
             if moving || self.turn_moved {
                 self.turn_rest = !moving;
             } else {

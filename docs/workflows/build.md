@@ -367,7 +367,7 @@ TERN_AUDIT=yes make image
   ```
   MESA_SHADER_CACHE_DISABLE=true \
     /usr/bin/tern-home-audit audit::timings --exact --ignored --nocapture --test-threads=1
-  MESA_SHADER_CACHE_DISABLE=true AUDIT_CANDIDATE=<once-wizard|parts|once-wizard+parts> \
+  MESA_SHADER_CACHE_DISABLE=true AUDIT_CANDIDATE=parts \
     /usr/bin/tern-home-audit audit::compare --exact --ignored --nocapture --test-threads=1
   ```
 - **Before and after on the Pi:** `TERN_AUDIT_BEFORE=<absolute path>` adds an earlier commit's

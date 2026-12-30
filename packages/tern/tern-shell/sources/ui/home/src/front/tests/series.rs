@@ -18,6 +18,11 @@ fn on_recently_added() -> (Rig, Item) {
     r.key(Key::Up);
     r.key(Key::Right);
     r.rest();
+    // the fake's one show is in progress, so in Continue alone: as if it weren't
+    let none = Ok(Vec::new());
+    r.front
+        .home
+        .rows_answered(Kind::Shows, LibRow::Continue, none);
     let row = |r: &Rig| {
         let rows = &r.front.home.shown().expect("the shelf").rows;
         let row = rows.iter().position(|w| w.which == LibRow::RecentlyAdded);

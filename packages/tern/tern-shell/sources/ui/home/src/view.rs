@@ -373,12 +373,14 @@ impl SetSprings {
     }
 }
 
-/// The wizard's springs: shown (0 to 1, its own steps; its parts on the TV are Settings'),
-/// the step coming in (0 to 1, at each change of step), the buttons' lens (the focused
-/// one's index), the password's keyboard's lens (its first column, row and width).
+/// The wizard's springs: shown (0 to 1, its parts on the TV too), the step coming in (0 to 1,
+/// at each change of step), the column of its parts on the TV (0 to 1, with the first of them
+/// that shows; it stays from part to part), the buttons' lens (the focused one's index), the
+/// password's keyboard's lens (its first column, row and width).
 pub struct WizSprings {
     pub shown: Spring,
     pub step_in: Spring,
+    pub parts: Spring,
     pub lens: Spring,
     pub kb_col: Spring,
     pub kb_row: Spring,
@@ -392,6 +394,7 @@ impl WizSprings {
         WizSprings {
             shown: Spring::new(0.0, speed::FADE),
             step_in: Spring::new(1.0, speed::FADE),
+            parts: Spring::new(1.0, speed::FADE),
             lens: Spring::new(0.0, speed::MOVE),
             kb_col: Spring::new(0.0, speed::MOVE),
             kb_row: Spring::new(0.0, speed::MOVE),
@@ -400,10 +403,11 @@ impl WizSprings {
         }
     }
 
-    fn all_mut(&mut self) -> [&mut Spring; 6] {
+    fn all_mut(&mut self) -> [&mut Spring; 7] {
         [
             &mut self.shown,
             &mut self.step_in,
+            &mut self.parts,
             &mut self.lens,
             &mut self.kb_col,
             &mut self.kb_row,
@@ -411,10 +415,11 @@ impl WizSprings {
         ]
     }
 
-    fn all(&self) -> [&Spring; 6] {
+    fn all(&self) -> [&Spring; 7] {
         [
             &self.shown,
             &self.step_in,
+            &self.parts,
             &self.lens,
             &self.kb_col,
             &self.kb_row,
@@ -422,17 +427,23 @@ impl WizSprings {
         ]
     }
 
-    fn sync(&mut self, home: &Home) {
-        let w = home.wizard.as_ref().filter(|w| !w.on_tv());
-        target(&mut self.shown, w.is_some());
-        let Some(w) = w else {
+    /// The targets for the wizard as it is now. Whether a part on the TV just came on
+    /// (Settings' rows are then others, on the wizard's pane).
+    fn sync(&mut self, home: &Home) -> bool {
+        target(&mut self.shown, home.wizard_shows());
+        let Some(w) = &home.wizard else {
             self.step = None;
-            return;
+            return false;
         };
+        let new = self.step != Some(w.step);
         let (col, kw) = w.entry.as_ref().map_or((0, 1), |e| e.kb.focus_span());
         let row = w.entry.as_ref().map_or(0, |e| e.kb.row);
-        if self.step != Some(w.step) {
+        if new {
             // a new step: its content comes in, the lenses on their places at once
+            if w.on_tv() && !matches!(self.step, Some(crate::wizard::Step::Tv(_))) {
+                self.parts.snap(0.0);
+                self.parts.to(1.0);
+            }
             self.step = Some(w.step);
             self.step_in.snap(0.0);
             self.step_in.to(1.0);
@@ -445,6 +456,7 @@ impl WizSprings {
         self.kb_col.to(f32::from(col));
         self.kb_row.to(row as f32);
         self.kb_w.to(f32::from(kw));
+        new && w.on_tv()
     }
 }
 
@@ -686,9 +698,6 @@ pub struct View {
     pub tiles: HashMap<TileId, Spring>,
     pub menu: Spring,
     pub settings: Spring,
-    /// The candidate `once-wizard` (`crate::candidate`): the layout says where Settings'
-    /// pane turns under the setup wizard too (`scene::Turn`). Off in what ships.
-    pub once_wizard: bool,
     pub toast: Spring,
     /// The arrival notice shown (1) or not (0), and its words, kept while it fades out.
     pub notice: Spring,
@@ -834,7 +843,6 @@ impl View {
             tiles: HashMap::new(),
             menu: Spring::new(0.0, speed::FADE),
             settings: Spring::new(0.0, speed::FADE),
-            once_wizard: false,
             toast: Spring::new(0.0, speed::FADE),
             notice: Spring::new(0.0, speed::FADE),
             notice_text: crate::arrivals::Notice {
@@ -967,6 +975,23 @@ impl View {
             .chain(self.set.all_mut())
             .chain(self.search.all_mut())
             .chain(self.wiz.all_mut());
+        for s in all {
+            s.snap(s.target);
+        }
+    }
+
+    /// The shelves' springs at their targets: under a file that plays Home isn't drawn, so what
+    /// changes there (a series begun goes to Continue, the hero and the focus with it) moves
+    /// nothing, and wakes nothing to draw over the video.
+    fn rest_shelves(&mut self) {
+        let all = self
+            .hero
+            .iter_mut()
+            .chain(&mut self.more)
+            .chain(self.rows.iter_mut().flatten())
+            .chain(self.tiles.values_mut())
+            .chain(&mut self.hero_mix)
+            .chain([&mut self.page, &mut self.peek]);
         for s in all {
             s.snap(s.target);
         }
@@ -1415,14 +1440,20 @@ impl View {
             self.peek.snap(self.peek.target);
         }
         self.search.sync(home);
-        self.wiz.sync(home);
+        let part_came = self.wiz.sync(home);
         target(&mut self.menu, menu_open);
-        let open = home.overlay == Some(Overlay::Settings);
+        // a wizard's part on the TV shows Settings' rows on the wizard's own pane: Settings'
+        // stays away
+        let on_tv = home.wizard.as_ref().is_some_and(|w| w.on_tv());
+        let open = home.overlay == Some(Overlay::Settings) && !on_tv;
         let was_closed = self.settings.target == 0.0 && self.settings.value <= 0.01;
         target(&mut self.settings, open);
-        if open || self.settings.value > 0.01 {
+        if on_tv {
+            self.settings.snap(0.0);
+        }
+        if open || on_tv || self.settings.value > 0.01 {
             self.set.sync(home);
-            if open && was_closed {
+            if (open && was_closed) || part_came {
                 // Settings opens where it is, nothing gliding into place
                 for s in self.set.all_mut() {
                     s.snap(s.target);
@@ -1498,6 +1529,9 @@ impl View {
                 self.more_shown.snap(0.0);
                 self.more_focus.snap(0.0);
             }
+        }
+        if screen == Screen::Player {
+            self.rest_shelves();
         }
     }
 

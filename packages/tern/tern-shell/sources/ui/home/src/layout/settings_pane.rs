@@ -890,17 +890,12 @@ pub fn area() -> [f32; 4] {
 /// How far below its place the pane starts as it comes in.
 pub const RISE: f32 = 20.0;
 
+/// Where the title starts, over the column's words, and its baseline under the pane's top.
+pub const TITLE_X: f32 = COL_X + 20.0;
+pub const TITLE_DOWN: f32 = 84.0;
+
 /// The pane's layers at `y` (its top as it slides in), each at opacity `a`.
 pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<Layer> {
-    let s = &home.settings;
-    let live = home.frost_now();
-    let rows = s.rows(live);
-    let sections = s.sections();
-    let springs = &view.set;
-    let dy = y - PANE_Y;
-    let side = springs.side.value.clamp(0.0, 1.0);
-
-    // the pane, the titles, the column and the line under the rows
     let mut pane = Layer {
         alpha: a,
         ..Layer::new()
@@ -914,22 +909,55 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
     ));
     pane.shapes
         .push(glass(PANE_X, y, PANE_W, PANE_H, R_PANE, 0.0, TINT));
-    // a wizard's part on the TV: the wizard's title, its steps as the column (this one
-    // chosen, the rows focused), the part's name over its rows
-    let scope = s.scope;
     text(
         &mut pane,
         fonts,
         Face::Title,
-        if scope.is_some() {
-            "Set up Tern"
-        } else {
-            "Settings"
-        },
-        COL_X + 20.0,
-        y + 84.0,
+        "Settings",
+        TITLE_X,
+        y + TITLE_DOWN,
         WHITE,
     );
+    contents(fonts, home, view, y - PANE_Y, pane, 1.0, 1.0)
+}
+
+/// What `l` holds past its first `from` shapes and glyphs, at `k` of its ink.
+fn inked(l: &mut Layer, from: (usize, usize), k: f32) {
+    for s in &mut l.shapes[from.0..] {
+        s.opacity *= k;
+    }
+    for g in &mut l.glyphs[from.1..] {
+        g.color = scale(g.color, k);
+    }
+}
+
+/// What is on the pane, `dy` below its place in Settings' own: the column at `column` of its
+/// ink, the rows with their title and the line under them at `rows`. Drawn onto `pane` (its
+/// glass and its title in it already) and in layers of their own over it. A wizard's part on
+/// the TV shows the same on the wizard's pane (`super::wizard`).
+pub fn contents(
+    fonts: &Fonts,
+    home: &Home,
+    view: &View,
+    dy: f32,
+    mut pane: Layer,
+    column: f32,
+    rows_in: f32,
+) -> Vec<Layer> {
+    let y = PANE_Y + dy;
+    let a = pane.alpha * rows_in;
+    let s = &home.settings;
+    let live = home.frost_now();
+    let rows = s.rows(live);
+    let sections = s.sections();
+    let springs = &view.set;
+    let side = springs.side.value.clamp(0.0, 1.0);
+
+    // the rows' title, the column and the line under the rows. A wizard's part on the TV:
+    // the wizard's steps as the column (this one chosen, the rows focused), the part's name
+    // over its rows
+    let scope = s.scope;
+    let from = (pane.shapes.len(), pane.glyphs.len());
     let sections: Vec<crate::settings::Section> = match scope {
         Some(_) => crate::wizard::TV_STEPS
             .iter()
@@ -952,11 +980,13 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
             Face::Title,
             &name,
             LIST_X + 20.0,
-            y + 84.0,
+            y + TITLE_DOWN,
             LIST_W - 40.0,
             WHITE,
         );
     }
+    inked(&mut pane, from, rows_in);
+    let from = (pane.shapes.len(), pane.glyphs.len());
     let col_scroll = springs.col_scroll.value;
     let item_y = |i: f32| COL_TOP + dy + (i - col_scroll) * COL_PITCH;
     // the chosen section: a faint capsule; the lens over it while the column has the focus
@@ -1016,6 +1046,8 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
             ink,
         );
     }
+    inked(&mut pane, from, column);
+    let from = (pane.shapes.len(), pane.glyphs.len());
     let on_bar = home.on_bar(ListId::SetRows) || home.on_bar(ListId::SetPopup);
     let note = match s.pane {
         Pane::Rows if on_bar => BAR_NOTE.to_string(),
@@ -1053,13 +1085,21 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
         }
     }
 
+    inked(&mut pane, from, rows_in);
+
     // the scroll bars: the column's, and the rows' own unless a list, an editor or a keyboard
     // is over them
     let from = pane.shapes.len();
-    let column = column_extent(sections.len());
-    bar(&mut pane.shapes, COL_BAR.down(dy), &column, col_scroll, 0.0);
+    let sections = column_extent(sections.len());
+    bar(
+        &mut pane.shapes,
+        COL_BAR.down(dy),
+        &sections,
+        col_scroll,
+        0.0,
+    );
     for s in &mut pane.shapes[from..] {
-        s.opacity *= COL_BAR_INK;
+        s.opacity *= COL_BAR_INK * column;
     }
     let lit = view.bar(ListId::SetRows);
     let over = [springs.popup.value, springs.ed.value, springs.kb.value]
@@ -1077,7 +1117,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
             lit,
         );
         for s in &mut pane.shapes[from..] {
-            s.opacity *= 1.0 - over;
+            s.opacity *= (1.0 - over) * rows_in;
         }
     }
 

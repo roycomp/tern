@@ -27,14 +27,6 @@
 //! - the pane's glass is drawn in parts ([`parts`]): its rim by the glass's program, its
 //!   flat inside by a small one (`shaders::glass_inside_fs`).
 //!
-//! The setup wizard's turns onto Settings' pane and off it are drawn whole, and this way
-//! only for the candidate `once-wizard` (`crate::candidate`): they fade Home's bars too, at a
-//! share of their own ([`Turning::over`]). What is beneath is then one layer over another at
-//! two opacities, which is four pictures mixed bilinearly ([`Picture::share`]): the ground
-//! alone (not made where it is the generated background, black), with the bars, with the
-//! page, with both. The page's pictures are wanted while the wizard hides it, so that they
-//! are there when it is blurred ahead.
-//!
 //! The pictures are made at a rest, once a move has been over for a moment (as the still
 //! part's copy), and made again at a rest where what they hold has changed, the bars
 //! included ([`Sig`]); they are let go at a rest where no turn can begin.
@@ -63,12 +55,10 @@ pub fn region(scene: &Scene, turn: &Turn) -> Rect {
 }
 
 /// What lies beneath the pane, as a frame of its own: the ground, the page (or not) and
-/// what stays over it (or not).
-pub fn beneath(scene: &Scene, turn: &Turn, page: bool, over: bool) -> Scene {
+/// what stays over it.
+pub fn beneath(scene: &Scene, turn: &Turn, page: bool) -> Scene {
     let mut layers = if page { turn.page.clone() } else { Vec::new() };
-    if over {
-        layers.extend(turn.over.iter().cloned());
-    }
+    layers.extend(turn.over.iter().cloned());
     Scene {
         backdrop: scene.backdrop,
         background: scene.background.clone(),
@@ -127,8 +117,8 @@ pub struct Sig {
 
 /// What each blurred picture holds, by [`Picture::index`]: the frost, the area and the
 /// ground; the page as it shows with the pane away where it holds the page; and, for a
-/// rest ([`Sig::rest`]), what stays over the page where it holds that.
-pub fn sigs(scene: &Scene, turn: &Turn) -> [Sig; 4] {
+/// rest ([`Sig::rest`]), what stays over the page.
+pub fn sigs(scene: &Scene, turn: &Turn) -> [Sig; 2] {
     let mut h = DefaultHasher::new();
     scene.frost.to_bits().hash(&mut h);
     scene.blur.hash(&mut h);
@@ -143,16 +133,13 @@ pub fn sigs(scene: &Scene, turn: &Turn) -> [Sig; 4] {
         }
     };
     Picture::ALL.map(|p| {
-        let (page, over) = p.holds();
         let mut h = h.clone();
         p.index().hash(&mut h);
-        if page {
+        if p.page() {
             layers(&turn.page, &mut h);
         }
         let at_turn = h.finish();
-        if over {
-            layers(&turn.over, &mut h);
-        }
+        layers(&turn.over, &mut h);
         Sig {
             turn: at_turn,
             rest: h.finish(),
@@ -183,70 +170,31 @@ pub struct Marks {
     pub folded: bool,
     /// How far the turn is.
     pub s: f32,
-    /// The shares the page and what is over it show at ([`Turning`]), and whether what is
-    /// over the page fades too ([`Turn::over_fades`]: four pictures, else two).
-    pub page: f32,
-    pub over: f32,
-    pub fades: bool,
-    /// The ground is the generated background alone, black: its picture is not made, and
-    /// adds nothing to the mix.
-    pub black: bool,
 }
 
-/// The four pictures of what is beneath the pane, by what each holds over the ground: the
-/// ground alone, with what is over the page, with the page, with both.
+/// The two pictures of what is beneath the pane, over the ground: what stays over the page
+/// alone, and with the page beneath it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picture {
-    Ground,
-    Over,
-    Page,
-    Both,
+    Without,
+    With,
 }
 
 impl Picture {
-    pub const ALL: [Picture; 4] = [Picture::Ground, Picture::Over, Picture::Page, Picture::Both];
+    /// In the order they are made.
+    pub const ALL: [Picture; 2] = [Picture::Without, Picture::With];
 
     /// Its place in [`Picture::ALL`].
     pub fn index(self) -> usize {
         match self {
-            Picture::Ground => 0,
-            Picture::Over => 1,
-            Picture::Page => 2,
-            Picture::Both => 3,
+            Picture::Without => 0,
+            Picture::With => 1,
         }
     }
 
-    /// Whether it holds the page, and what is over it.
-    pub fn holds(self) -> (bool, bool) {
-        match self {
-            Picture::Ground => (false, false),
-            Picture::Over => (false, true),
-            Picture::Page => (true, false),
-            Picture::Both => (true, true),
-        }
-    }
-
-    /// Its share of what is beneath the pane when the page shows at `page` of its opacity
-    /// and what is over it at `over`: one layer over another at those opacities is the four
-    /// pictures mixed bilinearly (each layer's colour and coverage enter once, times its
-    /// opacity), and the blur is linear, so their blurred pictures mix the same way.
-    pub fn share(self, page: f32, over: f32) -> f32 {
-        let (p, o) = (page.clamp(0.0, 1.0), over.clamp(0.0, 1.0));
-        match self {
-            Picture::Ground => (1.0 - p) * (1.0 - o),
-            Picture::Over => (1.0 - p) * o,
-            Picture::Page => p * (1.0 - o),
-            Picture::Both => p * o,
-        }
-    }
-}
-
-/// The pictures a turn mixes: where what is over the page stays, the two that hold it.
-pub fn pictures(turn: &Turn) -> &'static [Picture] {
-    if turn.over_fades {
-        &Picture::ALL
-    } else {
-        &[Picture::Over, Picture::Both]
+    /// Whether it holds the page.
+    pub fn page(self) -> bool {
+        self == Picture::With
     }
 }
 
@@ -342,10 +290,6 @@ pub fn marks(scene: &Scene, plan: &Plan, now: Turning) -> Option<Marks> {
         under: (1.0 - cover) * dim * shade,
         folded,
         s: now.s,
-        page: now.page,
-        over: now.over,
-        fades: false,
-        black: false,
     })
 }
 

@@ -1658,8 +1658,9 @@ fn a_series_with_an_episode_in_progress_resumes_that_episode() {
     // the newest is episode 5; the core's Continue says episode 2 stopped part way
     let mut mid = episode(502, 7, 2);
     mid.state.resume = Some(Duration::from_secs(600));
-    let mut h = tv_hero(vec![episode(900, 8, 1), mid], episode(505, 7, 5));
-    assert_eq!(h.hero().map(|i| i.id), Some(ItemId(505)));
+    let mut h = tv_hero(vec![mid], episode(505, 7, 5));
+    // in progress, so its item is Continue's; it is all there is, so the hero is it
+    assert_eq!(h.hero().map(|i| i.id), Some(ItemId(502)));
     assert_eq!(
         h.hero_play().map(|(w, i)| (w, i.id)),
         Some((RESUME, ItemId(502)))
@@ -1687,6 +1688,81 @@ fn a_series_part_watched_continues_with_the_next_episode() {
     h.focus = Focus::Hero(HeroButton::Details);
     let out: Vec<Action> = h.key(Key::Play, false, NOW);
     assert_eq!(played_item(&out), Some(ItemId(503)));
+}
+
+/// The tiles of TV's joined row, what is in progress and the recently added, by their ids.
+fn tv_row(h: &Home) -> (Vec<u64>, Vec<u64>) {
+    let r = &h.content[1].rows[0];
+    let ids = |i: &[lib::Item]| i.iter().map(|i| i.id.0).collect();
+    (ids(&r.items[..r.lead]), ids(&r.items[r.lead..]))
+}
+
+/// A series in progress shows in Continue alone, whichever row is answered first, and is
+/// back among the recently added once Continue lets it go; films show in both, as ever.
+#[test]
+fn a_series_in_progress_isnt_among_the_recently_added_too() {
+    let recent = || vec![episode(505, 7, 5), episode(601, 8, 1), episode(702, 9, 2)];
+    let mut h = home_with(0, 0);
+    stock(
+        &mut h,
+        Kind::Shows,
+        vec![episode(602, 8, 2)],
+        recent(),
+        None,
+    );
+    assert_eq!(tv_row(&h), (vec![602], vec![505, 702]));
+    // the recently added first, then Continue
+    let mut h = home_with(0, 0);
+    h.rows_answered(Kind::Shows, lib::Row::RecentlyAdded, Ok(recent()));
+    assert_eq!(tv_row(&h), (vec![], vec![505, 601, 702]));
+    let on = |h: &mut Home, next| h.rows_answered(Kind::Shows, lib::Row::Continue, Ok(next));
+    on(&mut h, vec![episode(602, 8, 2), episode(703, 9, 3)]);
+    assert_eq!(tv_row(&h), (vec![602, 703], vec![505]));
+    // every one of them begun: Continue alone, and the hero one of them
+    on(
+        &mut h,
+        vec![episode(505, 7, 5), episode(602, 8, 2), episode(703, 9, 3)],
+    );
+    assert_eq!(tv_row(&h), (vec![505, 602, 703], vec![]));
+    h.tab = Tab::Tv;
+    assert!(h.hero().is_some());
+    // watched to its end, nothing to come
+    on(&mut h, vec![episode(602, 8, 2)]);
+    assert_eq!(tv_row(&h), (vec![602], vec![505, 702]));
+    // a film in progress stays among the recently added
+    let mut h = home_with(0, 0);
+    stock(&mut h, Kind::Films, films(3, 1), films(1, 5), None);
+    assert_eq!(h.content[0].rows[0].items.len(), 6);
+}
+
+/// A series played from the recently added goes to Continue: the hero and the focus go with
+/// it, not on to its neighbour.
+#[test]
+fn a_series_begun_takes_the_hero_and_the_focus_with_it_to_continue() {
+    let recent = || vec![episode(505, 7, 5), episode(601, 8, 1), episode(702, 9, 2)];
+    let mut h = home_with(0, 0);
+    stock(
+        &mut h,
+        Kind::Shows,
+        vec![episode(801, 10, 1)],
+        recent(),
+        None,
+    );
+    h.tab = Tab::Tv;
+    h.focus = Focus::Row { row: 0, col: 2 };
+    h.content[1].rows[0].col = 2;
+    h.content[1].hero = Some(ItemId(601));
+    let next = vec![episode(602, 8, 2), episode(801, 10, 1)];
+    h.rows_answered(Kind::Shows, lib::Row::Continue, Ok(next));
+    assert_eq!(tv_row(&h), (vec![602, 801], vec![505, 702]));
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    assert_eq!(h.content[1].rows[0].col, 0);
+    assert_eq!(h.hero().map(|i| i.id), Some(ItemId(602)));
+    // the one after it, once that is watched: still the series'
+    let next = vec![episode(801, 10, 1), episode(603, 8, 3)];
+    h.rows_answered(Kind::Shows, lib::Row::Continue, Ok(next));
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 1 });
+    assert_eq!(h.hero().map(|i| i.id), Some(ItemId(603)));
 }
 
 #[test]

@@ -13,6 +13,8 @@ use tern_api::setup::{
 
 use super::*;
 use crate::home::Overlay;
+use crate::levels::{self, Fresh, Kept, MAX_CAPTURES};
+use crate::scene::{Kind, Scene, VIEW_H, VIEW_W};
 use crate::settings::{RowId, RowKind};
 use crate::wizard::{Button, Session, Step, TvPart};
 
@@ -387,4 +389,231 @@ fn a_session_answered_after_its_screen_was_left_is_ended_at_once() {
     r.turn();
     assert_eq!(step(&r), Some(Step::Choice));
     assert!(!r.core.setup().open());
+}
+
+/// The wizard's pane, wherever it shows.
+const PANE: [f32; 4] = [96.0, 80.0, 1728.0, 920.0];
+
+/// Every frame drawn from here until all rests.
+fn drawn(r: &mut Rig) -> Vec<Scene> {
+    let mut out = Vec::new();
+    for _ in 0..200 {
+        let before = r.frames();
+        r.turn();
+        if r.frames() == before {
+            r.display.advance(Duration::from_micros(16_667));
+            r.turn();
+        }
+        assert!(r.frames() <= before + 1);
+        if r.frames() > before {
+            out.extend(r.log.borrow().scene.clone());
+        } else if !r.front.busy() && !r.front.owes_rest() {
+            break;
+        }
+    }
+    out
+}
+
+/// The large glass of a frame (Settings' pane, the wizard's): its rectangle, its opacity
+/// with its layer's.
+fn panes(s: &Scene) -> Vec<([f32; 4], f32)> {
+    s.layers
+        .iter()
+        .flat_map(|l| l.shapes.iter().map(move |g| (g, l.alpha)))
+        .filter(|(g, _)| g.kind == Kind::Glass && g.w > 1000.0 && g.h > 600.0)
+        .map(|(g, a)| ([g.x, g.y, g.w, g.h], g.opacity * a))
+        .collect()
+}
+
+/// The black fills over the whole frame, each as dark as it is.
+fn scrims(s: &Scene) -> Vec<f32> {
+    s.layers
+        .iter()
+        .flat_map(|l| l.shapes.iter().map(move |g| (g, l.alpha)))
+        .filter(|(g, _)| g.kind == Kind::Fill && g.w >= VIEW_W && g.h >= VIEW_H)
+        .map(|(g, a)| g.color[3] * g.opacity * a)
+        .collect()
+}
+
+/// Checks each frame of a turn from one step to another, and says how far in the new step's
+/// content is in each: the wizard's pane where it was at its full opacity and no other, one
+/// scrim, nothing of Home beneath them; the capture the pane's glass samples kept (`kept`,
+/// from frame to frame), one other made at most.
+fn on_one_pane(frames: &[Scene], kept: &mut [Option<Kept>; MAX_CAPTURES], turn: &str) -> Vec<f32> {
+    assert!(frames.len() > 8, "{turn}: {} frames", frames.len());
+    let mut far = Vec::new();
+    for (n, s) in frames.iter().enumerate() {
+        let at = format!("{turn}, frame {n}");
+        assert_eq!(panes(s), [(PANE, 1.0)], "{at}");
+        assert_eq!(scrims(s), [0.55], "{at}");
+        // the scrim is the first thing over the ground: Home's page and bars are not there
+        assert!(s.layers[0].shapes.len() == 1 && s.layers[0].glyphs.is_empty());
+        assert_eq!(s.layers[0].shapes[0].w, VIEW_W, "{at}");
+        assert!(s.layers.iter().all(|l| !l.steady), "{at}: Home's bars");
+        assert_eq!(s.layers[1].shapes[1].w, PANE[2], "{at}: then the pane");
+        assert!(s.turn.is_none(), "{at}");
+        far.push(s.layers[2].alpha);
+        let plan = levels::plan(s);
+        let (mut sigs, mut made) = (Vec::new(), Vec::new());
+        for (k, kept) in kept.iter_mut().enumerate().take(plan.captures.len()) {
+            match levels::fresh(*kept, s, &plan, k, &sigs) {
+                Fresh::Keep(sig) => sigs.push(sig),
+                Fresh::Capture(c) => {
+                    made.push(k);
+                    sigs.push(c.sig);
+                    *kept = Some(c);
+                }
+            }
+        }
+        assert!(!made.contains(&0) && made.len() <= 1, "{at}: {made:?}");
+    }
+    assert!(far[0] < 0.3, "{turn}: {far:?}");
+    assert!(far.windows(2).all(|w| w[0] <= w[1]), "{turn}: {far:?}");
+    assert!(far.last().is_some_and(|a| *a > 0.999), "{turn}: {far:?}");
+    far
+}
+
+/// How much of its ink each word and shape on the pane itself has at most, past the first
+/// `title` glyphs and the pane's own shadow and glass.
+fn ink_on_the_pane(s: &Scene, title: usize) -> f32 {
+    let l = &s.layers[1];
+    let glyphs = l.glyphs[title..].iter().map(|g| g.color[3]);
+    let shapes = l.shapes[2..].iter().map(|s| s.opacity);
+    glyphs.chain(shapes).fold(0.0, f32::max)
+}
+
+#[test]
+fn the_wizard_keeps_one_pane_through_every_turn_onto_the_tv_and_back() {
+    let mut r = Rig::first_start();
+    press(&mut r, Key::Select);
+    press(&mut r, Key::Down);
+    let rest = drawn(&mut r);
+    assert_eq!(step(&r), Some(Step::Choice));
+    // what the renderer holds at that rest
+    let mut kept = [None; MAX_CAPTURES];
+    let last = rest.last().expect("frames");
+    let plan = levels::plan(last);
+    let mut sigs = Vec::new();
+    for (k, kept) in kept.iter_mut().enumerate().take(plan.captures.len()) {
+        if let Fresh::Capture(c) = levels::fresh(None, last, &plan, k, &sigs) {
+            sigs.push(c.sig);
+            *kept = Some(c);
+        }
+    }
+    // Continue on the TV: the column, the rows and their words come in together
+    let title = "SetupTern".len();
+    r.key(Key::Select);
+    let frames = drawn(&mut r);
+    assert_eq!(step(&r), Some(Step::Tv(TvPart::Sources)));
+    let far = on_one_pane(&frames, &mut kept, "onto the TV");
+    for (s, a) in frames.iter().zip(&far) {
+        assert!(ink_on_the_pane(s, title) <= a + 1e-6, "with the rows");
+    }
+    // from part to part the column stays; the rows and their words come in anew
+    for part in [TvPart::Keys, TvPart::Arr] {
+        for _ in 0..12 {
+            press(&mut r, Key::Down);
+        }
+        let _ = drawn(&mut r);
+        r.key(Key::Select);
+        let frames = drawn(&mut r);
+        assert_eq!(step(&r), Some(Step::Tv(part)));
+        // (the glide's captures are not followed: the lens's is made anew)
+        kept[1..].fill(None);
+        let far = on_one_pane(&frames, &mut kept, part.name());
+        let column = ink_on_the_pane(&frames[0], title);
+        assert!(far[0] < 0.3 && column == 1.0, "{} {column}", far[0]);
+    }
+    // back over the parts, then to the choice
+    for to in [
+        Step::Tv(TvPart::Keys),
+        Step::Tv(TvPart::Sources),
+        Step::Choice,
+    ] {
+        r.key(Key::Back);
+        let frames = drawn(&mut r);
+        assert_eq!(step(&r), Some(to));
+        on_one_pane(&frames, &mut kept, &format!("back to {to:?}"));
+    }
+    // on to SSH from the last part, and back onto it
+    choose(&mut r, Button::Tv);
+    for _ in TvPart::ALL {
+        let _ = drawn(&mut r);
+        for _ in 0..40 {
+            press(&mut r, Key::Down);
+        }
+        let _ = drawn(&mut r);
+        r.key(Key::Select);
+    }
+    kept[1..].fill(None);
+    let frames = drawn(&mut r);
+    assert_eq!(step(&r), Some(Step::Ssh));
+    on_one_pane(&frames, &mut kept, "on to SSH");
+    r.key(Key::Back);
+    let frames = drawn(&mut r);
+    assert_eq!(step(&r), Some(Step::Tv(TvPart::Arr)));
+    on_one_pane(&frames, &mut kept, "back from SSH");
+}
+
+#[test]
+fn the_wizard_comes_over_settings_and_goes_back_to_it_as_before() {
+    let mut r = Rig::new();
+    settings_on(&mut r, "System");
+    focus_row(&mut r, &RowId::SetupWizard);
+    r.rest();
+    r.key(Key::Select);
+    let frames = drawn(&mut r);
+    assert_eq!(step(&r), Some(Step::Welcome));
+    // Settings' pane goes as the wizard's comes
+    let first = panes(&frames[0]);
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert_eq!(
+        first[0].0,
+        [96.0, 150.0 + 20.0 * (1.0 - first[0].1), 1728.0, 880.0]
+    );
+    assert!(first[0].1 > 0.7 && first[1].1 < 0.3, "{first:?}");
+    assert_eq!(panes(frames.last().expect("frames")), [(PANE, 1.0)]);
+    // Back from Welcome: Settings' own pane, where it was
+    r.key(Key::Back);
+    let frames = drawn(&mut r);
+    assert_eq!(step(&r), None);
+    assert_eq!(
+        panes(frames.last().expect("frames")),
+        [([96.0, 150.0, 1728.0, 880.0], 1.0)]
+    );
+}
+
+#[test]
+fn a_folder_browsed_from_a_part_on_the_tv_covers_the_wizard_until_it_closes() {
+    let mut r = Rig::first_start();
+    press(&mut r, Key::Select);
+    choose(&mut r, Button::Tv);
+    // the first source's editor (the focus is on Add a source, there before the sources
+    // were), its Browse
+    for _ in 0..12 {
+        press(&mut r, Key::Up);
+    }
+    press(&mut r, Key::Select);
+    let down = {
+        let editor = r.front.home.settings.sources.editor.as_ref();
+        let fields = editor.expect("the editor").fields();
+        let browse = crate::sources::Field::Browse;
+        fields.iter().position(|f| *f == browse).expect("Browse")
+    };
+    for _ in 0..down {
+        press(&mut r, Key::Down);
+    }
+    r.rest();
+    press(&mut r, Key::Select);
+    assert!(r.front.home.browser.is_some());
+    let frames = drawn(&mut r);
+    let last = frames.last().expect("frames");
+    assert!(panes(last).is_empty() && scrims(last).is_empty());
+    assert!(!last.layers.is_empty(), "the browser");
+    // closed: the part again, on the wizard's pane
+    r.key(Key::Back);
+    assert!(r.front.home.browser.is_none());
+    let frames = drawn(&mut r);
+    assert_eq!(step(&r), Some(Step::Tv(TvPart::Sources)));
+    assert_eq!(panes(frames.last().expect("frames")), [(PANE, 1.0)]);
 }

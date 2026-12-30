@@ -150,9 +150,9 @@ fn the_layout_says_the_turn_only_where_settings_may_turn_and_the_blur_is_on() {
         shown, rest.layers,
         "the page, then the bars: the frame's own layers"
     );
-    assert_eq!(beneath(&rest, turn, true, true).layers, rest.layers);
-    assert_eq!(beneath(&rest, turn, false, true).layers, turn.over);
-    assert_eq!(beneath(&rest, turn, true, true).turn, None);
+    assert_eq!(beneath(&rest, turn, true).layers, rest.layers);
+    assert_eq!(beneath(&rest, turn, false).layers, turn.over);
+    assert_eq!(beneath(&rest, turn, true).turn, None);
     // the frame is the one drawn whole but for what it says of the turn
     let mut plain = rest.clone();
     plain.turn = None;
@@ -210,18 +210,9 @@ fn a_frame_of_the_turn_is_marked_and_the_two_pictures_hold_from_rest_to_rest() {
         plain.turn = None;
         assert_eq!(plain, whole(&mut h, &f, Some(s)));
     }
-    // four pictures, each its own; one without the bars asks the same of a turn and a rest
-    for (i, a) in held.iter().enumerate() {
-        assert!(
-            held[i + 1..]
-                .iter()
-                .all(|b| a.turn != b.turn && a.rest != b.rest)
-        );
-    }
-    for p in Picture::ALL {
-        let g = held[p.index()];
-        assert_eq!(g.turn == g.rest, !p.holds().1, "{p:?}");
-    }
+    // two pictures, each its own; both hold the bars, which a rest asks for and a turn not
+    assert!(held[0].turn != held[1].turn && held[0].rest != held[1].rest);
+    assert!(held.iter().all(|g| g.turn != g.rest));
     // another frost: other pictures
     let mut other = rest.clone();
     other.frost = 0.25;
@@ -231,8 +222,8 @@ fn a_frame_of_the_turn_is_marked_and_the_two_pictures_hold_from_rest_to_rest() {
             .zip(&held)
             .all(|(a, b)| a.turn != b.turn && a.rest != b.rest)
     );
-    // other bars (a minute on, a bar's words): those with the bars are others at a rest,
-    // and the same in a turn (where the bars move on their own); the rest the same
+    // other bars (a minute on, a bar's words): others at a rest, and the same in a turn
+    // (where the bars move on their own)
     let mut other = rest.clone();
     let turn = other.turn.as_mut().expect("a turn");
     turn.over[0].shapes.pop();
@@ -240,17 +231,17 @@ fn a_frame_of_the_turn_is_marked_and_the_two_pictures_hold_from_rest_to_rest() {
     for p in Picture::ALL {
         let (a, b) = (o[p.index()], held[p.index()]);
         assert_eq!(a.turn, b.turn, "{p:?}");
-        assert_eq!(a.rest == b.rest, !p.holds().1, "{p:?}");
+        assert_ne!(a.rest, b.rest, "{p:?}");
     }
-    // another page: those with it are others, the rest the same
+    // another page: the one with it is another, the other the same
     let mut other = rest.clone();
     let turn = other.turn.as_mut().expect("a turn");
     turn.page[0].shapes.pop();
     let o = sigs(&other, other.turn.as_deref().expect("a turn"));
     for p in Picture::ALL {
         let (a, b) = (o[p.index()], held[p.index()]);
-        assert_eq!(a.turn == b.turn, !p.holds().0, "{p:?}");
-        assert_eq!(a.rest == b.rest, !p.holds().0, "{p:?}");
+        assert_eq!(a.turn == b.turn, !p.page(), "{p:?}");
+        assert_eq!(a.rest == b.rest, !p.page(), "{p:?}");
     }
 }
 

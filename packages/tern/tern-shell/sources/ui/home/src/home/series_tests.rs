@@ -185,8 +185,10 @@ fn episodes_on_the_series_screen_opens_them_and_back_returns_to_it() {
     assert!(out.contains(&Action::CloseEpisodes));
     assert_eq!(asked(out), vec![LibraryRequest::Remove { item: own.id }]);
     assert!(h.detail.is_none() && h.show.is_none() && h.page.is_none());
-    // OK on a series' tile opens its episodes as before, with no screen of its own behind
-    let out = press(&mut h, &[Key::Down, Key::Right, Key::Select]);
+    // OK on the tile of a series not in progress opens its episodes as before, with no screen
+    // of its own behind
+    h.rows_answered(Kind::Shows, lib::Row::Continue, Ok(Vec::new()));
+    let out = press(&mut h, &[Key::Down, Key::Select]);
     assert_eq!(out, vec![Action::AskEpisodes(lib::ShowId(7))]);
     assert!(h.show.is_some());
     assert_eq!(press(&mut h, &[Key::Back]), vec![Action::CloseEpisodes]);
@@ -265,7 +267,7 @@ fn an_episode_that_came_gives_the_button_back_and_one_waited_for_takes_the_focus
 #[test]
 fn the_heroes_stepped_back_through_put_the_focus_on_what_each_has() {
     let mut h = tv(
-        vec![waiting(502, 7, date(2027, 1, 4), None)],
+        vec![waiting(502, 7, date(2027, 1, 4), None), episode(601, 8, 1)],
         vec![episode(601, 8, 1), episode(502, 7, 2)],
     );
     // whichever is first, step on to the other and back

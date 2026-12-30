@@ -320,7 +320,7 @@ registration vs typed by the user; a listening port on the box.
   Open with the user: read every film's length (not only films with 2+ versions); the
   3-minute/10-second numbers; MXF left out of FFmpeg's formats.
 
-## The UI's turns over a flip (2026-12-20, open)
+## The UI's turns over a flip (2026-12-20, settled 2026-12-30)
 
 - A show's turns: ship `merged` (a backdrop laid twice in a row laid once)? Under 14 ms on the Pi
   instead of 17 to 18; 86 of 2970 frames differ by at most 4 of 255.
@@ -333,14 +333,12 @@ registration vs typed by the user; a listening port on the box.
 - Settled 2026-12-20: `explore_lists_come_with_the_library_s_film` is no longer flaky. Fixed on
   2026-12-19 (a fetch round under the old country, journal "explore_wanted"); 0 of 40 runs alone and
   0 of 6 runs with the library's tests failed, during a build, and every full suite run of the day passed.
-- (The two items above are settled; the wizard's turns are what is open here: one pane that stays,
-  with only its content changing, is for the user to decide.)
+- All settled: the wizard keeps one pane, only its content changes (the user, 2026-12-30).
 
 ## WireGuard on the box (2026-12-22, open)
 
-- No config has been given on the real box yet. To see there: it connects, internet traffic takes the
-  tunnel, the clock is right, it is up again after a reboot, ConnMan beside the rules (DHCP renewal), a
-  file picked on a real phone.
+- On the real box since 2026-12-29: connects, everything takes the tunnel, up again after a restart,
+  blocked while it is down. Not seen there: a file picked on a real phone.
 - Left from the review, minor: `take_down` doesn't retry by itself; `remove` fails when the config's path
   is a directory; an unanswered endpoint lookup holds the service's loop up to about 8 s.
 
@@ -370,9 +368,8 @@ TMDB allows. Drop those without a group that has a file, after a while?
 
 ## Left from the review before the push of 2026-12-30 (minor)
 
-- OK belongs to the Up next card from the instant it is due, before it has faded in: an OK meant for the player's bar at that
-  moment starts the next episode. Take it once the card is up?
-- IntroDB's kept file damaged at its right length: every look-up fails until the next weekly fetch. Fetch it again at once?
+- IntroDB's kept file damaged at its right length: every look-up fails until the next weekly fetch. Left so (the user,
+  2026-12-30).
 - A show TMDB doesn't know, whose season stops early on the box, is offered the next season's first episode.
 - `Library::set_matched` joins two shows matched to one title and can't part them again if one match was wrong.
 - A modeset refused right after the output was turned off for new HDR metadata leaves the screen dark until the next one.

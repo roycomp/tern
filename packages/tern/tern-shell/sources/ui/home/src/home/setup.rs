@@ -37,6 +37,14 @@ impl Home {
         self.sync_wizard();
     }
 
+    /// Whether the wizard's pane shows: on its own steps always, on a part on the TV while
+    /// Settings' rows are there (a folder browsed from them covers the wizard until it closes).
+    pub fn wizard_shows(&self) -> bool {
+        self.wizard
+            .as_ref()
+            .is_some_and(|w| !w.on_tv() || self.overlay == Some(Overlay::Settings))
+    }
+
     /// Settings' "Setup wizard": `setup.done` off (the wizard shows again until finished, a
     /// restart too), and the wizard now.
     pub(super) fn wizard_again(&mut self) -> Vec<Action> {

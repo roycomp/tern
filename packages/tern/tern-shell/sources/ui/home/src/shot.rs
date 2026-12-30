@@ -280,6 +280,8 @@ pub enum RowAt {
 pub enum SetupShot {
     /// The wizard's Welcome.
     Welcome,
+    /// The wizard on its way from one step to another, this far (percent).
+    Turn(WizardTurn, u8),
     /// "How would you like to set up Tern?", the phone focused.
     Choice,
     /// The phone's screen: the QR code (the API's fake's made-up address), the code, the time
@@ -330,6 +332,15 @@ pub enum WireGuardShot {
     PhoneRefused,
     /// The same for a box with a config, its page closed after its time.
     PhoneClosed,
+}
+
+/// A turn of the wizard's, for [`SetupShot::Turn`]: onto its first part on the TV (Continue
+/// on the TV), back from it, and on to the next part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WizardTurn {
+    Tv,
+    Back,
+    Part,
 }
 
 /// Where a title's details are opened from, for [`Shot::Slide`].
@@ -393,6 +404,18 @@ impl Shot {
         }
         if let Some(v) = hero::HeroShot::parse(s) {
             return Some(Shot::Hero(v));
+        }
+        // wizard-turn-<tv|back|part>-<percent>
+        if let Some(rest) = s.strip_prefix("wizard-turn-") {
+            let (way, pct) = rest.split_once('-')?;
+            let way = match way {
+                "tv" => WizardTurn::Tv,
+                "back" => WizardTurn::Back,
+                "part" => WizardTurn::Part,
+                _ => return None,
+            };
+            let pct: u8 = pct.parse().ok()?;
+            return Some(Shot::Setup(SetupShot::Turn(way, pct.min(100))));
         }
         // slide-<place>-<open|close>-<percent>
         if let Some(rest) = s.strip_prefix("slide-") {
@@ -1601,6 +1624,7 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
         SetupShot::WireGuard(which) => return wireguard(home, which, session, now),
         SetupShot::Old(name) => return on_section(home, name, now),
         SetupShot::Welcome
+        | SetupShot::Turn(..)
         | SetupShot::Choice
         | SetupShot::Phone
         | SetupShot::Tv
@@ -1660,7 +1684,12 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
                 }
             }
         }
-        SetupShot::Tv => {
+        // (the turn itself: `wizard_turn`)
+        SetupShot::Turn(WizardTurn::Tv, _) => {
+            home.key(Key::Select, false, now);
+            home.key(Key::Down, false, now);
+        }
+        SetupShot::Tv | SetupShot::Turn(WizardTurn::Back | WizardTurn::Part, _) => {
             home.key(Key::Select, false, now);
             home.key(Key::Down, false, now);
             home.key(Key::Select, false, now);
@@ -1688,6 +1717,35 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
             to(home, Step::Summary);
             home.on_setup(&ssh, now);
         }
+    }
+}
+
+/// The wizard's step turned `way`, its springs run until the new step's content is `pct`
+/// percent in.
+fn wizard_turn(home: &mut Home, view: &mut View, (way, pct): (WizardTurn, u8), at: Duration) {
+    view.step(at);
+    match way {
+        WizardTurn::Tv => {
+            home.key(Key::Select, false, at);
+        }
+        WizardTurn::Back => {
+            home.key(Key::Back, false, at);
+        }
+        WizardTurn::Part => {
+            // Next, the rows' last
+            for _ in 0..12 {
+                home.key(Key::Down, false, at);
+            }
+            view.sync(home, at);
+            view.settle();
+            home.key(Key::Select, false, at);
+        }
+    }
+    view.sync(home, at);
+    let mut t = at;
+    while view.wiz.step_in.value < f32::from(pct) / 100.0 && view.animating() {
+        t += Duration::from_millis(1);
+        view.step(t);
     }
 }
 
@@ -1925,6 +1983,11 @@ pub fn png(
             (place, pct, back),
             (pictures, &mut r),
         )?;
+    }
+    if let Shot::Setup(SetupShot::Turn(way, pct)) = shot {
+        wizard_turn(&mut home, &mut view, (way, pct), at);
+        scene = layout::scene_with(&home, &view, &fonts, &pics, at, Transfer::Sdr);
+        pics.resolve(&mut scene);
     }
     if let Shot::LateBackdrop(n) = shot {
         let (late, s) = late_backdrops(&mut home, &fonts, pictures, &mut r, n, at)?;

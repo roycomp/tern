@@ -29,15 +29,12 @@ the debrid service fails the plan's limits. Nothing goes into Tern before the re
 
 - **Streaming:** the service's key in the gitignored `.work/streaming.conf`, their downloader paused, and their word to run.
 
-- **To try on the TV** (the box runs `b5db2e7-home`, 2026-12-30; Up next, Skip intro and the lit screen between episodes
-  are good, the user says): a series' own screen, Explore's logos, a series that waits in Continue;
-  a series marked watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the
-  bigger bubbles; Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear
-  of the switch; a collection's fade. Then read, over SSH: "HEVC decoder opens with … of CMA free" level over the skips,
-  no `linux,cma` dma-buf left when idle.
+- **To try on the TV** (the box runs `b5db2e7-home`, 2026-12-30; `main` is ahead of it: the Up next card's half second, a
+  series in progress in Continue alone, the wizard's one pane): those three once an image is on it; a series marked watched
+  and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the bigger bubbles; Explore's hero
+  (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear of the switch; a collection's fade.
 - **WireGuard** is on and checked (2026-12-29), blocked traffic with the tunnel down too. It failed at one start, when
   the SD card gave wrong data (journal, the same day), and connected by itself at the next.
-- **The wizard's TV turn:** one pane that stays, only its content changing?
 - Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out; fonts for
   Arabic, Chinese, Japanese, Korean, Thai and Indic subtitles.
 

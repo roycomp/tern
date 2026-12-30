@@ -454,6 +454,26 @@ impl Row {
         self.lead.saturating_sub(LEAD_WINDOW)
     }
 
+    /// The titles the hero picks from: the row's own, or what is in progress when that is all
+    /// there is (every series begun).
+    fn picks(&self) -> Vec<ItemId> {
+        let from = if self.items.len() > self.lead {
+            self.lead
+        } else {
+            0
+        };
+        self.items.iter().skip(from).map(|i| i.id).collect()
+    }
+
+    /// The tile of the series `show` among what is in progress.
+    fn lead_of(&self, show: Option<lib::ShowId>) -> Option<usize> {
+        let show = show?;
+        self.items
+            .iter()
+            .take(self.lead)
+            .position(|i| i.show == Some(show))
+    }
+
     /// Scrolled so that tile `col` shows. Among what is in progress the window is
     /// [`LEAD_WINDOW`] tiles, the focus kept off its faded third unless that is the last;
     /// among its own the whole width.
@@ -973,7 +993,10 @@ impl Home {
         {
             return Focus::Window;
         }
-        let item = was.items.get(col).map(|i| i.id);
+        let (item, show) = was
+            .items
+            .get(col)
+            .map_or((None, None), |i| (Some(i.id), i.show));
         let Some(r) = rows.iter().position(|r| same_row(r.which, was.which)) else {
             // its row went (Resume, emptied): the row now in its place, else the one above
             return match rows.len() {
@@ -994,6 +1017,8 @@ impl Home {
         }
         let c = item
             .and_then(|id| to.items.iter().position(|i| is_film(i, id)))
+            // a series played since: in progress now, or at another episode
+            .or_else(|| to.lead_of(show))
             .unwrap_or(col)
             .min(to.items.len().saturating_sub(1));
         Focus::Row { row: r, col: c }
@@ -1027,15 +1052,23 @@ impl Home {
                 } else {
                     &[]
                 };
-                let own: &[lib::Item] = match a {
-                    Answer::Items(items) => &items[..items.len().min(ROW_TILES)],
-                    Answer::Waiting | Answer::Failed(_) => &[],
+                // a series in progress shows once, in Continue (the user, 2026-12-30)
+                let twice =
+                    |i: &&lib::Item| i.show.is_some() && lead.iter().any(|l| l.show == i.show);
+                let own: Vec<lib::Item> = match a {
+                    Answer::Items(items) => items
+                        .iter()
+                        .filter(|i| !twice(i))
+                        .take(ROW_TILES)
+                        .cloned()
+                        .collect(),
+                    Answer::Waiting | Answer::Failed(_) => Vec::new(),
                 };
                 let keep = is_top(*which) && others && matches!(a, Answer::Items(_));
                 if lead.is_empty() && own.is_empty() && !keep {
                     return None;
                 }
-                let items: Vec<lib::Item> = lead.iter().chain(own).cloned().collect();
+                let items: Vec<lib::Item> = lead.iter().chain(&own).cloned().collect();
                 let n = lead.len();
                 let was = old.iter().find(|r| r.which == *which);
                 if items.is_empty() {
@@ -1052,6 +1085,9 @@ impl Home {
                 // the focus on its item, in the part of the row it was in
                 let col = was.map_or(0, |w| {
                     let id = w.items.get(w.col).map(|i| i.id);
+                    // a series played since: in progress now, or at another episode
+                    let show = w.items.get(w.col).and_then(|i| i.show);
+                    let led = || show.and_then(|s| lead.iter().position(|i| i.show == Some(s)));
                     let at = |from: usize, to: usize| {
                         id.and_then(|id| {
                             items[from..to]
@@ -1061,9 +1097,11 @@ impl Home {
                         })
                     };
                     if w.col >= w.lead {
-                        at(n, items.len()).unwrap_or(w.col - w.lead + n)
+                        at(n, items.len())
+                            .or_else(led)
+                            .unwrap_or(w.col - w.lead + n)
                     } else {
-                        at(0, n).unwrap_or(w.col)
+                        at(0, n).or_else(led).unwrap_or(w.col)
                     }
                 });
                 let col = col.min(items.len() - 1);
@@ -1080,17 +1118,31 @@ impl Home {
                 Some(row)
             })
             .collect();
+        // (from what is in progress only when all the recently added are)
+        let known = order.iter().zip(&c.answers).any(|(w, a)| {
+            *w == lib::Row::RecentlyAdded && matches!(a, Answer::Items(i) if !i.is_empty())
+        });
         let recent: Vec<ItemId> = rows
             .iter()
-            .find(|r| r.which == lib::Row::RecentlyAdded)
-            .map(|r| r.items.iter().skip(r.lead).map(|i| i.id).collect())
+            .find(|r| r.which == lib::Row::RecentlyAdded && known)
+            .map(Row::picks)
             .unwrap_or_default();
         let shown = |h: ItemId| rows.iter().any(|r| r.items.iter().any(|i| i.id == h));
-        // a film shown by another of its versions now (one played since): the same film
+        // a film shown by another of its versions now (one played since): the same film; a
+        // series begun since: its item in Continue
         let moved = c.hero.and_then(|h| {
+            let show = old
+                .iter()
+                .flat_map(|r| &r.items)
+                .find(|i| i.id == h)
+                .and_then(|i| i.show);
             rows.iter()
                 .flat_map(|r| &r.items)
                 .find(|i| crate::versions::has_version(i, h))
+                .or_else(|| {
+                    rows.iter()
+                        .find_map(|r| r.lead_of(show).and_then(|n| r.items.get(n)))
+                })
                 .map(|i| i.id)
         });
         let hero = match c.hero {
@@ -1638,7 +1690,7 @@ impl Home {
             .rows
             .iter()
             .find(|r| r.which == lib::Row::RecentlyAdded)
-            .map(|r| r.items.iter().skip(r.lead).map(|i| i.id).collect())
+            .map(Row::picks)
             .unwrap_or_default()
     }
 

@@ -117,6 +117,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | A show twice in the library (found by name and by Sonarr's ids); what Update library cleans | `journal.md:3762` 2026-12-29 — A show in two groups is one | | |
 | SD card gave wrong data at a start: SQUASHFS errors, WireGuard failed, tern-shell restarted; tunnel down seen to block | `journal.md:3774` 2026-12-29 — `2c0628c` on the box | | |
 | Up next and Skip intro: where credits and intros are, what follows, no mode change between episodes | `journal.md:3790` 2026-12-30 — Up next and Skip intro | [ADR-0022](decisions/0022-up-next-and-skip-intro.md), [design](ui/design.md) | `docs/logs/2026-12-30-image-build.log` |
+| A series in progress in Continue alone; the setup wizard on one pane; shelves at rest under a file | `journal.md:3825` 2026-12-30 — A series once on TV | [design](ui/design.md) | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

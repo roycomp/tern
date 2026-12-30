@@ -8,7 +8,8 @@
 //! dark on a white square (its quiet zone included, whatever the UI's theme: a reader needs
 //! the contrast), each module a whole number of pixels, a dark run of a row one quad: a few
 //! hundred quads in one draw, no texture. The new SSH password's step shows Settings'
-//! keyboard panel. The wizard's parts on the TV are Settings' pane (`settings_pane`). The
+//! keyboard panel. Its parts on the TV are Settings' column and rows (`settings_pane`) on the
+//! same pane: the pane stands still from step to step, only what is on it changes. The
 //! phone's step also shows alone (WireGuard's config, from Settings): the same code, address
 //! and time left, then what to do on the page and that one section's result.
 
@@ -22,7 +23,7 @@ use crate::text::{Face, Fonts};
 use crate::view::View;
 use crate::wizard::{self, Button, Mark, Session, Step};
 
-use super::settings_pane::{WARN, fitted, keyboard_panel, keyboard_size, right_aligned};
+use super::settings_pane::{self, WARN, fitted, keyboard_panel, keyboard_size, right_aligned};
 use super::{LENS, MARGIN, R_PANE, TINT, WHITE, glass, grey, scale, shadow, text};
 
 /// The pane.
@@ -33,6 +34,8 @@ pub const PANE_H: f32 = 920.0;
 /// The content's left edge and its width for words.
 const X0: f32 = PANE_X + 80.0;
 const WORDS_W: f32 = 1100.0;
+/// The title's baseline.
+const TITLE_Y: f32 = PANE_Y + 110.0;
 /// The first line under the title.
 const BODY_TOP: f32 = PANE_Y + 210.0;
 const LINE: f32 = 40.0;
@@ -532,9 +535,10 @@ fn summary(l: &mut Layer, fonts: &Fonts, home: &Home, top: f32) -> f32 {
     y
 }
 
-/// The wizard's layers over Home, at opacity `a` (its own steps only).
+/// The wizard's layers over Home, at opacity `a`: its scrim, its pane, and what the step
+/// shows on it.
 pub fn layers(fonts: &Fonts, home: &Home, view: &View, now: Duration, a: f32) -> Vec<Layer> {
-    let Some(w) = home.wizard.as_ref().filter(|w| !w.on_tv()) else {
+    let Some(w) = home.wizard.as_ref() else {
         return Vec::new();
     };
     let mut scrim = Layer {
@@ -557,18 +561,29 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, now: Duration, a: f32) ->
     ));
     pane.shapes
         .push(glass(PANE_X, PANE_Y, PANE_W, PANE_H, R_PANE, 0.0, TINT));
+    // the step's content fades in; what the step before showed is gone at once
+    let t = view.wiz.step_in.value.clamp(0.0, 1.0);
+    let on_tv = w.on_tv();
     fitted(
         &mut pane,
         fonts,
         Face::Title,
         title(home, w),
-        X0,
-        PANE_Y + 110.0,
+        if on_tv { settings_pane::TITLE_X } else { X0 },
+        TITLE_Y,
         PANE_W - 160.0,
         WHITE,
     );
-    // the step's content comes in a little from below
-    let t = view.wiz.step_in.value.clamp(0.0, 1.0);
+    if on_tv {
+        // Settings' column and rows, the titles on this pane's line
+        let dy = TITLE_Y - settings_pane::TITLE_DOWN - settings_pane::PANE_Y;
+        let column = view.wiz.parts.value.clamp(0.0, 1.0);
+        let mut out = vec![scrim];
+        out.extend(settings_pane::contents(
+            fonts, home, view, dy, pane, column, t,
+        ));
+        return out;
+    }
     let mut content = Layer {
         alpha: a * t,
         ..Layer::new()

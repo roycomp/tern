@@ -527,7 +527,7 @@ struct Model {
     still: Option<Still>,
     last_running: Vec<u64>,
     /// What each blurred picture of a pane's turn holds, by `once::Picture::index`.
-    turn: [Option<Sig>; 4],
+    turn: [Option<Sig>; 2],
     frame_no: u64,
     prog: &'static str,
     /// The program in use, were the shape program split by group ([`group`]).
@@ -856,15 +856,13 @@ impl Model {
         }
     }
 
-    /// `Renderer::turning`, for Settings' own turn (the wizard's is a candidate's, and
-    /// counted as it ships).
+    /// `Renderer::turning`, as data.
     fn turning(&self, scene: &Scene, plan: &Plan) -> Option<Marks> {
-        let turn = scene.turn.as_deref().filter(|t| !t.over_fades)?;
+        let turn = scene.turn.as_deref()?;
         let now = turn.now?;
         let sigs = once::sigs(scene, turn);
-        once::pictures(turn)
-            .iter()
-            .all(|p| self.turn[p.index()].map(|h| h.turn) == Some(sigs[p.index()].turn))
+        (self.turn.iter().zip(&sigs))
+            .all(|(held, sig)| held.map(|h| h.turn) == Some(sig.turn))
             .then(|| once::marks(scene, plan, now))
             .flatten()
     }
@@ -953,21 +951,19 @@ impl Model {
     /// next (`Cost::turn_made`). Whether more remains.
     fn turn_ahead(&mut self, scene: &Scene) -> bool {
         let scene = &*self.seen(scene);
-        let Some(turn) = scene.turn.as_deref().filter(|t| !t.over_fades) else {
+        let Some(turn) = scene.turn.as_deref() else {
             return false;
         };
         if !scene.blur || scene.backdrop != Backdrop::Background {
             return false;
         }
         let sigs = once::sigs(scene, turn);
-        let next = once::pictures(turn)
-            .iter()
-            .copied()
+        let next = once::Picture::ALL
+            .into_iter()
             .find(|p| self.turn[p.index()] != Some(sigs[p.index()]));
         let mut c = Cost::default();
         if let Some(p) = next {
-            let (page, over) = p.holds();
-            let under = once::beneath(scene, turn, page, over);
+            let under = once::beneath(scene, turn, p.page());
             let (plan, ground) = self.captures_at_rest(&mut c, &under);
             let region = once::region(scene, turn);
             self.capture(&mut c, plan.draws.len(), &plan, &under, &ground, &region);
@@ -1297,8 +1293,8 @@ impl Model {
     /// that comes next (`Cost::rest_copies`), none of its fill a frame's; and a turn's
     /// pictures let go where none can begin.
     fn settle(&mut self, scene: &Scene) {
-        if scene.turn.as_deref().is_none_or(|t| t.over_fades) {
-            self.turn = [None; 4];
+        if scene.turn.is_none() {
+            self.turn = [None; 2];
         }
         let mut plan = levels::plan(scene);
         plan.truncate(MAX_CAPTURES);
@@ -1410,15 +1406,6 @@ impl Painter for Counter {
                 let candidate = twin.offscreen(scene, size)?;
                 cost.diff = Some(pixels::differ(&shipped, &candidate, size.0));
                 cost.turned = twin.turned() != before;
-                if let Some(now) = scene.turn.as_ref().and_then(|t| t.now) {
-                    let glass = scene.layers.get(now.pane).and_then(|l| {
-                        l.shapes
-                            .iter()
-                            .find(|s| s.kind == crate::scene::Kind::Glass)
-                    });
-                    let pane = glass.map_or([0.0; 4], |g| [g.x, g.y, g.x + g.w, g.y + g.h]);
-                    pixels::seen(now.s, pane, cost.turned, &shipped, &candidate);
-                }
             }
             (Some(Draws::Timed), Some(gl), _) => {
                 let t0 = Instant::now();
@@ -1778,7 +1765,6 @@ impl Rig {
         };
         // the hero's pick is random at each start: the same one in every run here
         r.front.home.set_seed(7);
-        r.front.set_candidate(setup.candidate);
         // the scripts leave no time between a move's end and the next key but what the
         // rest's own work takes: the painter is told of a rest as the move ends (in the
         // program a moment later, `front::REST_AFTER`, which changes when the still
@@ -2490,8 +2476,7 @@ fn wizard(r: &mut Rig) {
     });
     r.press("wizard: Select", Key::Select);
     r.press("wizard: Back", Key::Back);
-    // from the TV's first part back to the choice: Settings' pane goes as the wizard's
-    // comes, both drawn (the same turn as on to SSH from the TV's last part)
+    // from the TV's first part back to the choice, on the same pane
     r.press("wizard: Back from the TV (to the choice)", Key::Back);
 }
 

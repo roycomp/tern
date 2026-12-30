@@ -1091,3 +1091,22 @@ too?"
 "once done, build from main and update the pi" (2026-12-30, of Up next and Skip intro).
 
 "all good for points 1,2,3. run a review and push" (2026-12-30: Up next, Skip intro and the lit screen between episodes work on the TV; the push of `main`, this once, is asked of Claude).
+
+## 2026-12-30 — The Up next card takes OK only after half a second
+
+"maybe add a small delay before the up next card accepts being selected. ie it needs to be on screen for 0.5 seconds before
+being clickable. pressing select for the frist 0.5 seconds that the next card is up will still just pause the media". Asked
+too: why the intro database could get damaged, and what is outstanding.
+
+## 2026-12-30 — No series twice on TV, the wizard's fixed pane
+
+"logos in explore work. series detail page looks good. series waiting for next ep also good. any in progress series should not be
+shown in the recently added row. we dont want to see it twice. the full episode list for a series in progress can be reached
+through the details->episodes bubbles. setup wizard smoothness: yes do that. fixed pane with only content changing. dont worry
+about the intro database. for now keep the weekly download and replace and assume it wont go wrong. [...] dont spend too long on
+this as there is something else we need to address afterwards"
+
+## 2026-12-30 — Fewer commits
+
+"reduce the number of individual commits you make. we are making very many. bundle changes together a bit more to reduce the
+commit count"

@@ -2733,65 +2733,6 @@ fn settings_turn_is_prepared_at_rest_its_frames_are_marked_and_it_rests_on_a_fra
 }
 
 #[test]
-fn the_candidate_once_wizard_marks_the_wizard_s_turn_onto_settings_and_rests_on_a_frame_drawn_whole()
- {
-    // to the choice of ways, the focus on Continue on the TV; then onto Settings' pane
-    let to_the_choice = |r: &mut Rig| {
-        r.rest();
-        for k in [Key::Select, Key::Right] {
-            r.key(k);
-            r.rest();
-        }
-    };
-    // what ships says no turn and makes nothing ready
-    let mut shipped = Rig::first_start();
-    to_the_choice(&mut shipped);
-    shipped.key(Key::Select);
-    shipped.rest();
-    {
-        let log = shipped.log.borrow();
-        assert!(log.turns.iter().all(Option::is_none));
-        assert!(log.aheads.is_empty());
-    }
-
-    let mut r = Rig::first_start();
-    r.front.set_candidate(crate::candidate::Candidate {
-        once_wizard: true,
-        ..Default::default()
-    });
-    r.log.borrow_mut().ahead_parts = 3;
-    to_the_choice(&mut r);
-    assert!(
-        !r.log.borrow().aheads.is_empty(),
-        "made ready while the wizard shows"
-    );
-    let before = r.frames();
-    r.key(Key::Select);
-    r.rest();
-    let log = r.log.borrow();
-    let turns = &log.turns[before..];
-    // every frame of the motion says how far it is, the last at 1; then the frames at
-    // rest (the page's pictures, wanted for what is blurred ahead, come in beneath the
-    // pane and the frame is drawn again) say none
-    let far: Vec<f32> = turns.iter().map_while(|t| t.flatten()).collect();
-    assert!(far.len() > 10, "{turns:?}");
-    assert!(far.windows(2).all(|w| w[0] < w[1]), "{far:?}");
-    assert_eq!(far.last(), Some(&1.0));
-    // drawn whole, whatever the renderer holds
-    let after = &turns[far.len()..];
-    assert!(!after.is_empty(), "the frame after the turn's last");
-    assert!(after.iter().all(|t| *t == Some(None)), "{turns:?}");
-    assert_eq!(
-        r.front
-            .home
-            .wizard
-            .as_ref()
-            .map(crate::wizard::Wizard::on_tv),
-        Some(true)
-    );
-}
-
-#[test]
 fn nothing_of_a_turn_is_made_ready_while_a_file_plays() {
     let mut r = Rig::new();
     // more than there will ever be time for: always one more thing to make ready

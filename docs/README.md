@@ -115,7 +115,10 @@ The user, 2026-12-14: a round should take 10 to 15 minutes, with only the necess
 - **`image-inspector`:** only when a recipe, a unit, a dependency or the distribution's
   options changed. Otherwise the image gets its checksum and build id read, and that's all.
 - **After an update on the Pi:** one command (build id, `tern-shell` active, restarts).
-- **Docs:** one short journal entry per round, in the round's own commit.
+- **One commit a round** (the user, 2026-12-30: far too many commits): everything a round of requests changed, code, tests
+  and docs together, committed once its checks have passed. No commit for the docs alone; what comes after (an image
+  installed, a follow-up) waits for the next one. A second commit only for work that has nothing to do with the first.
+- **Docs:** one short journal entry per round, in the round's own commit (which can't name its own id: leave it out).
 
 ## Writing the knowledge base cheaply
 

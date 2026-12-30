@@ -88,7 +88,7 @@ use crate::once::{self, Marks, Picture as Beneath, Sig};
 use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
     Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shape,
-    Turn, VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices, shape_vertices,
+    VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices, shape_vertices,
 };
 use crate::shaders::{self, Group};
 use crate::still::{self, Still, Use};
@@ -191,9 +191,9 @@ impl Prog {
 /// What is kept for a pane's turn (`crate::once`).
 struct Once {
     /// What lies beneath the pane, blurred as its glass samples it: the pictures of
-    /// `once::Picture::ALL` that a turn mixes, each made when first wanted, with what it
+    /// `once::Picture::ALL`, each made when first wanted, with what it
     /// holds (`once::sigs`; none: nothing yet).
-    held: [Option<(Target, Option<Sig>)>; 4],
+    held: [Option<(Target, Option<Sig>)>; 2],
     /// A frame of the turn's own vertices: the pane's glass in parts (its rim's four
     /// strips, then its inside), then the scrim's four strips round that inside.
     mesh: Mesh,
@@ -1697,13 +1697,7 @@ impl Renderer {
                 // that needs one
                 self.levels[k].kept = None;
                 let mut h = std::hash::DefaultHasher::new();
-                std::hash::Hash::hash(
-                    &(
-                        [m.s, m.dim, m.page, m.over].map(f32::to_bits),
-                        self.turn_held(),
-                    ),
-                    &mut h,
-                );
+                std::hash::Hash::hash(&([m.s, m.dim].map(f32::to_bits), self.turn_held()), &mut h);
                 sigs.push(std::hash::Hasher::finish(&h));
                 continue;
             }
@@ -1720,100 +1714,43 @@ impl Renderer {
     }
 
     /// What the turn's blurred pictures hold, by `once::Picture::index`.
-    fn turn_held(&self) -> [Option<Sig>; 4] {
-        self.once.as_ref().map_or([None; 4], |o| {
+    fn turn_held(&self) -> [Option<Sig>; 2] {
+        self.once.as_ref().map_or([None; 2], |o| {
             o.held
                 .each_ref()
                 .map(|h| h.as_ref().and_then(|(_, sig)| *sig))
         })
     }
 
-    /// At a rest: the blurred pictures that a turn from `scene` would not mix let go, all of
-    /// them where no turn can begin from it (two quarter-size pictures with their levels,
-    /// 2.8 MB; four for the candidate `once-wizard`); made again at the rest before the next
-    /// turn.
+    /// At a rest: the turn's blurred pictures let go where no turn can begin from `scene` (two
+    /// quarter-size pictures with their levels, 2.8 MB, and its mesh); made again at the rest
+    /// before the next turn.
     fn let_go_of_turn(&mut self, scene: &Scene) {
-        if self.once.is_none() {
-            return;
-        }
-        let mut wanted = [false; 4];
-        if let Some(turn) = scene.turn.as_deref() {
-            for (p, _) in self.turn_wants(scene, turn) {
-                wanted[p.index()] = true;
-            }
-        }
-        if !wanted.contains(&true) {
-            // its mesh too
+        if scene.turn.is_none() {
             self.once = None;
-            return;
         }
-        if let Some(o) = self.once.as_mut() {
-            for (held, wanted) in o.held.iter_mut().zip(wanted) {
-                if !wanted {
-                    *held = None;
-                }
-            }
-        }
-    }
-
-    /// Whether the ground beneath `scene` is the generated background alone, black.
-    fn black_ground(&self, scene: &Scene) -> bool {
-        let g = ground::ground(scene, |t| self.pictures.get(&t).is_some_and(|p| p.opaque));
-        matches!(g.sheets.as_slice(), [(Sheet::Generated, o)] if *o >= 1.0)
-    }
-
-    /// The pictures `turn` mixes (but the ground's where it is black: it adds nothing) and
-    /// what each is to hold.
-    fn turn_wants(&self, scene: &Scene, turn: &Turn) -> Vec<(Beneath, Sig)> {
-        let sigs = once::sigs(scene, turn);
-        let black = self.black_ground(scene);
-        once::pictures(turn)
-            .iter()
-            .copied()
-            .filter(|p| !(black && *p == Beneath::Ground))
-            .map(|p| (p, sigs[p.index()]))
-            .collect()
-    }
-
-    /// The turn `scene` says that is drawn from blurred pictures made ahead (`crate::once`):
-    /// Settings' own; the setup wizard's (what is over the page fades in those) only for the
-    /// candidate `once-wizard`.
-    fn turn_of<'a>(&self, scene: &'a Scene) -> Option<&'a Turn> {
-        let turn = scene.turn.as_deref()?;
-        (!turn.over_fades || self.candidate.once_wizard).then_some(turn)
     }
 
     /// The marks of a frame of a pane's turn that is drawn from blurred pictures made ahead
     /// (`crate::once`); none: the frame is drawn as it is.
     fn turning(&self, scene: &Scene, plan: &Plan, transfer: usize) -> Option<Marks> {
-        let turn = self.turn_of(scene)?;
+        let turn = scene.turn.as_deref()?;
         let now = turn.now?;
         // what the frame asks of them: all but the bars, which move as it turns (`Sig`)
-        let held = self.turn_held();
-        let wants = self.turn_wants(scene, turn);
-        if wants
-            .iter()
-            .any(|(p, sig)| held[p.index()].map(|h| h.turn) != Some(sig.turn))
+        let sigs = once::sigs(scene, turn);
+        if (self.turn_held().iter().zip(&sigs)).any(|(h, sig)| h.map(|h| h.turn) != Some(sig.turn))
         {
             return None;
         }
         // the flat inside's program, which the driver may have refused
         self.curves.get(transfer)?.as_ref()?.inside.as_ref()?;
         self.generated.as_ref()?;
-        let black = !wants.iter().any(|(p, _)| *p == Beneath::Ground);
-        once::marks(scene, plan, now)
-            .filter(|m| m.level <= self.levels.len())
-            .map(|m| Marks {
-                fades: turn.over_fades,
-                black,
-                ..m
-            })
+        once::marks(scene, plan, now).filter(|m| m.level <= self.levels.len())
     }
 
     /// What the pane's glass samples in a frame of its turn, into capture `k`'s target: the
-    /// pictures each at its share, darkened as the scrim darkens. Settings' own turn: the
-    /// one without the page and the one with it (the page shows at `1 - s`); the wizard's:
-    /// four (`once::Picture::share`). A pass at a quarter of the frame's size.
+    /// one without the page and the one with it (the page shows at `1 - s`), darkened as the
+    /// scrim darkens. A pass at a quarter of the frame's size.
     fn lay_turn(&self, k: usize, m: &Marks) {
         let (Some(o), Some(level)) = (self.once.as_ref(), self.levels.get(k)) else {
             return;
@@ -1822,38 +1759,16 @@ impl Renderer {
         level.target.fbo.bind();
         self.gl.scissor(None);
         self.gl.blend(false);
-        if !m.fades {
-            if let (Some(without), Some(with)) = (tex(Beneath::Over), tex(Beneath::Both)) {
-                without.bind();
-                self.plain_uniforms(0, 1.0, (0.0, 0.0));
-                self.full.draw();
-                // the one with the page added at its share, to the other's share of what
-                // is there
-                self.gl.blend_under(m.dim * m.s);
-                with.bind();
-                self.plain_uniforms(0, m.dim * (1.0 - m.s), (0.0, 0.0));
-                self.full.draw();
-                add(&self.counts.draws, 2);
-            }
-        } else {
-            // the first laid as it is at its share, each after it added at its own
-            let mut first = true;
-            for p in Beneath::ALL {
-                if m.black && p == Beneath::Ground {
-                    continue;
-                }
-                let Some(t) = tex(p) else {
-                    continue;
-                };
-                if !first {
-                    self.gl.blend_under(1.0);
-                }
-                first = false;
-                t.bind();
-                self.plain_uniforms(0, m.dim * p.share(m.page, m.over), (0.0, 0.0));
-                self.full.draw();
-                add(&self.counts.draws, 1);
-            }
+        if let (Some(without), Some(with)) = (tex(Beneath::Without), tex(Beneath::With)) {
+            without.bind();
+            self.plain_uniforms(0, 1.0, (0.0, 0.0));
+            self.full.draw();
+            // the one with the page added at its share, to the other's share of what is there
+            self.gl.blend_under(m.dim * m.s);
+            with.bind();
+            self.plain_uniforms(0, m.dim * (1.0 - m.s), (0.0, 0.0));
+            self.full.draw();
+            add(&self.counts.draws, 2);
         }
         self.gl.blend(false);
         level.target.tex.make_mipmaps();
@@ -1979,7 +1894,7 @@ impl Renderer {
             return Ok(false);
         }
         let scene = &*self.seen(scene);
-        let Some(turn) = self.turn_of(scene) else {
+        let Some(turn) = scene.turn.as_deref() else {
             return Ok(false);
         };
         if self.last_fb.is_none() || self.half.is_none() {
@@ -1987,16 +1902,16 @@ impl Renderer {
         }
         if self.once.is_none() {
             self.once = Some(Once {
-                held: [None, None, None, None],
+                held: [None, None],
                 mesh: Mesh::new(&self.gl, &SHAPE_ATTRIBUTES),
                 scratch: Vec::new(),
             });
         }
         let held = self.turn_held();
-        // in their order: without the page first (`once::pictures`)
-        let next = self
-            .turn_wants(scene, turn)
+        // in their order: without the page first
+        let next = Beneath::ALL
             .into_iter()
+            .zip(once::sigs(scene, turn))
             .find(|(p, sig)| held[p.index()] != Some(*sig));
         if let Some((picture, sig)) = next {
             if let Some(o) = self.once.as_mut()
@@ -2006,8 +1921,7 @@ impl Renderer {
                     Target::with_levels(&self.gl, part(4), self.format, LEVELS)?.cleared(&self.gl);
                 o.held[picture.index()] = Some((t, None));
             }
-            let (page, over) = picture.holds();
-            let under = once::beneath(scene, turn, page, over);
+            let under = once::beneath(scene, turn, picture.page());
             let mut plan = levels::plan(&under);
             plan.truncate(self.levels.len());
             self.upload(&under, &plan);

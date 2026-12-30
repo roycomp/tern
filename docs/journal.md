@@ -3814,3 +3814,20 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   private-check didn't know: taken out of the commits themselves, and its terms added. The commits from the first of them on
   have new ids; the notes name the new ones. The box's images keep the old in their names: `74ac8a5-home` is `2c0628c`,
   `b5db2e7-home` is `f1b188b`.
+
+## 2026-12-30 — The Up next card takes OK after half a second
+
+- Until the card has been up for 0.5 s, OK pauses as with no card (`Player::takes_ok`, `CARD_READY`); Skip intro as before.
+  Not on the box yet: no image asked for.
+- Asked: how IntroDB's kept file could get damaged. Tern replaces it weekly, whole and checked; after that only the card could
+  (it gave wrong data on 2026-12-29). The box's copy is byte for byte the published one.
+
+## 2026-12-30 — A series once on TV, the wizard's one pane
+
+- A series in Continue is left out of Recently added (in `Home::make_rows`, where the two rows are joined, so it is always in
+  one of them); played from there, the hero and the focus go with it. Films stay in both.
+- The setup wizard keeps one pane (80 px from the top, 920 high) and one scrim through every step; its parts on the TV sit
+  44 px higher than before. The candidate `once-wizard` is gone. GPU time not measured on the box.
+- Home's shelves are at rest while a file plays (`View::rest_shelves`): a row changing beneath drew a frame or two.
+- Asked: fewer commits. One a round from now on, docs included (docs/README.md); the five unpushed ones made one.
+- On the TV, the user says: Explore's logos, a series' own screen, a series that waits are good. IntroDB's weekly fetch stays.

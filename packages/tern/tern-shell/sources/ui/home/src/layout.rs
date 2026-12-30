@@ -3056,30 +3056,20 @@ pub fn scene_with(
             }
         });
     }
-    // the wizard over everything: Home fades out beneath it, its bar too (and under a
-    // wizard's part on the TV, Settings' pane, the bar)
+    // the wizard over everything, its parts on the TV too: Home fades out beneath it, its
+    // bars as well, and stays out until it ends
     let wz = view.wiz.shown.value.clamp(0.0, 1.0);
-    let scoped = if home.settings.scope.is_some() {
-        s
-    } else {
-        0.0
-    };
     // what a turn is drawn from (`crate::once`): the page as it shows with the pane away,
     // and the bars over it, where Settings may turn over them next (it is open, or the focus
     // is on its entry in the bar; Home's own screen, no wizard). With the blur off nothing
     // is blurred, ahead or not: no turn is said, and each frame is drawn whole
     let may_turn = s > 0.0 || home.focus == crate::home::Focus::Bar(crate::home::Item::Settings);
-    let own = home.blur && may_turn && wz <= 0.0 && scoped <= 0.0 && top.alpha > 0.99;
-    // for the candidate `once-wizard`: the same, while the setup wizard shows (Settings'
-    // pane comes and goes as its parts on the TV begin and end, Home's page and bars fading
-    // beneath at shares of their own)
-    let wizard = view.once_wizard && (home.wizard.is_some() || wz > 0.0);
-    let mut turn = (own || wizard).then(|| {
+    let turns = home.blur && may_turn && wz <= 0.0 && top.alpha > 0.99;
+    let mut turn = turns.then(|| {
         Box::new(crate::scene::Turn {
             page: layers.iter().filter(|l| l.alpha > 0.01).cloned().collect(),
             over: vec![top.clone()],
             area: settings_pane::area(),
-            over_fades: !own,
             now: None,
         })
     });
@@ -3087,7 +3077,7 @@ pub fn scene_with(
         l.alpha *= (1.0 - s) * (1.0 - wz);
     }
     layers.retain(|l| l.alpha > 0.01);
-    top.alpha *= 1.0 - wz.max(scoped);
+    top.alpha *= 1.0 - wz;
     if top.alpha > 0.01 {
         layers.push(top);
     }
@@ -3097,12 +3087,6 @@ pub fn scene_with(
                 scrim: layers.len(),
                 pane: layers.len() + 1,
                 s,
-                page: (1.0 - s) * (1.0 - wz),
-                over: if t.over_fades {
-                    1.0 - wz.max(scoped)
-                } else {
-                    1.0
-                },
             });
         }
         let mut scrim = Layer::new();

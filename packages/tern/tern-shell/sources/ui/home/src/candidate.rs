@@ -33,15 +33,11 @@
 //!   every frame with two captures the later one redraws glass that samples the earlier,
 //!   so none can share), and shapes cut round what covers them (0.2 screens a frame hidden
 //!   of 1.6).
+//! - `once-wizard`, `once` for the setup wizard's turns onto Settings' pane and off it. Never
+//!   measured on the box: the wizard keeps one pane since 2026-12-30, so there is no such
+//!   turn.
 //!
 //! What is here (2026-12-20, not measured on the box yet):
-//! - `once-wizard` (round 5): what Settings' own turn does now (`crate::once`), for the
-//!   setup wizard's turns onto Settings' pane and off it (Continue on the TV, Back from its
-//!   first part, on to SSH from its last), where Home's page and its bars fade beneath the
-//!   pane at shares of their own: up to four pictures blurred ahead (with and without the
-//!   page, with and without the bars) mixed bilinearly. On the build machine 21 of 15399
-//!   frames differ, all of the turn onto Settings' pane, inside the pane's glass, by 2 of
-//!   255 at most.
 //! - `parts` (round 5): a box-like glass's flat inside drawn by the small program in every
 //!   frame, its rim by the glass's, under scissors, from the shape's own vertices: the same
 //!   arithmetic, but on the build machine 783 of 15387 frames differ by 1 of 255 (1567
@@ -51,9 +47,6 @@
 /// Which candidates a renderer draws with. The default, none, is the shipped way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Candidate {
-    /// The setup wizard's turns between its own pane and Settings' (Home's page and bars
-    /// fading beneath at shares of their own) drawn as Settings' own turn is: `crate::once`.
-    pub once_wizard: bool,
     /// A box-like glass's flat inside drawn by a small program of its own in every frame
     /// (`render::flat_inside`), its rim by the glass's: the same arithmetic, but not the
     /// same pixels on every driver.
@@ -63,14 +56,13 @@ pub struct Candidate {
 #[cfg(test)]
 impl Candidate {
     /// The candidates and what each is called in `AUDIT_CANDIDATE`.
-    pub const NAMES: [&'static str; 2] = ["once-wizard", "parts"];
+    pub const NAMES: [&'static str; 1] = ["parts"];
 
     /// From names joined by `+`; `shipped` or nothing: none.
     pub fn parse(names: &str) -> Result<Candidate, String> {
         let mut c = Candidate::default();
         for name in names.split('+').map(str::trim).filter(|n| !n.is_empty()) {
             match name {
-                "once-wizard" => c.once_wizard = true,
                 "parts" => c.parts = true,
                 "shipped" => {}
                 other => {
@@ -86,15 +78,7 @@ impl Candidate {
 
     /// Its names joined by `+`; `shipped` for none.
     pub fn name(&self) -> String {
-        let names: Vec<&str> = [(self.once_wizard, "once-wizard"), (self.parts, "parts")]
-            .into_iter()
-            .filter_map(|(on, name)| on.then_some(name))
-            .collect();
-        if names.is_empty() {
-            "shipped".to_string()
-        } else {
-            names.join("+")
-        }
+        if self.parts { "parts" } else { "shipped" }.to_string()
     }
 }
 
@@ -112,9 +96,7 @@ mod tests {
             assert_eq!(c.name(), n);
             assert_ne!(c, Candidate::default());
         }
-        let both = Candidate::parse("parts + once-wizard").expect("two");
-        assert_eq!(both.name(), "once-wizard+parts");
-        assert!(Candidate::parse("faster").is_err());
+        assert!(Candidate::parse("parts + faster").is_err());
         assert!(Candidate::parse("once").is_err(), "it ships");
     }
 }

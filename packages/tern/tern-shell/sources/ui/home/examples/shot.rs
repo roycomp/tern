@@ -12,7 +12,8 @@
 //!      explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|explore-detail-show|search|
 //!      search-nokey|settings-requests|settings-hook|settings-hook-on|settings-hook-failed|
 //!      wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|wizard-change|
-//!      wizard-password|wizard-summary|settings-ssh|settings-network-<end|none>|
+//!      wizard-password|wizard-summary|wizard-turn-<tv|back|part>-<percent>|
+//!      settings-ssh|settings-network-<end|none>|
 //!      settings-old-<network|services>|
 //!      wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|
 //!      phone-refused|phone-closed>|
@@ -271,7 +272,8 @@ fn main() -> ExitCode {
              explore|explore-mono|explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|\
              explore-downloading|explore-downloaded-show|seasons-new|seasons-explore|seasons-explore-open|settings-pick|settings-pick-failed|\
              explore-detail-show|wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|\
-             wizard-change|wizard-password|wizard-summary|settings-ssh|\
+             wizard-change|wizard-password|wizard-summary|\
+             wizard-turn-<tv|back|part>-<percent>|settings-ssh|\
              settings-network-<end|none>|settings-old-<network|services>|\
              wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|\
              phone-refused|phone-closed>|\
