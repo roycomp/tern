@@ -3759,7 +3759,7 @@ The user gave the box a config; it had connected again by itself after a restart
 - One short reading through the tunnel: well above what a 4K remux needs.
 - Not tried on the box: the tunnel dropping (it would mean changing its state); the e2e tests cover it.
 
-## 2026-12-29 — A show in two groups is one (b87cda9)
+## 2026-12-29 — A show in two groups is one (feb480e)
 
 - Cause: a season's first episodes were found by a scan (group key: name and year), the rest told by Sonarr with its ids
   (key `tmdb:<id>`). Both groups were matched to the same title, and shows are listed by group. Films weren't affected:
@@ -3771,7 +3771,7 @@ The user gave the box a config; it had connected again by itself after a restart
   user's marks) dropped after 30 days; at once when Radarr or Sonarr says it was deleted. Titles' details without any file
   are never deleted: unseen, but kept past TMDB's 6 months; not changed here.
 
-## 2026-12-29 — `74ac8a5` on the box; the SD card gave wrong data at the start after it
+## 2026-12-29 — `2c0628c` on the box; the SD card gave wrong data at the start after it
 
 - Installed (gate 17 of 17). Checked on the box: schema 19, one show with all its episodes, no show twice, marks and files as
   before.
@@ -3787,13 +3787,13 @@ The user gave the box a config; it had connected again by itself after a restart
 The user had the box restarted: WireGuard connected by itself, IPv4 and IPv6 at the provider's exit, the ways round it
 blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the build, no card error, `tern-shell` not restarted.
 
-## 2026-12-30 — Up next and Skip intro; `b5db2e7` on the box
+## 2026-12-30 — Up next and Skip intro; `f1b188b` on the box
 
 - Asked: a card for the next episode when the credits start, by a database or the picture and sound, else a set time; and a
   skip for the intro if it can be known. Decided in [ADR-0022](decisions/0022-up-next-and-skip-intro.md): the file's chapters,
   IntroDB's open data kept on the box, the show's usual credits, a set time; an intro is never guessed. Detecting it from the
   sound or picture is left out: some 10 minutes of two episodes would have to be read from the share.
-- `d9c1453` the boundary, `22c03db` the core, `b5db2e7` the interface. On the user's episodes: credits by chapters or IntroDB
+- `57a053c` the boundary, `1f8dcf3` the core, `f1b188b` the interface. On the user's episodes: credits by chapters or IntroDB
   for 54 %, intros for 58 %; what follows is known for 96 % (the rest: the last on the box, specials, shows by date,
   3 before a gap).
 - Two files in a row keep the TV's mode when both want the same (`Display::hold_output`, `PlayerControl::set_followed`):
@@ -3812,4 +3812,5 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   [considerations](considerations.md). Two functions of `gunzip.rs` follow zlib's puff.c: said in its header and the README.
 - Private details in the notes of the unpushed commits (names of services and shows, a count of the user's files), which
   private-check didn't know: taken out of the commits themselves, and its terms added. The commits from the first of them on
-  have new ids; the notes name the new ones.
+  have new ids; the notes name the new ones. The box's images keep the old in their names: `74ac8a5-home` is `2c0628c`,
+  `b5db2e7-home` is `f1b188b`.

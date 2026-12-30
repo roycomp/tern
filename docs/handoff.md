@@ -29,8 +29,8 @@ the debrid service fails the plan's limits. Nothing goes into Tern before the re
 
 - **Streaming:** the service's key in the gitignored `.work/streaming.conf`, their downloader paused, and their word to run.
 
-- **To try on the TV** (the box runs `b5db2e7-home`, 2026-12-30): the Up next card and Skip intro (ADR-0022), and that the
-  screen stays lit from one episode to the next; a series' own screen, Explore's logos, a series that waits in Continue;
+- **To try on the TV** (the box runs `b5db2e7-home`, 2026-12-30; Up next, Skip intro and the lit screen between episodes
+  are good, the user says): a series' own screen, Explore's logos, a series that waits in Continue;
   a series marked watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the
   bigger bubbles; Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear
   of the switch; a collection's fade. Then read, over SSH: "HEVC decoder opens with … of CMA free" level over the skips,
@@ -50,7 +50,8 @@ when something private comes up.
 
 ## Reviews
 
-Last reviewed: 3dde5b4 (2026-12-29). The next is due at 20 commits after it, or before a push.
+Last reviewed: 04a492c (2026-12-30: private details taken out of the notes; 5 small points in considerations). The next is due
+at 20 commits after it, or before a push.
 
 ## How the work is done
 

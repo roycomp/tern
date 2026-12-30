@@ -115,7 +115,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Main views only fade; a series' own screen; logos (`.svg`, Explore); a series waiting for its next episode | `journal.md:3733` 2026-12-29 — A fade, a series' own screen | [design](ui/design.md)<br>[ADR-0016](decisions/0016-radarr-and-sonarr-tell-tern.md) | `docs/logs/2026-12-29-four-changes/` |
 | WireGuard on the real box: no leak found, how it was looked for | `journal.md:3749` 2026-12-29 — WireGuard checked on the real box | [ADR-0020](decisions/0020-wireguard-for-the-whole-box.md)<br>[how to](workflows/wireguard.md) | |
 | A show twice in the library (found by name and by Sonarr's ids); what Update library cleans | `journal.md:3762` 2026-12-29 — A show in two groups is one | | |
-| SD card gave wrong data at a start: SQUASHFS errors, WireGuard failed, tern-shell restarted; tunnel down seen to block | `journal.md:3774` 2026-12-29 — `74ac8a5` on the box | | |
+| SD card gave wrong data at a start: SQUASHFS errors, WireGuard failed, tern-shell restarted; tunnel down seen to block | `journal.md:3774` 2026-12-29 — `2c0628c` on the box | | |
 | Up next and Skip intro: where credits and intros are, what follows, no mode change between episodes | `journal.md:3790` 2026-12-30 — Up next and Skip intro | [ADR-0022](decisions/0022-up-next-and-skip-intro.md), [design](ui/design.md) | `docs/logs/2026-12-30-image-build.log` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
