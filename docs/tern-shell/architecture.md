@@ -212,7 +212,13 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   often, so its 3x beats the UI size's 2x); with no mode of that size at the rate, the old
   order: the UI size at the exact rate, then multiples, then other sizes. The planes follow
   the mode at each modeset (`fit_rect`: the video letterboxed, the 1080p UI buffer scaled),
-  and the file's end puts the UI mode back. Modes the Pi can't drive are not in the list
+  and the file's end puts the UI mode back, unless another file follows (ADR-0022): an open
+  over a playing file, or within 500 ms of the end of one said to be followed
+  (`PlayerControl::set_followed`, given with an episode's marks), finds the output held
+  (`Display::hold_output`: the video plane off, its frames released), so two files that want
+  the same output play with no modeset between them; HDR metadata that differs costs one
+  (vc4 sends it only as it lights the output). A stop, a failure, a thread left behind or the
+  time up restores the UI mode. Modes the Pi can't drive are not in the list
   (vc4 prunes them: pixel clock over 600 MHz, HDMI 2.0 rates without the firmware's core
   clock, 4096x2160 at 50 Hz and up below a 600 MHz core clock; doublescan); interlaced and
   3D modes (and modes of an unknown refresh) are never chosen, and a timing listed twice
@@ -1787,12 +1793,20 @@ a share.
   `Play` opens at once (then seeks to the resume point less 5 s; the refusal of the `Open`
   is the `Play`'s); an item it hasn't seen in this run is looked up by the worker first, the
   session's playback requests meanwhile kept (16 at most) and carried out after it.
+- An episode's marks (ADR-0022: the title sequence, the end credits, the episode that
+  follows): as an episode opens from the library, the worker reads its show's times from
+  IntroDB's data kept in `/storage/.cache/tern-shell/introdb/` (`tern_library::introdb`; the
+  fetcher gets the whole export at most weekly, never while a file plays) and finds what
+  follows (`Library::following`); `library::marks::Gathering` waits for that and for the
+  session's `Media`, `tern_core::marks::find` decides, and `LibraryEvent::Marks` is said
+  once. The next one's file is then known to the loop, so its `Play` opens at once.
 - Where a file stopped (any file played, through the library or the browser): the recorder
   (`library::recorder`, a state machine over the session's events and the player's position
   as the loop reads it) records at a pause, at the session's end (the position read just
   before the stop or the next open, recorded as the next one begins), every 30 s of
   playback, and at the end (watched); a file is watched past 90 % (or, longer than 20
-  minutes, in its last 3 minutes if that comes first); a file shorter than 5 minutes has no
+  minutes, in its last 3 minutes if that comes first), an episode also from its end credits
+  on; a file shorter than 5 minutes has no
   resume point, and a position in the first minute takes one away only at a stop the user
   asked (a `Stop`, another file opened: a failure, the TV's policies or a pause there keep
   the one it had); a new resume point takes a watched mark away (watched again); nothing is
@@ -1811,7 +1825,7 @@ a share.
   read in Rust (one request per connection, no compression, the body by its length, its
   chunks or the end, 8 MiB at most, 20 s for the whole exchange, the status and
   `Retry-After` read) over a TLS stream a `Connector` opens. Later steps added MDBList's
-  host and OpenSubtitles' three; the list is `HOSTS`. Redirects only over HTTPS and within
+  host, OpenSubtitles' three and IntroDB's; the list is `HOSTS`. Redirects only over HTTPS and within
   one service's hosts (3 at most); a token or a key header only to the host it is for. A
   request's text for a log is `Request::redacted` (keys, a search's text and a film's
   fingerprint left out).

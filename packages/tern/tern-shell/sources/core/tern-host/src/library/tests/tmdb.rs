@@ -106,6 +106,8 @@ pub(super) fn prefs() -> LibraryPrefs {
         top_rated_by: tern_core::prefs::RatingSource::default(),
         explore_region: String::new(),
         english_only: true,
+        up_next: true,
+        skip_intro: true,
     }
 }
 
@@ -131,7 +133,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::Details { id: i, details, .. }, _) if *i == id => {
                 Some(details.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -149,7 +153,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::Picture { id: i, image, .. }, _) if *i == id => {
                 Some(image.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 }
@@ -241,7 +247,7 @@ fn a_key_matches_what_a_scan_found_and_pictures_come_decoded() {
         {
             Some(item.clone())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let d = film.details.as_ref().expect("details");
     assert_eq!(
@@ -260,7 +266,7 @@ fn a_key_matches_what_a_scan_found_and_pictures_come_decoded() {
         LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) => {
             (item.matched == MatchState::Unmatched).then_some(())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     // the show and its episodes' own
     let show = r.seen("the show matched", |n| match n {
@@ -269,7 +275,7 @@ fn a_key_matches_what_a_scan_found_and_pictures_come_decoded() {
         {
             Some(item.clone())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     // its season fetched (after the show's own details)
     r.seen("the season", |n| match n {
@@ -278,7 +284,7 @@ fn a_key_matches_what_a_scan_found_and_pictures_come_decoded() {
         {
             Some(())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let answer = r.show(show.show.expect("its show")).expect("episodes");
     // the show's item as the list has it, with TMDB's details
@@ -400,7 +406,7 @@ fn a_picture_asked_while_tmdb_is_down_waits_for_the_retry() {
         {
             Some(item.clone())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     r.seen("the season", |n| match n {
         LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
@@ -408,7 +414,7 @@ fn a_picture_asked_while_tmdb_is_down_waits_for_the_retry() {
         {
             Some(())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let seasons = r.episodes(show.show.expect("its show")).expect("episodes");
     let still = seasons[0].episodes[0]
@@ -470,7 +476,7 @@ fn a_share_mounted_starts_matching_at_once_after_tmdb_was_down() {
             MatchActivity::Offline { retry_in } => Some(retry_in),
             _ => None,
         },
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(offline, Duration::from_secs(60));
     let failed = settled(&asked);
@@ -491,7 +497,7 @@ fn a_share_mounted_starts_matching_at_once_after_tmdb_was_down() {
         {
             Some(*progress)
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(
         (done.films, done.shows),
@@ -553,7 +559,7 @@ fn a_cached_picture_that_doesn_t_decode_is_fetched_again() {
     r.scanned();
     let poster = r.seen("a poster ready", |n| match n {
         LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) => Some(*picture),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(r.picture(poster), Err(LibraryError::NoPicture));
     assert_eq!(
@@ -576,7 +582,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::Artwork { item: i, choices }, _) if *i == item => {
                 Some(choices.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 }
@@ -596,13 +604,13 @@ fn matched_rig(scratch: &Scratch, fs: &Fs, asked: &Arc<Mutex<Vec<String>>>) -> (
         {
             Some(item.id)
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     r.seen("Paper Boat unmatched", |n| match n {
         LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) => {
             (item.matched == MatchState::Unmatched).then_some(())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     (r, film)
 }
@@ -651,7 +659,7 @@ fn artwork_is_listed_and_chosen_through_the_host() {
         LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) if item.id == film => {
             item.artwork.clone()
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(
         (art.poster, art.backdrop),
@@ -779,7 +787,7 @@ fn resetting_the_artwork_empties_the_cache_and_fetches_the_defaults_again() {
             .artwork
             .as_ref()
             .and_then(|a| (a.poster == Some(chosen)).then_some(())),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     // the chosen poster fetched into the cache
     let _ = r.picture(chosen);
@@ -810,7 +818,7 @@ fn resetting_the_artwork_empties_the_cache_and_fetches_the_defaults_again() {
         LibraryNote::Event(LibraryEvent::ArtworkReset { titles, pictures }, _) => {
             Some((*titles, *pictures))
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert!(titles >= 1 && pictures >= 1, "{titles} {pictures}");
     for list in tern_api::library::ExploreList::ALL {
@@ -818,12 +826,14 @@ fn resetting_the_artwork_empties_the_cache_and_fetches_the_defaults_again() {
             LibraryNote::Event(LibraryEvent::ExploreChanged { list: l, .. }, _) if *l == list => {
                 Some(())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         });
     }
     r.seen("films changed", |n| match n {
         LibraryNote::Event(LibraryEvent::ListChanged { kind: Kind::Films }, _) => Some(()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert!(
         !cached(&dir).contains(&chosen_file),
@@ -836,7 +846,7 @@ fn resetting_the_artwork_empties_the_cache_and_fetches_the_defaults_again() {
         LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) if item.id == film => {
             item.artwork.clone().filter(|a| a.poster.is_some())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let poster = art.poster.expect("a poster");
     assert!(poster.0 > chosen.0, "ids never used again");

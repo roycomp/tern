@@ -683,3 +683,172 @@ fn a_source_added_or_changed_is_scanned_after_a_while() {
         "the new share's film found"
     );
 }
+
+/// The marks of the episode that plays, said once, right after its `Media`; the next episode
+/// played over it from its credits on opens at once, and it is watched; a switch off leaves
+/// its part out; none for a film.
+#[test]
+fn an_episodes_marks_come_after_its_media_and_the_next_opens_at_once() {
+    use tern_api::library::{Marks, Title};
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    crate::library::tests::marks::keep(&scratch);
+    let dir = "/media/videos/Harbour Lights {imdb-tt0000002}/Season 01";
+    let paths = [1, 2].map(|n| format!("{dir}/Harbour Lights - S01E0{n}.mkv"));
+    let fs = Fs::with(&[
+        (&paths[0], 900_000_000),
+        (&paths[1], 900_000_000),
+        ("/media/videos/Films/a.mkv", 4_000_000_000),
+    ]);
+    let mut r = Rig::new(Options {
+        library: Some(config_for_shell(&scratch, &fs)),
+        ..Options::default()
+    });
+    r.ready();
+    r.until("the first scan", |r| {
+        r.library_told()
+            .iter()
+            .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+    });
+    // the marks said under `session`, each with whether the session's `Media` came before
+    let marks = |r: &Rig, session: SessionId| -> Vec<(Marks, bool)> {
+        let mut read = false;
+        let mut said = Vec::new();
+        for e in r.core_events() {
+            match e {
+                CoreEvent::Playback(PlaybackEvent::Media { session: s, .. }) if s == session => {
+                    read = true;
+                }
+                CoreEvent::Library(LibraryEvent::Marks { session: s, marks }) if s == session => {
+                    said.push((*marks, read));
+                }
+                _ => {}
+            }
+        }
+        said
+    };
+    let secs = Duration::from_secs;
+    // the show's item: its first episode plays
+    let id = QueryId(1);
+    r.ask(LibraryRequest::All {
+        id,
+        kind: Kind::Shows,
+        sort: tern_api::library::Sort::Title,
+    });
+    let shows = |r: &Rig| {
+        r.library_told().into_iter().find_map(|e| match e {
+            LibraryEvent::All {
+                id: i,
+                list: Ok(list),
+                ..
+            } if i == id => Some(list.items),
+            _ => None,
+        })
+    };
+    r.until("the shows", |r| shows(r).is_some());
+    let show = shows(&r).and_then(|s| s.first().cloned()).expect("a show");
+    let s1 = SessionId(1);
+    r.play_item(s1, show.id);
+    r.until("its marks", |r| !marks(r, s1).is_empty());
+    let (first, after_media) = marks(&r, s1).remove(0);
+    assert!(after_media);
+    assert_eq!(first.intro, Some((secs(95), secs(150))));
+    assert_eq!(first.credits, Some(secs(30_000)));
+    let next = first.next.expect("the second episode");
+    assert!(matches!(&next.title, Title::Episode { episodes, .. } if episodes == &[2]));
+    let played = r.playing(s1).remove(0).0;
+    assert!(!played.state.watched);
+
+    // into its credits, then the next over it: opened in the same turn, without a look-up
+    r.ask(PlaybackRequest::SeekBy {
+        session: s1,
+        millis: 30_000_000,
+    });
+    r.until("past the credits' start", |r| r.position() >= secs(30_000));
+    let s2 = SessionId(2);
+    r.play_item(s2, next.id);
+    assert_eq!(r.shell.sessions.current(), Some(s2));
+    assert!(r.shell.looking_up.is_none());
+    r.until("the first watched", |r| {
+        r.item_now(played.id).is_some_and(|i| i.state.watched)
+    });
+    // the last on the box: nothing follows, no title sequence is known
+    r.until("its marks", |r| !marks(r, s2).is_empty());
+    let (last, _) = marks(&r, s2).remove(0);
+    assert_eq!((last.intro, last.next), (None, None));
+    assert!(last.credits.is_some_and(|c| c > secs(30_000)));
+
+    // both switches off: the credits alone
+    for key in ["player.up_next", "player.skip_intro"] {
+        r.set(|id| ApiSettingsRequest::Set {
+            id,
+            key: SettingKey::new(key),
+            value: Value::Switch(false),
+        });
+    }
+    let s3 = SessionId(3);
+    r.play_item(s3, played.id);
+    r.until("its marks", |r| !marks(r, s3).is_empty());
+    let off = Marks {
+        intro: None,
+        credits: Some(secs(30_000)),
+        next: None,
+    };
+    assert_eq!(marks(&r, s3), [(off, true)]);
+
+    // a film, and an episode's file opened by its path: none
+    let film_item = r.row(9, Row::RecentlyAdded).expect("a row")[0].id;
+    let s4 = SessionId(4);
+    r.play_item(s4, film_item);
+    r.until("the film plays", |r| {
+        r.heard(&PlaybackEvent::Started { session: s4 })
+    });
+    for _ in 0..20 {
+        r.turn();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(marks(&r, s4).is_empty());
+    // said once for each of the others
+    for s in [s1, s2, s3] {
+        assert_eq!(marks(&r, s).len(), 1, "{s:?}");
+    }
+}
+
+/// The player hears that another episode follows as the marks are said, so the screen stays
+/// in its output between the two; not when none does, and a full queue costs only that.
+#[test]
+fn the_player_is_told_that_an_episode_follows() {
+    use crate::library::marks::{Facts, Gathering};
+    use tern_api::library::fake::FakeLibrary;
+    use tern_api::playback::fake::sample_media;
+    let next = FakeLibrary::new().item(ItemId(6)).expect("an episode");
+    let followed = Facts {
+        next: Some((PathBuf::from("/m/2.mkv"), next)),
+        ..Facts::default()
+    };
+    for (facts, room, told) in [
+        (followed.clone(), 1, true),
+        (followed, 0, false),
+        (Facts::default(), 1, false),
+    ] {
+        let mut r = Rig::new(Options::default());
+        let queue = r.queue();
+        let session = SessionId(1);
+        r.playing_on(&queue, session);
+        queue.room(room);
+        let open = r.shell.sessions.current_open().expect("a session");
+        let mut g = Gathering::new(session, open, true, true);
+        g.media(&sample_media("Harbour Lights S01E01.mkv"));
+        g.facts(facts);
+        r.shell.marks = Some(g);
+        r.shell.say_marks();
+        assert_eq!(queue.taken().contains(&"followed"), told, "room {room}");
+        // said to the UI in every case, and the file plays on
+        r.sync();
+        let said = |e: &LibraryEvent| matches!(e, LibraryEvent::Marks { .. });
+        assert_eq!(r.library_told().iter().filter(|e| said(e)).count(), 1);
+        assert!(r.shell.sessions.playing());
+    }
+}

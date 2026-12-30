@@ -1280,6 +1280,7 @@ impl PlayerControl for Counting {
     fn chapter(&mut self, _step: ChapterStep) {}
     fn stop(&mut self) {}
     fn release_audio(&mut self) {}
+    fn set_followed(&mut self, _followed: bool) {}
     fn status(&self) -> PlayerStatus {
         PlayerStatus {
             opened: self.opened,
@@ -2204,6 +2205,7 @@ impl PlayerControl for Dropping {
     fn chapter(&mut self, _step: ChapterStep) {}
     fn stop(&mut self) {}
     fn release_audio(&mut self) {}
+    fn set_followed(&mut self, _followed: bool) {}
     fn status(&self) -> PlayerStatus {
         PlayerStatus::default()
     }
@@ -2531,6 +2533,9 @@ impl PlayerControl for QueuePlayer {
     }
     fn release_audio(&mut self) {
         self.send("release audio")
+    }
+    fn set_followed(&mut self, followed: bool) {
+        self.send(if followed { "followed" } else { "not followed" })
     }
     fn status(&self) -> PlayerStatus {
         PlayerStatus::default()

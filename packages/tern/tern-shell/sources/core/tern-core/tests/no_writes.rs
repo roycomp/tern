@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 /// The known writers and device opens, by file (relative to `sources/`), word and count.
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
     // the library's HTTPS: FFmpeg's I/O opened read-write on `tls://<host>:443` only (one of
-    // tern-library's HOSTS: TMDB's, MDBList's, OpenSubtitles.com's, checked in Rust; `protocol_whitelist` tls,tcp: no `file`
+    // tern-library's HOSTS: TMDB's, MDBList's, OpenSubtitles.com's, IntroDB's, checked in Rust; `protocol_whitelist` tls,tcp: no `file`
     // protocol can be reached), to write the request and read the answer on the socket
     (
         "core/tern-library/csrc/ffpic.c",

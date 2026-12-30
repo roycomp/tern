@@ -35,6 +35,8 @@ pub(super) struct Worker {
     pub(super) fetch: std::sync::Arc<super::fetcher::FetchShared>,
     /// The probe's: a file's information is asked of it.
     pub(super) probe: Option<super::probe::ProbeAsk>,
+    /// IntroDB's data: an episode's marks are looked up in it.
+    pub(super) introdb: tern_library::introdb::Kept,
 }
 
 impl Worker {
@@ -55,6 +57,14 @@ impl Worker {
                     if let Some(lib) = lib.as_mut() {
                         self.save(lib, s);
                     }
+                }
+                // always answered: the loop waits for it to say the marks
+                Job::Follow { open, item } => {
+                    let facts = lib
+                        .as_mut()
+                        .map(|lib| super::marks::look_up(lib, &self.introdb, item))
+                        .unwrap_or_default();
+                    (self.notify)(LibraryNote::Follows { open, facts });
                 }
                 Job::ForgetPlace(root) => {
                     if let Some(lib) = lib.as_mut() {

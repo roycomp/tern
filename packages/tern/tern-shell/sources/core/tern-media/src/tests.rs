@@ -4835,3 +4835,5 @@ fn the_control_thread_sleeps_while_paused_and_wakes_for_the_end() {
     back_in_the_ui_mode(&display);
     assert!(paused <= 1, "{paused} turns while paused");
 }
+
+mod follow;

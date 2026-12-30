@@ -28,7 +28,8 @@ sequence if that can be had the same way.
    first half and lasts 5 s to 5 min. Never guessed: without a time there is no button.
 3. **IntroDB's open data, not its API.** The whole export (1.7 MB, daily, ODbL 1.0) is kept on the box and looked up there,
    so nobody is told what is watched. Fetched at most once a week, only while one of the two settings is on, checked against
-   the manifest's sha256. Credited in Settings: "Contains data from IntroDB (introdb.app), available under the ODbL."
+   the manifest's sha256. Credited in the README beside TMDB and MDBList, not on screen (the user, 2026-12-17: no notice of
+   a service's on the box): "Contains data from IntroDB (introdb.app), available under the ODbL."
    TheIntroDB (theintrodb.org) was left out: it is asked per episode, and has no open data.
 4. **The next episode** is the one that follows in the show's order and is on the box: the next number of the season, or the
    first of the next season after the season's last. None over a gap (an episode missing), and none for specials.

@@ -15,6 +15,12 @@
 //!
 //! Every queue item carries the generation it belongs to; a seek starts a new generation, and
 //! each thread drops what is older.
+//!
+//! One file after another: an open while a file plays, or within [`HOLD`] of the end of one
+//! said to be followed ([`Player::set_followed`]), finds the last file's output kept
+//! (`tern_display::Display::hold_output`: the plane off, its frames released), so files that
+//! want the same output follow each other without a mode change. Every other end restores the
+//! UI mode at once.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -79,6 +85,9 @@ const SEEK_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 1
 /// decoder inside FFmpeg that never returns) is left behind, so the screen comes back and
 /// the next file can open.
 const JOIN_PATIENCE: Duration = Duration::from_secs(3);
+/// How long the output of a file that played to its end is kept for the next one to open
+/// ([`Player::set_followed`]).
+pub(crate) const HOLD: Duration = Duration::from_millis(500);
 /// The decode thread's name: the one thread whose being left behind holds a device.
 const DECODE: &str = "decode";
 
@@ -299,6 +308,8 @@ enum Command {
     SelectSubtitles(usize),
     SetSubtitleMode(SubtitleMode),
     AddSubtitle(PathBuf),
+    /// Another file is to follow the one playing ([`Player::set_followed`]).
+    Followed(bool),
     Stop,
     Quit,
     /// A session's outcome may have changed ([`Bell`]): nothing to do but look.
@@ -344,6 +355,9 @@ pub struct Player {
     control: Option<JoinHandle<()>>,
     /// The last command given wasn't taken, and why ([`PlayerControl::dropped`]).
     dropped: Option<Dropped>,
+    display: Arc<Display>,
+    /// [`Ctx::kept`].
+    kept: Arc<AtomicBool>,
     /// The control thread's turns of its loop, for the tests.
     #[cfg(test)]
     turns: Arc<AtomicU64>,
@@ -354,6 +368,10 @@ struct Ctx<B: Backend> {
     display: Arc<Display>,
     settings: Arc<Settings>,
     status: Arc<Mutex<PlayerStatus>>,
+    /// The status's display is one kept for the next file, not a playing file's: true for as
+    /// long as the display holds it (`Display::output_held`), which may give it up by itself
+    /// (a new sink, another UI mode). Changed under the status's lock.
+    kept: Arc<AtomicBool>,
     events: Sender<PlayerEvent>,
     bell: Bell,
     #[cfg(test)]
@@ -371,13 +389,15 @@ impl Player {
     ) -> std::io::Result<Player> {
         let (tx, rx) = mpsc::sync_channel(16);
         let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let kept = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let turns = Arc::new(AtomicU64::new(0));
         let ctx = Ctx {
             backend,
-            display,
+            display: display.clone(),
             settings: Arc::new(settings),
             status: status.clone(),
+            kept: kept.clone(),
             events,
             bell: Bell::new(tx.clone()),
             #[cfg(test)]
@@ -391,6 +411,8 @@ impl Player {
             status,
             control: Some(control),
             dropped: None,
+            display,
+            kept,
             #[cfg(test)]
             turns,
         })
@@ -442,8 +464,24 @@ impl PlayerControl for Player {
     fn release_audio(&mut self) {
         self.send(Command::ReleaseAudio);
     }
+    /// Whether another file is to follow the one playing, or being opened (off at each
+    /// open): said by the caller as soon as it knows, as often as it likes. A file followed
+    /// that plays to its end leaves the screen in its output, the video plane off, for the
+    /// open that comes within [`HOLD`] of its `Ended`: a next file that wants the same output
+    /// then plays without a mode change. When none comes, or a stop does, the UI mode is
+    /// restored after all, told with a `ModeChanged`. Without it, the UI mode is back before
+    /// `Ended`. (An open while a file plays keeps the output by itself.)
+    fn set_followed(&mut self, followed: bool) {
+        self.send(Command::Followed(followed));
+    }
     fn status(&self) -> PlayerStatus {
-        lock(&self.status).clone()
+        let st = lock(&self.status);
+        let mut now = st.clone();
+        // a kept output the display has given up since
+        if self.kept.load(Ordering::Acquire) && !self.display.output_held() {
+            (now.display, now.output) = (None, None);
+        }
+        now
     }
     fn configure(&mut self, settings: &Settings) {
         self.send(Command::Configure(Box::new(settings.clone())));
@@ -514,17 +552,65 @@ fn take_waiting(rx: &Receiver<Command>, pending: &mut VecDeque<Command>) {
     }
 }
 
+/// The output of a file that played to its end, kept for the next one.
+struct Hold {
+    until: Instant,
+    output: OutputState,
+}
+
+impl Hold {
+    /// No file took it: the UI mode comes back. The file's end was told already, with the
+    /// screen as it was, so the change is told by itself.
+    fn end<B: Backend>(self, ctx: &Ctx<B>, why: &str) {
+        log!("no file follows in the last one's output ({why})");
+        restore_ui(ctx);
+        if !same_output(&self.output, &ctx.display.output()) {
+            let _ = ctx.events.send(PlayerEvent::ModeChanged);
+        }
+    }
+}
+
+/// The screen as the UI had it (no modeset when the display went there by itself while an
+/// output was kept); the status then has no display set for a file.
+fn restore_ui<B: Backend>(ctx: &Ctx<B>) {
+    match ctx.display.restore_ui() {
+        Ok(()) => log!("display back to the UI mode in SDR"),
+        Err(e) => log!("can't restore the UI mode: {e}"),
+    }
+    let mut st = lock(&ctx.status);
+    st.display = None;
+    st.output = None;
+    ctx.kept.store(false, Ordering::Release);
+}
+
 fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
     let mut session: Option<Session<B>> = None;
+    // the last file's output, kept a moment for the next: the one thing that ends by the
+    // clock here
+    let mut hold: Option<Hold> = None;
     // commands taken off the channel early, in order: they go first
     let mut pending: VecDeque<Command> = VecDeque::new();
     loop {
         #[cfg(test)]
         ctx.turns.fetch_add(1, Ordering::Relaxed);
         // nothing comes by itself: a command, or a session's thread ringing ([`Bell`])
-        let cmd = match pending.pop_front() {
-            Some(c) => c,
-            None => rx.recv().unwrap_or(Command::Quit),
+        let left = hold
+            .as_ref()
+            .map(|h| h.until.saturating_duration_since(Instant::now()));
+        let next = match (pending.pop_front(), left) {
+            (Some(c), _) => Ok(c),
+            (None, None) => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            (None, Some(left)) => rx.recv_timeout(left),
+        };
+        let cmd = match next {
+            Ok(c) => c,
+            Err(RecvTimeoutError::Disconnected) => Command::Quit,
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(h) = hold.take() {
+                    h.end(&ctx, "none was opened in time");
+                }
+                continue;
+            }
         };
         match cmd {
             Command::Configure(settings) => {
@@ -536,9 +622,26 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
             }
             Command::Open(path) => {
                 if let Some(s) = session.take() {
-                    s.finish(&ctx);
+                    s.finish(&ctx, true);
                 }
+                // what is kept, the open takes or gives back
+                hold = None;
                 session = Session::open(&ctx, &path);
+            }
+            Command::Followed(followed) => {
+                if let Some(s) = &mut session
+                    && s.followed != followed
+                {
+                    log!(
+                        "{}",
+                        if followed {
+                            "another file follows this one: its output is kept at the end"
+                        } else {
+                            "no file follows this one"
+                        }
+                    );
+                    s.followed = followed;
+                }
             }
             Command::Play => {
                 if let Some(s) = &mut session {
@@ -617,15 +720,21 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
             }
             Command::Stop => {
                 if let Some(s) = session.take() {
-                    s.finish(&ctx);
+                    s.finish(&ctx, false);
                     set_state(&ctx, PlayerState::Idle);
                     let _ = ctx.events.send(PlayerEvent::Stopped);
+                }
+                if let Some(h) = hold.take() {
+                    h.end(&ctx, "a stop");
                 }
             }
             Command::Quit => {
                 if let Some(s) = session.take() {
-                    s.finish(&ctx);
+                    s.finish(&ctx, false);
                     set_state(&ctx, PlayerState::Idle);
+                }
+                if let Some(h) = hold.take() {
+                    h.end(&ctx, "the player ends");
                 }
                 return;
             }
@@ -634,7 +743,13 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
         ctx.bell.answer();
         let outcome = session.as_ref().and_then(|s| s.outcome());
         if let Some(mut outcome) = outcome {
-            let left = session.take().map(|s| s.finish(&ctx)).unwrap_or_default();
+            let left = match session.take() {
+                Some(s) => {
+                    let keep = s.followed && outcome.is_ok();
+                    s.finish(&ctx, keep)
+                }
+                None => Vec::new(),
+            };
             if left.contains(&DECODE) {
                 // the file's end carries it, typed: the core restarts the program for it
                 let what = match outcome {
@@ -654,6 +769,10 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                 Ok(()) => {
                     log!("ended");
                     set_state(&ctx, PlayerState::Ended);
+                    hold = ctx.display.output_held().then(|| Hold {
+                        until: Instant::now() + HOLD,
+                        output: ctx.display.output(),
+                    });
                     let _ = ctx.events.send(PlayerEvent::Ended);
                 }
                 Err(e) => {
@@ -693,6 +812,8 @@ struct Session<B: Backend> {
     last_seek: Option<Instant>,
     /// A chapter step in a file without chapters, in seconds.
     step_without: f64,
+    /// Another file is to follow at its end ([`Player::set_followed`]).
+    followed: bool,
 }
 
 impl<B: Backend> Session<B> {
@@ -702,12 +823,17 @@ impl<B: Backend> Session<B> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         {
+            // the last file's output, kept for this one: the display says what it is until
+            // this file's is set
+            let display = ctx.display.output_held().then(|| ctx.display.info());
             let mut st = lock(&ctx.status);
             let opened = st.opened + 1;
+            ctx.kept.store(display.is_some(), Ordering::Release);
             *st = PlayerStatus {
                 state: PlayerState::Opening,
                 name,
                 opened,
+                display,
                 ..PlayerStatus::default()
             };
         }
@@ -720,6 +846,9 @@ impl<B: Backend> Session<B> {
             Err(e) => {
                 let msg = format!("can't open {}: {e}", path.display());
                 log!("{msg}");
+                if ctx.kept.load(Ordering::Acquire) {
+                    restore_ui(ctx);
+                }
                 set_state(ctx, PlayerState::Failed(msg.clone()));
                 let _ = ctx
                     .events
@@ -788,13 +917,14 @@ impl<B: Backend> Session<B> {
             eld: None,
             text_ready: false,
             text_q: None,
+            followed: false,
         };
         match s.start(ctx, demux) {
             Ok(()) => Some(s),
             Err(e) => {
                 let msg = e.to_string();
                 log!("can't play: {msg}");
-                s.finish(ctx);
+                s.finish(ctx, false);
                 set_state(ctx, PlayerState::Failed(msg.clone()));
                 let _ = ctx
                     .events
@@ -1174,7 +1304,13 @@ impl<B: Backend> Session<B> {
         // the modes and the UI mode as one hot-plug left them
         let (modes, ui) = ctx.display.mode_list();
         let before = ctx.display.output();
-        let (mode, kind) = pick_mode(&modes, ui, &before, &video, s);
+        // the mode a file stays in when the refresh rate isn't adjusted is the UI's, with the
+        // last file's output still there too
+        let stay = match modes.get(ui) {
+            Some(ui) if ctx.display.output_held() => ui.clone(),
+            _ => before.mode.clone(),
+        };
+        let (mode, kind) = pick_mode(&modes, ui, &stay, &video, s);
         let hdr_out = dynamic != Dynamic::Sdr;
         let req = OutputRequest {
             mode: mode.clone(),
@@ -1231,6 +1367,7 @@ impl<B: Backend> Session<B> {
             let mut st = lock(&ctx.status);
             st.display = Some(dinfo);
             st.output = Some(output_info);
+            ctx.kept.store(false, Ordering::Release);
         }
         if changed {
             let _ = ctx.events.send(PlayerEvent::ModeChanged);
@@ -2031,11 +2168,16 @@ impl<B: Backend> Session<B> {
         (t.video_ended && audio_done).then_some(Ok(()))
     }
 
-    /// Stops and joins the threads, then puts the screen back as the UI had it. A thread
-    /// still running after [`JOIN_PATIENCE`] (stuck in FFmpeg or a driver) is left behind and
-    /// named in what this returns: the screen comes back all the same and the next file can
-    /// open, though what the thread holds (a decoder's buffers) stays held.
-    fn finish(mut self, ctx: &Ctx<B>) -> Vec<&'static str> {
+    /// Stops and joins the threads, then puts the screen back as the UI had it; with `keep`,
+    /// another file may follow, and the output stays as it is, the video plane off
+    /// (`Display::hold_output`), if this one ended well: no failure, every thread joined.
+    /// Either way this file's frames and framebuffers are released when it returns, before
+    /// the next decoder asks for its own (4K fits in CMA once).
+    ///
+    /// A thread still running after [`JOIN_PATIENCE`] (stuck in FFmpeg or a driver) is left
+    /// behind and named in what this returns: the screen comes back all the same and the next
+    /// file can open, though what the thread holds (a decoder's buffers) stays held.
+    fn finish(mut self, ctx: &Ctx<B>, keep: bool) -> Vec<&'static str> {
         self.sh.stop.store(true, Ordering::Release);
         if let Some(q) = &self.text_q {
             q.close();
@@ -2085,14 +2227,20 @@ impl<B: Backend> Session<B> {
         self.sh.video_q.clear();
         self.sh.audio_q.clear();
         ctx.display.set_driven(false);
-        match ctx.display.restore_ui() {
-            Ok(()) => log!("display back to the UI mode in SDR"),
-            Err(e) => log!("can't restore the UI mode: {e}"),
-        }
-        {
-            let mut st = lock(&ctx.status);
-            st.display = None;
-            st.output = None;
+        let kept = keep && left.is_empty() && self.failure().is_none() && {
+            let held = ctx.display.hold_output();
+            match &held {
+                Ok(()) => log!("the output stays for the next file, the video plane off"),
+                Err(e) => log!("can't keep the output for the next file: {e}"),
+            }
+            held.is_ok()
+        };
+        if kept {
+            // under the status's lock: a reader sees the display as it was, or as kept
+            let _st = lock(&ctx.status);
+            ctx.kept.store(true, Ordering::Release);
+        } else {
+            restore_ui(ctx);
         }
         if left.contains(&DECODE) {
             // before the event that ends the file, whichever it is: the core restarts the
@@ -2120,7 +2268,7 @@ fn match_name(kind: ModeMatch, switching: bool) -> String {
 fn pick_mode(
     modes: &[ModeTiming],
     ui: usize,
-    now: &OutputState,
+    now: &ModeTiming,
     video: &VideoStream,
     s: &Settings,
 ) -> (ModeTiming, ModeMatch) {
@@ -2135,27 +2283,24 @@ fn pick_mode(
     if !s.mode_switch || modes.is_empty() {
         // the refresh rate stays the screen's; "Match resolution" may still take the video's
         // size at that rate (mode::choose_size_only)
-        let Some(here) = modes.iter().position(|m| *m == now.mode) else {
-            let kind = if mode::refresh_matches(&now.mode, video.rate, 1, policy.tolerance_ppm) {
+        let Some(here) = modes.iter().position(|m| m == now) else {
+            let kind = if mode::refresh_matches(now, video.rate, 1, policy.tolerance_ppm) {
                 ModeMatch::Exact
             } else {
                 ModeMatch::None
             };
             log!(
                 "refresh rate not adjusted (the settings, or TERN_MODE_SWITCH=0): staying in {}",
-                now.mode
+                now
             );
-            return (now.mode.clone(), kind);
+            return (now.clone(), kind);
         };
         let c = mode::choose_size_only(modes, here, video.rate, size, &policy);
-        let m = modes
-            .get(c.index)
-            .cloned()
-            .unwrap_or_else(|| now.mode.clone());
+        let m = modes.get(c.index).cloned().unwrap_or_else(|| now.clone());
         if c.index == here {
             log!(
                 "refresh rate not adjusted (the settings, or TERN_MODE_SWITCH=0): staying in {} ({}){}",
-                now.mode,
+                now,
                 c.kind,
                 if s.match_resolution {
                     "; no mode of the video's size at this rate"
@@ -2178,7 +2323,7 @@ fn pick_mode(
         .get(c.index)
         .or_else(|| modes.get(ui))
         .cloned()
-        .unwrap_or_else(|| now.mode.clone());
+        .unwrap_or_else(|| now.clone());
     log!(
         "mode for {}x{} at {}/{} fps: {} ({}); the UI mode is {}",
         video.width,
@@ -2195,6 +2340,7 @@ fn pick_mode(
 fn same_output(a: &OutputState, b: &OutputState) -> bool {
     a.mode == b.mode
         && a.dynamic == b.dynamic
+        && a.hdr == b.hdr
         && a.colorspace == b.colorspace
         && a.max_bpc == b.max_bpc
 }

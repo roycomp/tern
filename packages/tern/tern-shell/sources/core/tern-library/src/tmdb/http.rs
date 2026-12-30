@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! HTTPS to TMDB's two hosts, MDBList's and OpenSubtitles.com's, and nothing else: a request
+//! HTTPS to TMDB's two hosts, MDBList's, OpenSubtitles.com's and IntroDB's, and nothing else: a request
 //! ([`Request`]: one of [`HOSTS`], a path and query, a bearer token or none, OpenSubtitles.com's
 //! `Api-Key` or none, a JSON body for a POST), an answer
 //! ([`Response`]: the status, `Retry-After`, MDBList's `X-RateLimit-*`, the body), behind
@@ -37,14 +37,17 @@ pub const SUBTITLES_HOST: &str = "api.opensubtitles.com";
 pub const SUBTITLES_VIP_HOST: &str = "vip-api.opensubtitles.com";
 /// Where its download links lead (docs/logs/2026-12-22-subtitle-providers.md).
 pub const SUBTITLES_FILE_HOST: &str = "www.opensubtitles.com";
+/// IntroDB's open data (`crate::introdb`): two files, asked for without a word of why.
+pub const INTRODB_HOST: &str = "data.introdb.app";
 /// The only hosts a request goes to.
-pub const HOSTS: [&str; 6] = [
+pub const HOSTS: [&str; 7] = [
     API_HOST,
     IMAGE_HOST,
     MDBLIST_HOST,
     SUBTITLES_HOST,
     SUBTITLES_VIP_HOST,
     SUBTITLES_FILE_HOST,
+    INTRODB_HOST,
 ];
 /// What OpenSubtitles.com asks every program to call itself: its name and version (a bare or a
 /// library's name is refused).
@@ -56,6 +59,7 @@ pub enum Service {
     Tmdb,
     MdbList,
     OpenSubtitles,
+    IntroDb,
 }
 
 /// The service of one of [`HOSTS`]; none for any other host.
@@ -64,6 +68,7 @@ pub fn service(host: &str) -> Option<Service> {
         API_HOST | IMAGE_HOST => Some(Service::Tmdb),
         MDBLIST_HOST => Some(Service::MdbList),
         SUBTITLES_HOST | SUBTITLES_VIP_HOST | SUBTITLES_FILE_HOST => Some(Service::OpenSubtitles),
+        INTRODB_HOST => Some(Service::IntroDb),
         _ => None,
     }
 }
@@ -308,7 +313,7 @@ pub fn request_bytes(req: &Request) -> Vec<u8> {
     let method = if req.body.is_some() { "POST" } else { "GET" };
     let agent = match service(req.host) {
         Some(Service::OpenSubtitles) => SUBTITLES_AGENT,
-        Some(Service::Tmdb | Service::MdbList) | None => "Tern",
+        Some(Service::Tmdb | Service::MdbList | Service::IntroDb) | None => "Tern",
     };
     let mut out = format!(
         "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {agent}\r\nAccept: {}\r\n\

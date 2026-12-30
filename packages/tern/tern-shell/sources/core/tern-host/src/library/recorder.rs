@@ -14,8 +14,10 @@
 //!   replaced by another is recorded as the other begins ([`Recorder::begin`]).
 //! - What is recorded: [`Recording::at`] (a position in the first minute takes a resume point
 //!   away only at a stop the user asked).
-//! - Played to its end, or past the watched mark ([`Recording::of`]): watched, once; nothing
-//!   more for the session after that.
+//! - Played to its end, or past the watched mark ([`Recording::of`]), or an episode into its
+//!   end credits ([`Recorder::credits`]), whichever comes first: watched, once; nothing more
+//!   for the session after that. So an episode left in its credits for the next one is
+//!   watched.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -46,6 +48,8 @@ struct Track {
     seeking: bool,
     position: Option<Duration>,
     duration: Option<Duration>,
+    /// Where an episode's end credits start, once known.
+    credits: Option<Duration>,
     playing: bool,
     /// The loop's clock at the last record (or the start, or a resume).
     since: Duration,
@@ -84,6 +88,7 @@ impl Recorder {
             seeking: false,
             position: None,
             duration: None,
+            credits: None,
             playing: false,
             since: Duration::ZERO,
             saved: false,
@@ -96,6 +101,14 @@ impl Recorder {
     pub(crate) fn seeking(&mut self, session: SessionId) {
         if let Some(t) = self.track.as_mut().filter(|t| t.session == session) {
             t.seeking = true;
+        }
+    }
+
+    /// Where the end credits of the episode `session` plays start: from there on it is
+    /// watched.
+    pub(crate) fn credits(&mut self, session: SessionId, at: Duration) {
+        if let Some(t) = self.track.as_mut().filter(|t| t.session == session) {
+            t.credits = Some(at);
         }
     }
 
@@ -175,8 +188,10 @@ impl Recorder {
         if !t.started || t.seeking || t.watched {
             return None;
         }
+        let in_credits = t.credits.is_some_and(|c| t.position >= Some(c));
         let recording = match end {
             Some(End::Finished) => Recording::Watched,
+            _ if in_credits => Recording::Watched,
             // a stop the user asked may take the resume point away; nothing else does
             Some(
                 End::Stopped
@@ -315,6 +330,65 @@ mod tests {
         let s = r.event(&end, secs(5)).expect("the end");
         assert_eq!(s.recording, Recording::Watched);
         assert_eq!(s.duration, None);
+    }
+
+    /// An episode is watched from its credits on when they start before the usual mark, and
+    /// from the usual mark on when they start after it; replaced or stopped there, too.
+    #[test]
+    fn an_episode_in_its_credits_is_watched() {
+        const EPISODE: Duration = Duration::from_secs(2700);
+        // the usual mark of 45 minutes: 2430 s (90 %)
+        let at = |credits: Option<u64>, position: u64| {
+            let mut r = started(Some(ItemId(7)));
+            if let Some(c) = credits {
+                r.credits(S, secs(c));
+            }
+            // another session's change nothing
+            r.credits(SessionId(9), secs(0));
+            r.observe(S, secs(position), EPISODE);
+            r
+        };
+        let table = [
+            (Some(2100), 2099, false),
+            (Some(2100), 2100, true),
+            (Some(2600), 2429, false),
+            (Some(2600), 2430, true),
+            (None, 2429, false),
+            (None, 2430, true),
+        ];
+        for (credits, position, watched) in table {
+            let expected = if watched {
+                Recording::Watched
+            } else {
+                Recording::Resume(secs(position))
+            };
+            let why = format!("{credits:?} at {position}");
+            // the next one played over it
+            let s = at(credits, position)
+                .begin(SessionId(4), PathBuf::from("/b.mkv"), None, secs(9))
+                .expect("replaced");
+            assert_eq!(s.recording, expected, "{why}");
+            // stopped, by the user or not; paused; the timed record
+            for end in [End::Stopped, End::TvStandby, End::SourceLost] {
+                let ended = PlaybackEvent::Ended { session: S, end };
+                let s = at(credits, position).event(&ended, secs(9)).expect("ended");
+                assert_eq!(s.recording, expected, "{why}, {end:?}");
+            }
+            let paused = PlaybackEvent::Paused { session: S };
+            let s = at(credits, position)
+                .event(&paused, secs(9))
+                .expect("paused");
+            assert_eq!(s.recording, expected, "{why}");
+            let s = at(credits, position).tick(secs(31)).expect("timed");
+            assert_eq!(s.recording, expected, "{why}");
+        }
+        // before any position was read: nothing, as ever
+        let mut r = started(None);
+        r.credits(S, secs(0));
+        assert_eq!(
+            r.event(&PlaybackEvent::Paused { session: S }, secs(2)),
+            None
+        );
     }
 
     #[test]

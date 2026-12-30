@@ -324,7 +324,8 @@ pub enum PlayerEvent {
     Opening,
     /// The file plays (after opening, the mode switch and the TV's settle time).
     Started,
-    /// The file played to its end; the display is back in the UI mode.
+    /// The file played to its end; the display is back in the UI mode, or, for a file followed
+    /// by another ([`PlayerControl::set_followed`]), about to be unless that one opens at once.
     Ended,
     /// Opening or playing failed; the display is back in the UI mode.
     Failed(Failure),
@@ -477,6 +478,12 @@ pub trait PlayerControl {
     /// it to a paused file only (after the standby's own pause). No default: a wrapper that
     /// let it fall would keep the sound system fed for the whole limit.
     fn release_audio(&mut self);
+    /// Whether another file is to follow the one playing or being opened (off at each
+    /// `open`): one that plays to its end then leaves the screen in its output for a moment,
+    /// for the open that comes at once, so two files alike play without a mode change between
+    /// them. No default: a wrapper that let it fall would bring the mode changes back
+    /// unnoticed.
+    fn set_followed(&mut self, followed: bool);
     fn status(&self) -> PlayerStatus;
     /// The settings for the files opened from now on (a file playing keeps its own). Given
     /// before an `open`, they apply to that file.

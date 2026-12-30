@@ -202,7 +202,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::Explore { id: i, explore, .. }, files) if *i == id => {
                 Some((explore.clone(), files.clone()))
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -213,7 +215,9 @@ impl Rig {
             {
                 Some(*error)
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -246,7 +250,9 @@ impl Rig {
                 assert_eq!(*k, kind);
                 Some(details.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -273,11 +279,11 @@ fn ratings_come_after_matching_and_are_told_by_kind() {
     let (mut r, mdb) = rig(&scratch, &fs, false, keyed());
     r.seen("the films' ratings", |n| match n {
         LibraryNote::Event(LibraryEvent::RatingsChanged { kind: Kind::Films }, _) => Some(()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     r.seen("the shows' ratings", |n| match n {
         LibraryNote::Event(LibraryEvent::RatingsChanged { kind: Kind::Shows }, _) => Some(()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     r.seen("the rows asked again", |n| match n {
         LibraryNote::Event(
@@ -287,7 +293,7 @@ fn ratings_come_after_matching_and_are_told_by_kind() {
             },
             _,
         ) => Some(()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let films = r.all(Kind::Films, Sort::Title).expect("films");
     let lanterns = films
@@ -356,7 +362,7 @@ fn explore_lists_come_with_the_library_s_film() {
         {
             Some(())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     // the first ask: loading; then the list's change; then the list
     let (first, _) = r.explore(ExploreList::Popular);
@@ -521,7 +527,7 @@ fn explore_s_shows_come_with_the_library_s_show() {
         {
             Some(())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let (popular, files) = r.explore_loaded(ExploreList::PopularShows);
     assert_eq!(popular.by, None);

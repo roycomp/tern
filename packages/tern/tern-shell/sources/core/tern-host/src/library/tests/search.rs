@@ -120,7 +120,9 @@ impl Rig {
                     Err(e) => panic!("search {id:?} failed: {e:?}"),
                 }
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         };
         if let Some(r) = self.heard.iter().find_map(pick) {
             return r;
@@ -140,7 +142,9 @@ impl Rig {
                     },
                     _,
                 ) if *i == id => Some(r.clone()),
-                LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+                LibraryNote::Event(..)
+                | LibraryNote::Resolved { .. }
+                | LibraryNote::Follows { .. } => None,
             })
             .collect()
     }
@@ -153,7 +157,9 @@ impl Rig {
             {
                 Some(())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         });
     }
 }
@@ -281,7 +287,7 @@ fn the_library_at_once_tmdb_once_typing_stops_never_a_title_twice() {
         LibraryNote::Event(LibraryEvent::Picture { id: i, image, .. }, _) if *i == id => {
             Some(image.clone())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert!(
         matches!(
@@ -301,7 +307,7 @@ fn the_library_at_once_tmdb_once_typing_stops_never_a_title_twice() {
             },
             _,
         ) if *id == again => Some(res.clone()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(first.tmdb, TmdbSearch::Done);
     assert_eq!(names(&first), names(&done));

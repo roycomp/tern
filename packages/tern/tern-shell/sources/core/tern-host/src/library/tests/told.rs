@@ -357,7 +357,7 @@ fn a_request_goes_before_the_catch_up_and_an_instance_unset_stops_it() {
         LibraryNote::Event(LibraryEvent::TitleRequested { id: i, result, .. }, _) if *i == id => {
             Some(result.clone())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert!(answered.is_err());
     // unset: no more calls
@@ -504,7 +504,9 @@ fn the_ui_hears_of_titles_gone_from_the_instance_and_changed_there() {
                 e @ (LibraryEvent::ArrTitleGone { .. } | LibraryEvent::ArrTitleChanged { .. }),
                 _,
             ) => Some(e.clone()),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     };
     let mut heard: Vec<LibraryEvent> = (0..3).map(|_| news(&mut r)).collect();

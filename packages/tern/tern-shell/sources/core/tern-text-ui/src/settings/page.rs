@@ -54,7 +54,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 53] = [
+pub const PAGE: [Entry; 55] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -127,6 +127,8 @@ pub const PAGE: [Entry; 53] = [
         "Videos",
         "Skip without chapters",
     ),
+    entry("player.up_next", "Player", "Videos", "Up next"),
+    entry("player.skip_intro", "Player", "Videos", "Skip intro button"),
     // a look for the interfaces that draw glass, under Kodi's look and feel
     Entry {
         shown: Shown::Percent,

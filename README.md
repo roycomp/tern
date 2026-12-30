@@ -70,8 +70,10 @@ change the password (the wizard offers to) if SSH stays on.
 This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming and
 rental availability is provided by JustWatch through TMDB. Ratings are provided by
 [MDBList](https://mdblist.com/), subtitles found online by
-[OpenSubtitles.com](https://www.opensubtitles.com/). Each service needs your own free API key
-(TMDB is required, the others optional), and their terms apply: Tern is for personal, non-commercial
+[OpenSubtitles.com](https://www.opensubtitles.com/). Contains data from
+[IntroDB](https://introdb.app/) (intro and credits times), available under the
+[ODbL](https://opendatacommons.org/licenses/odbl/1-0/), which needs no key. The others need your
+own free API key (TMDB is required, the rest optional), and their terms apply: Tern is for personal, non-commercial
 use.
 
 ## Licence

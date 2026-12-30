@@ -188,6 +188,16 @@ impl FakeCore {
                     let changed = self.library.set_top_rated_by(by);
                     self.ready.extend(changed);
                 }
+                // and leaves out of the marks what is switched off
+                let on = |key: &str| {
+                    let settings = &self.settings.snapshot().settings;
+                    settings
+                        .iter()
+                        .find(|s| s.key.as_str() == key)
+                        .is_none_or(|s| s.value == crate::settings::Value::Switch(true))
+                };
+                let (up_next, skip_intro) = (on("player.up_next"), on("player.skip_intro"));
+                self.library.set_marked(up_next, skip_intro);
             }
             Request::Power(r) => self.power_request(*r),
             Request::Sources(r) => {
@@ -409,7 +419,13 @@ impl FakeCore {
         let events = f(&mut self.sessions);
         let after = self.sessions.progress().map(|p| p.position);
         let recorded = self.library.played(&events, before, after);
-        let mut out = playback(events);
+        let mut out = Vec::new();
+        for e in events {
+            // an episode's marks, right after its `Media`
+            let marks = self.library.marks(&e);
+            out.push(e.into());
+            out.extend(marks);
+        }
         out.extend(self.subtitles.follow(self.sessions.current()));
         out.extend(recorded);
         out

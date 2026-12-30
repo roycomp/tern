@@ -69,7 +69,7 @@ use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
 use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
 use tern_core::mode::UiModeOutcome;
-use tern_core::prefs::{Detected, Prefs};
+use tern_core::prefs::{Detected, PLAYER_SKIP_INTRO, PLAYER_UP_NEXT, Prefs};
 use tern_core::settings::Settings;
 use tern_core::status::{
     Dropped, Failure, FailureKind, PlayerControl, PlayerEvent, PlayerState, PlayerStatus,
@@ -81,6 +81,7 @@ use tern_input::{Input, monotonic_now, wait_readable};
 
 use crate::api;
 use crate::front::{Ended, Front, FrontConfig, Health, Stopped, UI_ENDED, UI_HUNG};
+use crate::library::marks::{Facts, Gathering};
 use crate::library::recorder::{Recorder, Save};
 use crate::library::{LibraryConfig, LibraryHost, LibraryNote};
 use crate::lister::{ListFn, Lister, Notify};
@@ -388,6 +389,7 @@ impl PlayerControl for NoPlayer {
     fn stop(&mut self) {}
     // no file: no audio to release
     fn release_audio(&mut self) {}
+    fn set_followed(&mut self, _followed: bool) {}
     fn status(&self) -> PlayerStatus {
         self.status.clone()
     }
@@ -457,6 +459,9 @@ impl PlayerControl for PlayerSlot {
     }
     fn release_audio(&mut self) {
         self.player.release_audio()
+    }
+    fn set_followed(&mut self, followed: bool) {
+        self.player.set_followed(followed)
     }
     fn status(&self) -> PlayerStatus {
         let mut s = self.player.status();
@@ -656,6 +661,8 @@ pub(crate) struct Shell<S: EventSource> {
     /// A library `Play` of an item the loop didn't know, being looked up, and the playback
     /// requests for its session that came meanwhile (asked once it opens).
     looking_up: Option<(SessionId, ItemId, Vec<PlaybackRequest>)>,
+    /// The marks of the episode that plays, until they are said.
+    marks: Option<Gathering>,
     /// Where the file playing stopped, recorded as it plays.
     recorder: Recorder,
     /// The loop's clock at its last pass (for what is told between two).
@@ -919,6 +926,7 @@ impl<S: EventSource> Shell<S> {
             library_open: None,
             library_playing: None,
             looking_up: None,
+            marks: None,
             recorder: Recorder::default(),
             clock: Duration::ZERO,
             source_lost: None,
@@ -1389,7 +1397,18 @@ impl<S: EventSource> Shell<S> {
         #[cfg(test)]
         self.told.push(e.clone());
         let ended = matches!(e, PlaybackEvent::Ended { .. });
+        // the episode playing is read: its marks can be said, after what it is
+        let read = match (&e, self.marks.as_mut()) {
+            (PlaybackEvent::Media { session, media }, Some(g)) if g.session == *session => {
+                g.media(media);
+                true
+            }
+            _ => false,
+        };
         self.send(e.into());
+        if read {
+            self.say_marks();
+        }
         // its search ends with it, told after it
         if ended {
             let open = self.sessions.current_open();
@@ -2774,6 +2793,8 @@ impl<S: EventSource> Shell<S> {
         }
         let before = self.sessions.current_open();
         let resume = playing.state.resume;
+        let episode =
+            matches!(playing.title, tern_api::library::Title::Episode { .. }).then_some(playing.id);
         self.library_open = Some((session, item));
         self.library_playing = Some((session, playing));
         self.playback(PlaybackRequest::Open { session, path }, now);
@@ -2784,6 +2805,9 @@ impl<S: EventSource> Shell<S> {
         // plays is, nor failed at once by the stand-in for a player)
         let opened =
             self.sessions.current_open() != before && self.sessions.current() == Some(session);
+        if opened && let Some(episode) = episode {
+            self.gather_marks(session, episode);
+        }
         let Some(start) = start.filter(|_| opened) else {
             return;
         };
@@ -2800,6 +2824,59 @@ impl<S: EventSource> Shell<S> {
             Some(Dropped::Busy) => log!("the player is busy: the item plays from its start"),
             Some(Dropped::Stopped) => self.player_gone(),
         }
+    }
+
+    /// An episode opened under `session`: its marks are put together from now on, with the
+    /// settings as they are now. What the library knows of it is asked of the worker; asked
+    /// in vain, the file alone says them.
+    fn gather_marks(&mut self, session: SessionId, episode: ItemId) {
+        let (Some(open), Some(lib)) = (self.sessions.current_open(), &self.library) else {
+            return;
+        };
+        let on = |key| self.settings.prefs().bool_value(key);
+        let mut g = Gathering::new(session, open, on(PLAYER_UP_NEXT), on(PLAYER_SKIP_INTRO));
+        if let Err(e) = lib.follow(open, episode) {
+            log!(
+                "library: item {}'s marks from its file alone ({e:?})",
+                episode.0
+            );
+            g.facts(Facts::default());
+        }
+        self.marks = Some(g);
+    }
+
+    /// The marks of the episode playing, said once both the player and the library have told
+    /// what they know; for a session that isn't current any more, never. The episode that
+    /// follows is kept, so its `Play` opens at once.
+    fn say_marks(&mut self) {
+        let current = self.sessions.current_open();
+        self.marks.take_if(|g| Some(g.open) != current);
+        let Some((marks, path)) = self.marks.as_ref().and_then(Gathering::marks) else {
+            return;
+        };
+        let Some(session) = self.marks.take().map(|g| g.session) else {
+            return;
+        };
+        if let Some(at) = marks.credits {
+            self.recorder.credits(session, at);
+        }
+        if let (Some(next), Some(path)) = (&marks.next, path) {
+            self.items.insert(next.id, (path, next.clone()));
+            // the next one likely opens as this one ends: the screen waits for it a moment
+            // before it goes back to the UI mode
+            if let Some(p) = self.player.as_mut() {
+                p.set_followed(true);
+                match p.dropped() {
+                    None => {}
+                    Some(Dropped::Busy) => {
+                        log!("the player is busy: the UI mode comes back before the next episode")
+                    }
+                    Some(Dropped::Stopped) => self.player_gone(),
+                }
+            }
+        }
+        let marks = Box::new(marks);
+        self.send(LibraryEvent::Marks { session, marks }.into());
     }
 
     /// The item being looked up for a `Play` is given up (another file opens first): the
@@ -2837,6 +2914,12 @@ impl<S: EventSource> Shell<S> {
                     );
                 }
                 self.send(e.into());
+            }
+            LibraryNote::Follows { open, facts } => {
+                if let Some(g) = self.marks.as_mut().filter(|g| g.open == open) {
+                    g.facts(facts);
+                    self.say_marks();
+                }
             }
             LibraryNote::Resolved {
                 session,

@@ -16,11 +16,12 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tern_core::chapters::Chapter;
+use tern_core::hdr::ContentLight;
 use tern_core::iec61937::{self, Codec, IdleFill, WireFormat};
 use tern_core::mode::FrameRate;
 use tern_core::noise::{IdleNoise, PcmIdle};
@@ -110,6 +111,24 @@ pub struct FakeBackend {
     pub hang: Option<Arc<FakeHang>>,
     /// A demuxer whose read of frame `at_open` blocks (a slow share), until released.
     pub demux_hang: Option<Arc<FakeHang>>,
+    /// What the files named `other.*` are, when not as the rest: a file that wants another
+    /// output than the one before it.
+    pub other: Option<FakeOther>,
+    /// Hardware frames not released yet (on screen, queued or in a decoder's hands).
+    pub frames_alive: Arc<AtomicUsize>,
+    /// Called as a file's decoder is opened, on the player's control thread, before it takes
+    /// its memory.
+    pub at_decoder: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// How a fake file named `other.*` differs from the backend's ([`FakeBackend::other`]).
+#[derive(Clone, Copy, Debug)]
+pub struct FakeOther {
+    pub rate: FrameRate,
+    pub dynamic: Dynamic,
+    pub light: Option<ContentLight>,
+    /// The size the stream says (its frames are the fake's all the same).
+    pub size: (u32, u32),
 }
 
 /// A decoder stuck for good: the one opened as number `at_open` (the first is 1; each seek
@@ -338,6 +357,9 @@ impl FakeBackend {
             flush_hold: None,
             hang: None,
             demux_hang: None,
+            other: None,
+            frames_alive: Arc::new(AtomicUsize::new(0)),
+            at_decoder: None,
         }
     }
 }
@@ -1372,6 +1394,8 @@ pub struct FakeDecoder {
     pool: Option<Pool>,
     frames_up: Option<Arc<Mutex<Vec<i64>>>>,
     hold: Option<Arc<FlushHold>>,
+    /// [`FakeBackend::frames_alive`].
+    alive: Arc<AtomicUsize>,
     /// This decoder is the stuck one ([`FakeHang`]), in its first send or in its close.
     hang: Option<Arc<FakeHang>>,
     close_hang: Option<Arc<FakeHang>>,
@@ -1391,10 +1415,12 @@ struct FakeFrame {
     /// [`FakeBackend::frames_up`].
     up: Option<Arc<Mutex<Vec<i64>>>>,
     hold: Option<Arc<FlushHold>>,
+    alive: Arc<AtomicUsize>,
 }
 
 impl Drop for FakeFrame {
     fn drop(&mut self) {
+        self.alive.fetch_sub(1, Ordering::SeqCst);
         if let Some(h) = &self.hold {
             h.dropped(self.pts);
         }
@@ -1413,10 +1439,12 @@ impl PrimeFrame for FakeFrame {
 impl FakeDecoder {
     fn hardware_frame(&self, pts: i64) -> Box<dyn PrimeFrame> {
         let col = formats::sand128_col_height(1088);
+        self.alive.fetch_add(1, Ordering::SeqCst);
         Box::new(FakeFrame {
             pts,
             up: self.frames_up.clone(),
             hold: self.hold.clone(),
+            alive: self.alive.clone(),
             desc: PrimeDesc {
                 objects: vec![PrimeObject {
                     fd: 100 + (self.n % 8) as i32,
@@ -1695,7 +1723,16 @@ impl Backend for FakeBackend {
                 "invalid data found when processing input",
             ));
         }
-        let frame_us = self.rate.frame_us();
+        let file = self
+            .other
+            .filter(|_| path.file_stem().is_some_and(|n| n == "other"))
+            .unwrap_or(FakeOther {
+                rate: self.rate,
+                dynamic: self.dynamic,
+                light: None,
+                size: (1920, 1080),
+            });
+        let frame_us = file.rate.frame_us();
         if path.extension().is_some_and(|e| e == "sup") {
             // a PGS file beside the media
             return Ok(self.pictures("sup", "hdmv_pgs_subtitle", self.sup.clone()));
@@ -1709,18 +1746,18 @@ impl Backend for FakeBackend {
                     index: 0,
                     codec: self.codec.into(),
                     hevc: self.codec == "hevc",
-                    width: 1920,
-                    height: 1080,
-                    rate: self.rate,
+                    width: file.size.0,
+                    height: file.size.1,
+                    rate: file.rate,
                     bit_depth: 8,
-                    dynamic: self.dynamic,
+                    dynamic: file.dynamic,
                     mastering: None,
-                    light: None,
+                    light: file.light,
                     dovi: None,
                     sar: (1, 1),
                     // untagged but for the transfer its dynamic implies
                     colour: tern_core::colour::ColourTags {
-                        transfer: match self.dynamic {
+                        transfer: match file.dynamic {
                             Dynamic::Sdr => tern_core::colour::Transfer::Unspecified,
                             Dynamic::Hdr10 => tern_core::colour::Transfer::Pq,
                             Dynamic::Hlg => tern_core::colour::Transfer::Hlg,
@@ -1800,6 +1837,9 @@ impl Backend for FakeBackend {
     fn decoder(&self, _params: &(), settings: &Settings) -> Result<FakeDecoder, MediaError> {
         // as the Pi's backend for a codec it has no decoder for, and for a decoder that
         // fails to open (the HEVC block busy)
+        if let Some(f) = &self.at_decoder {
+            f();
+        }
         let code = match self.codec {
             "unsupported" => Some(-38),
             "busy" => Some(-16),
@@ -1851,6 +1891,7 @@ impl Backend for FakeBackend {
             pool: None,
             frames_up: self.frames_up.clone(),
             hold: self.flush_hold.clone(),
+            alive: self.frames_alive.clone(),
             hang,
             close_hang,
         })

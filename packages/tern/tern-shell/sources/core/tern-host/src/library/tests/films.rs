@@ -90,7 +90,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::Details { id: i, details, .. }, _) if *i == id => {
                 Some(details.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 }
@@ -245,7 +247,7 @@ fn a_film_s_versions_and_its_collection_in_the_rows_lists_and_details() {
             },
             _,
         ) if *i == id && found.tmdb != TmdbSearch::Pending => Some(found.clone()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let local: Vec<ItemId> = found
         .entries
@@ -494,7 +496,7 @@ fn a_round_reads_the_versions_lengths_once_no_file_plays() {
     r.host.set_prefs(super::tmdb::prefs());
     r.wait("the round's end", |n| match n {
         LibraryNote::Event(LibraryEvent::Matching { .. }, _) => Some(()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert!(!r.comes(Duration::from_millis(300), |_| false));
     assert!(asked.lock().expect("asked").is_empty());

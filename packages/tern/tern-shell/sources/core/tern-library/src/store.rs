@@ -70,6 +70,9 @@
 //!   were given up as unreadable, due again (asked as `.png` now: `tmdb::api::picture`).
 //! - Step 19: the episodes of a show that was in two groups are in one ([`meta`]'s comment).
 //!
+//! `state` also has `introdb` ([`Library::introdb`]): where IntroDB's data, a file beside the
+//! pictures, stands.
+//!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
 //! updates the row, it doesn't replace it); a file moved or renamed within its place is the
@@ -1378,6 +1381,7 @@ impl Library {
 }
 
 pub mod films;
+mod marks;
 pub mod meta;
 pub mod ratings;
 pub mod rows;

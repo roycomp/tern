@@ -83,7 +83,9 @@ impl Rig {
             .iter()
             .filter_map(|n| match n {
                 LibraryNote::Event(LibraryEvent::Item { item }, _) => Some(item.clone()),
-                LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+                LibraryNote::Event(..)
+                | LibraryNote::Resolved { .. }
+                | LibraryNote::Follows { .. } => None,
             })
             .collect()
     }

@@ -14,12 +14,12 @@
 //! [`Display::wait_event`] once per refresh while a file is open ("driven"); the UI calls
 //! [`Display::ui_surface`] and [`Display::submit_ui`], whose change goes out with the
 //! presenter's next commit while driven, or in a commit of its own otherwise; the player's
-//! control thread calls [`Display::set_output`] and [`Display::restore_ui`] while the
-//! presenter is stopped. A mutex keeps it one path. [`Display::wait_event`] doesn't hold it
-//! while it waits; a blocking commit (a modeset, the UI's own commit, the video plane going
-//! off) does, for up to a refresh or two, and so does the wait for an outstanding flip before
-//! one (at most 200 ms). [`Display::now_us`] reads the clock without it, so the audio thread
-//! is never held up by the display.
+//! control thread calls [`Display::set_output`], [`Display::hold_output`] and
+//! [`Display::restore_ui`] while the presenter is stopped. A mutex keeps it one path.
+//! [`Display::wait_event`] doesn't hold it while it waits; a blocking commit (a modeset, the
+//! UI's own commit, the video plane going off) does, for up to a refresh or two, and so does
+//! the wait for an outstanding flip before one (at most 200 ms). [`Display::now_us`] reads the
+//! clock without it, so the audio thread is never held up by the display.
 //!
 //! Hot-plug: the screen's thread calls [`Display::hotplug`] when the kernel reports one (a
 //! TV coming on or going to standby, a new EDID). The connector is probed on a handle of its
@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::os::fd::{OwnedFd, RawFd};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -568,6 +569,9 @@ struct Inner {
     output: OutputState,
     /// A file's output is set (`set_output` until `restore_ui`).
     file_output: bool,
+    /// That output is kept with no file playing in it ([`Display::hold_output`]). Changed
+    /// under the display's lock only; shared so [`Display::output_held`] needs none.
+    held: Arc<AtomicBool>,
     /// The connector had an EDID at its last reading (open, a hot-plug, a re-check).
     has_edid: bool,
     /// The EDID of a sink the switch to whose mode the kernel refused: the next tries
@@ -609,6 +613,8 @@ struct Inner {
 
 pub struct Display {
     inner: Mutex<Inner>,
+    /// [`Inner::held`], for reading.
+    held: Arc<AtomicBool>,
     /// Makes the subtitles' buffers without `inner`'s lock.
     dumbs: Box<dyn DumbMaker>,
     event_fd: Option<RawFd>,
@@ -861,8 +867,10 @@ impl Display {
         if let Some(k) = ui_wish {
             log!("UI mode chosen in the settings: {}", k.label());
         }
+        let held = Arc::new(AtomicBool::new(false));
         Ok(Display {
             dumbs,
+            held: held.clone(),
             inner: Mutex::new(Inner {
                 dev,
                 cfg,
@@ -888,6 +896,7 @@ impl Display {
                 sink_modes: has_edid,
                 output,
                 file_output: false,
+                held,
                 has_edid,
                 refused: None,
                 mode_blob: None,
@@ -968,7 +977,8 @@ impl Display {
     /// (one SDR modeset, the UI plane refitted), else at the file's end. A mode the TV
     /// doesn't list gives Auto's mode; a switch the kernel refuses keeps the mode on
     /// screen, and is not tried again until the choice changes or another TV comes. With no
-    /// TV's modes yet (a start with the TV off), it is kept for the first TV. Returns what
+    /// TV's modes yet (a start with the TV off), it is kept for the first TV. An output held
+    /// for a next file ([`Display::hold_output`]) is given up for the switch. Returns what
     /// became of it, as [`Display::ui_mode_outcome`] does.
     pub fn set_ui_mode(&self, wish: Option<ModeKey>) -> Option<UiModeOutcome> {
         let mut g = self.lock();
@@ -987,7 +997,7 @@ impl Display {
         let previous = g.ui_mode;
         let (index, outcome) = g.resolve_ui();
         g.ui_mode = index;
-        if g.file_output || g.driven {
+        if g.playing() {
             g.ui_outcome = Some(outcome);
             log!("UI mode: {outcome}; the screen goes there when the file ends");
             return g.ui_outcome;
@@ -1008,6 +1018,7 @@ impl Display {
             Ok(_) => {
                 g.settle_pending(self.event_fd);
                 g.ui_outcome = Some(outcome);
+                g.end_hold("the UI mode changed");
             }
             Err(e) => {
                 g.ui_mode = previous;
@@ -1075,7 +1086,7 @@ impl Display {
     pub fn edid_recheck(&self) -> Option<Duration> {
         let g = self.lock();
         let every = g.cfg.edid_recheck;
-        (!g.has_edid && !every.is_zero() && !g.file_output && !g.driven).then_some(every)
+        (!g.has_edid && !every.is_zero() && !g.playing()).then_some(every)
     }
 
     /// One look for the TV while [`Display::edid_recheck`] says so: the EDID asked on the
@@ -1126,7 +1137,8 @@ impl Display {
     }
 
     /// Acts on a probed connector, as [`plan_hotplug`] says. A sink whose switch was
-    /// refused before is tried again without the lines said then.
+    /// refused before is tried again without the lines said then. An output held for a next
+    /// file is no file playing: a new sink gets its UI mode at once.
     fn follow(&self, found: ConnectorInfo, probe_ms: u128) -> Result<Hotplug, DisplayError> {
         let mut g = self.lock();
         let before = (
@@ -1140,7 +1152,7 @@ impl Display {
         let again = has_edid(&found) && g.refused.is_some() && g.refused == found.edid;
         let edid = found.edid.clone();
         g.has_edid = has_edid(&found);
-        let playing = g.file_output || g.driven;
+        let playing = g.playing();
         let plan = plan_hotplug(&g.conn, &found, &g.output.mode, playing, g.ui_wish);
         if !again {
             log!(
@@ -1168,6 +1180,9 @@ impl Display {
             }
             HotplugPlan::Adopt { ui, switch } => {
                 g.take_sink(found, ui);
+                // the plan goes by the timing; an output held for a next file may be the UI
+                // mode's in HDR
+                let switch = switch || (g.held() && g.differs_from_ui());
                 let ui_mode = g.ui_timing();
                 if g.ui_wish.is_some() {
                     log!("hot-plug: UI mode: {}", g.outcome_for(ui));
@@ -1208,6 +1223,7 @@ impl Display {
                             );
                             g.refused = None;
                             g.settle_pending(self.event_fd);
+                            g.end_hold("a new sink");
                             return Ok(Hotplug::NewSink {
                                 ui: g.ui_timing(),
                                 switched: true,
@@ -1236,6 +1252,7 @@ impl Display {
                 }
                 g.refused = None;
                 g.settle_pending(self.event_fd);
+                g.end_hold("a new sink");
                 Ok(Hotplug::NewSink {
                     ui: ui_mode,
                     switched: true,
@@ -1330,6 +1347,10 @@ impl Display {
     /// `Colorspace`, `max bpc` and `HDR_OUTPUT_METADATA`; CRTC `MODE_ID` and `ACTIVE`; the video
     /// plane with `first` (or off); the UI plane as it is; the console's planes off. Blocking,
     /// with a flip event that [`Display::wait_event`] reads. On failure nothing changed.
+    ///
+    /// When the last file's output is held ([`Display::hold_output`]) and is the one asked
+    /// for, there is no modeset: `first` goes up in a plain commit (blocking, with its flip
+    /// event), its plane set up afresh for its own size, crop and colours.
     pub fn set_output(
         &self,
         req: &OutputRequest,
@@ -1337,12 +1358,59 @@ impl Display {
     ) -> Result<OutputState, DisplayError> {
         let mut g = self.lock();
         g.settle_pending(self.event_fd);
-        let out = g.modeset(req, first)?;
-        if !g.file_output {
+        let out = if g.held() && g.output_is(req) {
+            log!(
+                "the last file's output is the one asked for ({} {:?}): no modeset",
+                g.output.mode,
+                g.output.dynamic
+            );
+            let back = match first {
+                Some(frame) => g.show(frame, PAGE_FLIP_EVENT)?,
+                None => None,
+            };
+            match back {
+                // not taken (the kernel busy): with a modeset, which waits
+                Some(frame) => g.modeset(req, Some(frame))?,
+                None => g.output.clone(),
+            }
+        } else {
+            g.modeset(req, first)?
+        };
+        if !g.file_output || g.held() {
             g.sub_refused = false;
         }
         g.file_output = true;
+        g.held.store(false, Ordering::Release);
         Ok(out)
+    }
+
+    /// Between two files: the video plane off and every frame and framebuffer released, as
+    /// [`Display::restore_ui`] does, but the output (mode, HDR, colorspace, depth) stays as
+    /// the last file had it, so the next one's [`Display::set_output`] needs no modeset when
+    /// it asks for the same. The UI plane stays, drawn for this output
+    /// ([`Display::ui_transfer`]).
+    ///
+    /// Held until that `set_output`, a [`Display::restore_ui`], or a switch of the UI's own
+    /// that comes first (a chosen UI mode, a new sink: no file plays, so they are made at
+    /// once); [`Display::output_held`] says whether it still is. The caller sees to it that
+    /// it isn't held for long. Fails, with nothing held, without a file's output, or when
+    /// the plane can't be taken off: the caller then restores the UI.
+    pub fn hold_output(&self) -> Result<(), DisplayError> {
+        let mut g = self.lock();
+        if !g.file_output {
+            return Err(DisplayError::Unsupported("no file's output is set".into()));
+        }
+        g.settle_pending(self.event_fd);
+        g.video_off()?;
+        g.release_video();
+        g.held.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Whether the last file's output is still held ([`Display::hold_output`]); read without
+    /// the display's lock.
+    pub fn output_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
     }
 
     /// Back to the UI mode in SDR with the video plane off, the way the screen was before the
@@ -1374,10 +1442,12 @@ impl Display {
                 );
             }
             g.settle_pending(self.event_fd);
-        } else {
+        } else if !g.held() {
+            // (a held output's plane is off already)
             g.video_off()?;
         }
         g.file_output = false;
+        g.held.store(false, Ordering::Release);
         g.release_video();
         Ok(())
     }
@@ -1400,53 +1470,7 @@ impl Display {
         if g.flip.is_some() {
             return Ok(Some(frame));
         }
-        let in_use = g.framebuffers_shown();
-        let fb = {
-            let Inner { dev, imported, .. } = &mut *g;
-            imported.framebuffer_for(dev.as_mut(), frame.desc(), &in_use)?
-        };
-        let tag = g.new_tag();
-        let flags = ATOMIC_NONBLOCK | PAGE_FLIP_EVENT;
-        let req = g.frame_request(fb, frame.desc());
-        let mut result = g.commit(&req, flags, "frame", tag);
-        // again without a GPU front end's frame when the kernel refused the commit: a UI frame
-        // never costs the video one, nor the subtitle; it is to blame only when the commit
-        // goes through without it
-        if let Some(left_out) = g.leave_out_gpu_frame(&result) {
-            let req = g.frame_request(fb, frame.desc());
-            result = g.commit(&req, flags, "frame", tag);
-            g.blame_gpu_frame(left_out, &result);
-        }
-        // again without the subtitle picture when the kernel refused it: a subtitle never
-        // costs the video a frame
-        if let Some(refused) = g.drop_refused_subtitle(&result) {
-            let req = g.frame_request(fb, frame.desc());
-            result = g.commit(&req, flags, "frame", tag);
-            g.blame_subtitle(&refused, &result);
-        }
-        match result {
-            Ok(()) => {
-                let picture = g.tap_counts.next_picture();
-                g.pending = Some(Shown::new(frame, fb, picture));
-                g.flip = Some(Pending {
-                    flip: true,
-                    new_frame: true,
-                    since: Instant::now(),
-                    tag,
-                });
-                g.ui_committed();
-                g.sub_committed();
-                Ok(None)
-            }
-            Err(DisplayError::Rejected(_, e)) if e.raw_os_error() == Some(libc::EBUSY) => {
-                g.plane_color = None;
-                Ok(Some(frame))
-            }
-            Err(e) => {
-                g.plane_color = None;
-                Err(e)
-            }
-        }
+        g.show(frame, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)
     }
 
     /// A refresh without a new frame: commits a waiting UI change, or asks for a vblank event
@@ -1800,6 +1824,53 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// The last file's output is kept with no file playing in it.
+    fn held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
+    /// A file plays: its output is set, or a presenter drives the commits. An output held
+    /// for the next file is not one playing.
+    fn playing(&self) -> bool {
+        (self.file_output && !self.held()) || self.driven
+    }
+
+    /// The screen went to the UI mode while the last file's output was held for the next one:
+    /// it is held no more.
+    fn end_hold(&mut self, why: &str) {
+        if self.held.swap(false, Ordering::AcqRel) {
+            log!("the last file's output is not kept any longer: {why}");
+            self.file_output = false;
+        }
+    }
+
+    /// Whether `req` asks for the output as it is, all of it.
+    fn output_is(&self, req: &OutputRequest) -> bool {
+        same_timing(&self.output.mode, &req.mode)
+            && self.output.dynamic == req.dynamic
+            && self.output.hdr == req.hdr
+            && self.output.max_bpc == self.max_bpc_for(req).map(|(_, bpc)| bpc)
+            && self.output.colorspace == self.colorspace_for(req).map(|(_, name)| name)
+    }
+
+    /// The connector's `Colorspace` value for `req` and its name, `Default` when it has no
+    /// value of the name asked for; `None` without the property.
+    fn colorspace_for(&self, req: &OutputRequest) -> Option<(u64, String)> {
+        let p = self.conn.props.get("Colorspace")?;
+        let v = p
+            .enum_value(&req.colorspace)
+            .or_else(|| p.enum_value("Default"))?;
+        Some((v, p.enum_name(v)?.to_string()))
+    }
+
+    /// The connector's `max bpc` value for `req` and the depth it means; `None` without the
+    /// property.
+    fn max_bpc_for(&self, req: &OutputRequest) -> Option<(u64, u8)> {
+        let p = self.conn.props.get("max bpc")?;
+        let v = p.clamp(u64::from(req.max_bpc));
+        Some((v, v.min(255) as u8))
     }
 
     /// The UI mode (the mode on screen, should the index ever be out of the list).
@@ -2303,6 +2374,62 @@ impl Inner {
         req
     }
 
+    /// Commits `frame` on the video plane with `flags` (which ask for a flip event), the UI
+    /// and subtitle changes that wait with it. Gives the frame back when the kernel said
+    /// `EBUSY`.
+    fn show(
+        &mut self,
+        frame: Box<dyn PrimeFrame>,
+        flags: u32,
+    ) -> Result<Option<Box<dyn PrimeFrame>>, DisplayError> {
+        let in_use = self.framebuffers_shown();
+        let fb = {
+            let Inner { dev, imported, .. } = self;
+            imported.framebuffer_for(dev.as_mut(), frame.desc(), &in_use)?
+        };
+        let tag = self.new_tag();
+        let req = self.frame_request(fb, frame.desc());
+        let mut result = self.commit(&req, flags, "frame", tag);
+        // again without a GPU front end's frame when the kernel refused the commit: a UI frame
+        // never costs the video one, nor the subtitle; it is to blame only when the commit
+        // goes through without it
+        if let Some(left_out) = self.leave_out_gpu_frame(&result) {
+            let req = self.frame_request(fb, frame.desc());
+            result = self.commit(&req, flags, "frame", tag);
+            self.blame_gpu_frame(left_out, &result);
+        }
+        // again without the subtitle picture when the kernel refused it: a subtitle never
+        // costs the video a frame
+        if let Some(refused) = self.drop_refused_subtitle(&result) {
+            let req = self.frame_request(fb, frame.desc());
+            result = self.commit(&req, flags, "frame", tag);
+            self.blame_subtitle(&refused, &result);
+        }
+        match result {
+            Ok(()) => {
+                let picture = self.tap_counts.next_picture();
+                self.pending = Some(Shown::new(frame, fb, picture));
+                self.flip = Some(Pending {
+                    flip: true,
+                    new_frame: true,
+                    since: Instant::now(),
+                    tag,
+                });
+                self.ui_committed();
+                self.sub_committed();
+                Ok(None)
+            }
+            Err(DisplayError::Rejected(_, e)) if e.raw_os_error() == Some(libc::EBUSY) => {
+                self.plane_color = None;
+                Ok(Some(frame))
+            }
+            Err(e) => {
+                self.plane_color = None;
+                Err(e)
+            }
+        }
+    }
+
     /// An idle refresh's request: the subtitle and UI changes waiting, and the frame on
     /// screen again with `recommit`. Empty when there is nothing to commit.
     fn refresh_request(&mut self, recommit: bool) -> Vec<(u32, u32, u64)> {
@@ -2432,6 +2559,17 @@ impl Inner {
         imported.remove_retired(dev.as_mut(), &[]);
     }
 
+    /// Turns the CRTC off, for a modeset right after it to light it again (`modeset`'s
+    /// `relight`). Refused, that modeset goes on without it, and says so.
+    fn crtc_off(&mut self) {
+        let mut req = Vec::new();
+        put(&mut req, self.crtc.id, &self.crtc.props, "ACTIVE", 0);
+        log!("the output off and on again: only its HDR metadata changes");
+        if let Err(e) = self.commit(&req, ATOMIC_ALLOW_MODESET, "CRTC off", 0) {
+            log!("the TV may keep the last file's HDR metadata: {e}");
+        }
+    }
+
     fn modeset(
         &mut self,
         req: &OutputRequest,
@@ -2478,26 +2616,32 @@ impl Inner {
         let mut r: Vec<(u32, u32, u64)> = Vec::new();
         let cid = self.conn.id;
         put(&mut r, cid, &conn_props, "CRTC_ID", u64::from(self.crtc.id));
-        let mut colorspace = None;
-        if let Some(p) = conn_props.get("Colorspace") {
-            let value = p.enum_value(&req.colorspace).or_else(|| {
-                log!(
-                    "Colorspace has no value {:?}; using Default",
-                    req.colorspace
-                );
-                p.enum_value("Default")
-            });
-            if let Some(v) = value {
-                put(&mut r, cid, &conn_props, "Colorspace", v);
-                colorspace = p.enum_name(v).map(str::to_string);
-            }
+        if conn_props
+            .get("Colorspace")
+            .is_some_and(|p| p.enum_value(&req.colorspace).is_none())
+        {
+            log!(
+                "Colorspace has no value {:?}; using Default",
+                req.colorspace
+            );
         }
-        let mut max_bpc = None;
-        if let Some(p) = conn_props.get("max bpc") {
-            let v = p.clamp(u64::from(req.max_bpc));
+        let colorspace = self.colorspace_for(req).map(|(v, name)| {
+            put(&mut r, cid, &conn_props, "Colorspace", v);
+            name
+        });
+        let max_bpc = self.max_bpc_for(req).map(|(v, bpc)| {
             put(&mut r, cid, &conn_props, "max bpc", v);
-            max_bpc = Some(v.min(255) as u8);
-        }
+            bpc
+        });
+        // from one HDR file's output straight to another's: the kernel (6.18) takes new
+        // metadata alone for no mode change (drm_atomic_helper_connector_hdmi_check,
+        // vc4_hdmi_connector_atomic_check) and vc4 writes the HDR infoframe only as it lights
+        // the output (vc4_hdmi_encoder_post_crtc_enable), so the TV would go on with the last
+        // file's: the CRTC goes off and on again for it
+        let relight = self.held()
+            && previous_output.hdr != req.hdr
+            && same_timing(&previous_output.mode, &req.mode)
+            && previous_output.colorspace == colorspace;
         put(
             &mut r,
             cid,
@@ -2579,6 +2723,9 @@ impl Inner {
                 self.say_sub_refused(&refused);
             }
         }
+        if relight && test.is_ok() {
+            self.crtc_off();
+        }
         let tag = self.new_tag();
         let result = match test {
             Ok(()) => self
@@ -2588,6 +2735,10 @@ impl Inner {
             Err(e) => Err(("modeset (TEST_ONLY)", e)),
         };
         self.commits += 2;
+        if relight && matches!(result, Err(("modeset", _))) {
+            // the output went dark for it: the next one has to be a modeset
+            self.held.store(false, Ordering::Release);
+        }
         if let Err((what, e)) = result {
             self.failed_commits += 1;
             log!("{what} refused: {e}");

@@ -1087,3 +1087,5 @@ detect this from the video and audio? On a per episode basis? The fallback being
 certain time before end value depending on episode length. If there is a database or it can cheaply be done audiovisual then
 perhaps it would also be possible to detect when the intro/title sequence plays at the start and shoe a skip button for it
 too?"
+
+"once done, build from main and update the pi" (2026-12-30, of Up next and Skip intro).

@@ -2015,6 +2015,10 @@ pub const EXPLORE_TOP_FOR: Duration = Duration::from_secs(24 * 3600);
 /// The notice TMDB's terms require where its data is shown (a UI's About), with TMDB's logo.
 pub const TMDB_NOTICE: &str =
     "This product uses the TMDB API but is not endorsed or certified by TMDB.";
+/// The credit IntroDB's licence asks for where its data is shown (a UI's About): episodes'
+/// marks are partly its ([`Marks`]).
+pub const INTRODB_NOTICE: &str =
+    "Contains data from IntroDB (introdb.app), available under the ODbL.";
 /// The most cast members an item's [`Details`] carries.
 pub const MAX_CAST: usize = 20;
 /// The most writers or directors a [`Details`] carries.

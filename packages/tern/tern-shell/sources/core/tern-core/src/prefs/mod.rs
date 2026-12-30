@@ -83,6 +83,11 @@ pub const PLAYER_SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 /// How far a chapter step goes in a file without chapters (`Settings::step_without_chapters`),
 /// in minutes: one of [`SKIPS_WITHOUT_CHAPTERS`].
 pub const PLAYER_SKIP_WITHOUT_CHAPTERS: &str = "player.skip_without_chapters";
+/// Whether an episode's end offers the next one and plays it, and whether its title sequence
+/// has a button to skip it (docs/decisions/0022-up-next-and-skip-intro.md): both on by
+/// default. The core leaves out of an episode's marks what is off.
+pub const PLAYER_UP_NEXT: &str = "player.up_next";
+pub const PLAYER_SKIP_INTRO: &str = "player.skip_intro";
 pub const CEC_DEVICE_TYPE: &str = "cec.device_type";
 /// How frosted a UI's glass is, in percent (`Settings::ui_glass_frost`): a look for the front
 /// ends that draw glass, which read it from the settings and follow its changes.
@@ -375,6 +380,11 @@ pub struct LibraryPrefs {
     pub explore_region: String,
     /// Explore's lists hold only titles first made in English.
     pub english_only: bool,
+    /// An episode's end offers the next, and its title sequence can be skipped
+    /// ([`PLAYER_UP_NEXT`], [`PLAYER_SKIP_INTRO`]): IntroDB's data is fetched only while one
+    /// of them is on.
+    pub up_next: bool,
+    pub skip_intro: bool,
 }
 
 impl std::fmt::Debug for LibraryPrefs {
@@ -390,6 +400,8 @@ impl std::fmt::Debug for LibraryPrefs {
             .field("top_rated_by", &self.top_rated_by)
             .field("explore_region", &self.explore_region)
             .field("english_only", &self.english_only)
+            .field("up_next", &self.up_next)
+            .field("skip_intro", &self.skip_intro)
             .finish()
     }
 }
@@ -406,6 +418,8 @@ impl Default for LibraryPrefs {
             top_rated_by: RatingSource::default(),
             explore_region: String::new(),
             english_only: true,
+            up_next: true,
+            skip_intro: true,
         }
     }
 }
@@ -754,7 +768,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 58] = [
+const DEFS: [Def; 60] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -903,6 +917,8 @@ const DEFS: [Def; 58] = [
         None,
         NEXT,
     ),
+    def(PLAYER_UP_NEXT, None, Shape::Switch, None, NEXT),
+    def(PLAYER_SKIP_INTRO, None, Shape::Switch, None, NEXT),
     // a UI's look: a front end that draws glass takes a change at once
     def(
         UI_GLASS_FROST,
@@ -1432,6 +1448,8 @@ impl Prefs {
             top_rated_by: self.top_rated_by(),
             explore_region: self.explore_region(),
             english_only: self.bool_value(EXPLORE_ENGLISH_ONLY),
+            up_next: self.bool_value(PLAYER_UP_NEXT),
+            skip_intro: self.bool_value(PLAYER_SKIP_INTRO),
         }
     }
 

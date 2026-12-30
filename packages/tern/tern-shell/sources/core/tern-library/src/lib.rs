@@ -14,6 +14,8 @@
 //!   box's picture cache and decoding for a UI;
 //! - [`mdblist`]: MDBList's ratings and its catalogue (step 3), and [`explore`]: Explore's
 //!   lists (TMDB's popular films, the best rated in a window), fetched in the same rounds;
+//! - [`introdb`]: IntroDB's open data, where episodes' title sequences and credits are
+//!   (ADR-0022), kept on the box and looked up there;
 //! - [`search`]: the library's half of a search, from an index in memory of the store's
 //!   titles;
 //! - [`versions`]: a film's versions told apart and ordered by their names (ADR-0018);
@@ -31,6 +33,7 @@ pub mod arr;
 pub mod explore;
 #[cfg(tern_hw)]
 pub mod ff;
+pub mod introdb;
 pub mod mdblist;
 pub mod pictures;
 pub mod recognise;

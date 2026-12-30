@@ -9,7 +9,11 @@
 //! answered with the item and the rows they change; a scan answered at once with its counts.
 //! As the fake player plays an item's file (through the library or by its path), its position
 //! is recorded at a pause, every [`SAVE_EVERY`](super::SAVE_EVERY), and at its end, by
-//! [`Recording::at`]; a resume point recorded takes the watched mark away.
+//! [`Recording::at`]; a resume point recorded takes the watched mark away. An episode played
+//! through the library has its [`Marks`] right after its session's `Media`: an intro
+//! ([`INTRO`]), credits [`CREDITS`] before the end (well past where the file counts as
+//! watched already) and the show's following episode, less what `player.up_next` and
+//! `player.skip_intro` switch off.
 //!
 //! Step 2's (TMDB): three films and the show matched, with made-up details and small
 //! generated pictures (each a gradient in a colour of its own; a logo with alpha), one film
@@ -83,10 +87,10 @@ use super::{
     ArrApp, ArrState, Artwork, ArtworkChoice, ArtworkChoices, Awaited, CastMember, Date, Details,
     ExploreList, HookAction, HookEvent, HookFailure, HookPreview, HookState, Image,
     InstanceChoices, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest,
-    List, MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
-    PlaceSetting, QualityProfile, RatingSource, Ratings, Recording, RequestError, RequestOutcome,
-    RootFolder, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowEpisodes, ShowId, Sort, Title,
-    TitleState, UserState, Window, start_at,
+    List, MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, Marks, MatchState, NotYet, PictureId, PlaceId,
+    PlaceInfo, PlaceSetting, QualityProfile, RatingSource, Ratings, Recording, RequestError,
+    RequestOutcome, RootFolder, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowEpisodes, ShowId,
+    Sort, Title, TitleState, UserState, Window, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -117,6 +121,8 @@ struct Playing {
     /// Recorded once already in this session.
     saved: bool,
     watched: bool,
+    /// Opened by a library `Play` (not by its path): an episode's marks are said.
+    marked: bool,
 }
 
 /// An episode's season, as [`Season::number`] has it.
@@ -192,7 +198,15 @@ pub struct FakeLibrary {
     file_infos: Vec<(ItemId, Result<Box<super::FileInfo>, LibraryError>)>,
     /// The collections (`films`; none until added).
     collections: Vec<films::FakeCollection>,
+    /// `player.up_next` and `player.skip_intro`: what an episode's marks have
+    /// ([`FakeLibrary::set_marked`]).
+    marked: (bool, bool),
 }
+
+/// The title sequence of every fake episode, from its start to its end.
+pub const INTRO: (Duration, Duration) = (Duration::from_secs(95), Duration::from_secs(150));
+/// How long the end credits of every fake episode are.
+pub const CREDITS: Duration = Duration::from_secs(40);
 
 /// What the fake Radarr says of [`REQUEST_THERE`]: downloading.
 pub const DOWNLOADING: TitleState = TitleState::Downloading {
@@ -670,6 +684,7 @@ impl FakeLibrary {
             sonarr: None,
             file_infos: Vec::new(),
             collections: Vec::new(),
+            marked: (true, true),
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -846,6 +861,59 @@ impl FakeLibrary {
             .or_else(|| eps.iter().find(|e| !e.item.state.watched))
             .or_else(|| eps.first())
             .map(|e| e.item.id)
+    }
+
+    /// The episode after `e` in the show's order: the season's next, else the next season's
+    /// first.
+    fn following(&self, e: &Entry) -> Option<Item> {
+        let numbered = |e: &Entry| match &e.item.title {
+            Title::Episode {
+                season: Some(s),
+                episodes,
+                ..
+            } => Some((*s, *episodes.first()?, *episodes.last()?)),
+            Title::Episode { .. }
+            | Title::Film { .. }
+            | Title::Show { .. }
+            | Title::Unknown { .. } => None,
+        };
+        let (season, _, last) = numbered(e)?;
+        let at = |s: u16, n: u16| {
+            self.of_kind(Kind::Shows)
+                .find(|e| numbered(e).is_some_and(|(season, first, _)| (season, first) == (s, n)))
+        };
+        at(season, last.checked_add(1)?)
+            .or_else(|| at(season.checked_add(1)?, 1))
+            .map(|e| self.film_item(e))
+    }
+
+    /// The marks of the episode whose session `e` says is open (its `Media`), as the core
+    /// says them; none for a film or a file opened by its path.
+    pub fn marks(&self, e: &PlaybackEvent) -> Option<CoreEvent> {
+        let PlaybackEvent::Media { session, media } = e else {
+            return None;
+        };
+        let p = self.playing.filter(|p| p.session == *session && p.marked)?;
+        let entry = self.entry(p.item).filter(|e| e.kind == Kind::Shows)?;
+        let (up_next, skip_intro) = self.marked;
+        let marks = Marks {
+            intro: skip_intro.then_some(INTRO),
+            credits: media.duration.map(|d| d.saturating_sub(CREDITS)),
+            next: self.following(entry).filter(|_| up_next),
+        };
+        Some(
+            LibraryEvent::Marks {
+                session: *session,
+                marks: Box::new(marks),
+            }
+            .into(),
+        )
+    }
+
+    /// `player.up_next` and `player.skip_intro`, from the next file on: off, the marks have
+    /// no next episode, or no intro.
+    pub fn set_marked(&mut self, up_next: bool, skip_intro: bool) {
+        self.marked = (up_next, skip_intro);
     }
 
     /// "Today", for "Top of the year" (the core's is its clock).
@@ -1299,7 +1367,7 @@ impl FakeLibrary {
                         millis,
                     }));
                 }
-                self.begin(*session, *item, start.is_some());
+                self.begin(*session, *item, start.is_some(), true);
                 let mut out: Vec<CoreEvent> = out.into_iter().map(CoreEvent::from).collect();
                 // the item that plays, just before its session's `Opening` (after the end of
                 // the session it replaces)
@@ -1788,13 +1856,13 @@ impl FakeLibrary {
         match self.entries.iter().find(|e| e.path == path) {
             Some(e) => {
                 let item = e.item.id;
-                self.begin(session, item, false);
+                self.begin(session, item, false, false);
             }
             None => self.playing = None,
         }
     }
 
-    fn begin(&mut self, session: SessionId, item: ItemId, seeking: bool) {
+    fn begin(&mut self, session: SessionId, item: ItemId, seeking: bool, marked: bool) {
         self.playing = Some(Playing {
             session,
             item,
@@ -1804,6 +1872,7 @@ impl FakeLibrary {
             last_saved: Duration::ZERO,
             saved: false,
             watched: false,
+            marked,
         });
     }
 
@@ -2762,6 +2831,85 @@ mod tests {
         assert_eq!(stopped.len(), 1);
         assert_eq!(stopped[0].state.resume, None);
         assert!(!stopped[0].state.watched);
+    }
+
+    /// An episode played through the library has its marks once, right after its `Media`;
+    /// a film, and an episode opened by its path, have none.
+    #[test]
+    fn an_episode_s_marks_follow_its_media() {
+        use crate::Request;
+        use crate::fake::{FakeCore, OPEN_TIME};
+        use crate::settings::{SettingKey, SettingsId, SettingsRequest, Value};
+        let mut core = FakeCore::new();
+        let marks = |events: Vec<CoreEvent>| -> Vec<(SessionId, Marks)> {
+            let media =
+                |e: &CoreEvent| matches!(e, CoreEvent::Playback(PlaybackEvent::Media { .. }));
+            if let Some(at) = events
+                .iter()
+                .position(|e| matches!(e, CoreEvent::Library(LibraryEvent::Marks { .. })))
+            {
+                assert!(at > 0 && media(&events[at - 1]), "{events:?}");
+            }
+            library(events)
+                .into_iter()
+                .filter_map(|e| match e {
+                    LibraryEvent::Marks { session, marks } => Some((session, *marks)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let play = |core: &mut FakeCore, session: u64, item: u64| {
+            let session = SessionId(session);
+            core.send(Request::Library(LibraryRequest::Play {
+                session,
+                item: ItemId(item),
+            }));
+            core.send(PlaybackRequest::Play { session }.into());
+            let mut events = core.take_ready();
+            events.extend(core.advance(OPEN_TIME));
+            events.extend(core.advance(Duration::from_secs(60)));
+            marks(events)
+        };
+        let credits = crate::fake::DEFAULT_DURATION - CREDITS;
+        // the first episode: the second follows
+        let [(session, first)] = play(&mut core, 1, 5).try_into().expect("once");
+        assert_eq!(session, SessionId(1));
+        assert_eq!(
+            (first.intro, first.credits),
+            (Some(INTRO), Some(credits)),
+            "inside the file"
+        );
+        assert_eq!(first.next, core.library().item(ItemId(6)));
+        // the last one: none follows
+        let [(_, last)] = play(&mut core, 2, 7).try_into().expect("once");
+        assert_eq!((last.next, last.credits), (None, Some(credits)));
+        // a film: none
+        assert_eq!(play(&mut core, 3, 3), []);
+        // an episode opened by its path: none
+        let path = core.library().path(ItemId(5)).expect("a file");
+        let session = SessionId(4);
+        core.send(PlaybackRequest::Open { session, path }.into());
+        core.take_ready();
+        assert_eq!(library(core.advance(OPEN_TIME)), []);
+        // switched off: left out, the credits still said
+        for (id, key) in [(1, "player.up_next"), (2, "player.skip_intro")] {
+            core.send(
+                SettingsRequest::Set {
+                    id: SettingsId(id),
+                    key: SettingKey::new(key),
+                    value: Value::Switch(false),
+                }
+                .into(),
+            );
+        }
+        let [(_, off)] = play(&mut core, 5, 5).try_into().expect("once");
+        assert_eq!(
+            off,
+            Marks {
+                credits: Some(credits),
+                ..Marks::default()
+            }
+        );
     }
 
     /// The core's rules in the fake too: a watched film played again and stopped part of the

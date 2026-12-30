@@ -184,7 +184,9 @@ impl Rig {
             {
                 Some(result.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 }
@@ -312,7 +314,7 @@ fn a_second_request_while_one_runs_is_busy_and_a_silent_instance_is_unreachable(
             },
             _,
         ) if *id == status => Some((radarr.clone(), sonarr.clone())),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(states, (ArrState::Unreachable, ArrState::Unreachable));
     // answered: another may come
@@ -349,7 +351,9 @@ fn the_states_say_connected_off_and_a_wrong_instance() {
                 },
                 _,
             ) if *i == id => Some((radarr.clone(), sonarr.clone())),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     };
     assert_eq!(ask(&mut r), (ArrState::Off, ArrState::Off));
@@ -445,7 +449,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::ArrTitleState { id: i, state, .. }, _) if *i == id => {
                 Some(state.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -458,7 +464,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::ArrChoices { id: i, choices, .. }, _) if *i == id => {
                 Some(choices.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 }
@@ -600,7 +608,7 @@ fn a_state_and_the_choices_say_the_key_refused_unreachable_and_busy() {
         LibraryNote::Event(LibraryEvent::ArrChoices { id: i, choices, .. }, _) if *i == id => {
             Some(choices.clone())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(choices, Err(RequestError::Unreachable));
     assert_eq!(r.stated(film), Err(RequestError::KeyRefused));
@@ -656,7 +664,9 @@ fn a_request_goes_before_the_states_and_choices_waiting() {
                     | LibraryEvent::TitleRequested { id, .. },
                     _,
                 ) => Some(*id),
-                LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+                LibraryNote::Event(..)
+                | LibraryNote::Resolved { .. }
+                | LibraryNote::Follows { .. } => None,
             })
         })
         .collect();
@@ -802,7 +812,9 @@ impl Rig {
                     .map(|s| (s.number, s.monitored, s.complete))
                     .collect(),
             )),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 }

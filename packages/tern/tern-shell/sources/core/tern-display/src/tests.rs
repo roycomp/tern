@@ -1652,4 +1652,5 @@ fn the_fake_refuses_what_vc4_cannot_shrink() {
 }
 
 mod gpu;
+mod hold;
 mod tap;

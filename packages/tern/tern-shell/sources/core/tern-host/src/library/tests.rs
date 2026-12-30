@@ -261,6 +261,7 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         keep_missing: KEEP_MISSING,
         progress_every: Duration::ZERO,
         pictures: scratch.0.join("pictures"),
+        introdb: scratch.0.join("introdb/segments.csv.gz"),
         // no network and no decoder unless a test gives them
         transport: Arc::new(|| None),
         decoder: Arc::new(|| Box::new(tern_library::pictures::NoDecoder)),
@@ -365,7 +366,9 @@ impl Rig {
     fn scanned(&mut self) -> ScanCounts {
         self.wait("a scan's end", |n| match n {
             LibraryNote::Event(LibraryEvent::Scanned { counts }, _) => Some(*counts),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -388,7 +391,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::Row { id: i, items, .. }, files) if *i == id => {
                 Some((items.clone(), files.clone()))
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -401,7 +406,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::All { id: i, list, .. }, _) if *i == id => {
                 Some(list.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -421,7 +428,9 @@ impl Rig {
             .expect("asked");
         self.wait("a look-up", |n| match n {
             LibraryNote::Resolved { item: i, found, .. } if *i == item => Some(found.clone()),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -430,7 +439,9 @@ impl Rig {
             LibraryNote::Event(LibraryEvent::Item { item: i }, _) if i.id == item => {
                 Some(i.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 }
@@ -572,7 +583,7 @@ fn a_scan_at_start_fills_the_rows_and_lists_by_kind() {
     r.host.ask(LibraryRequest::Places { id }).expect("asked");
     let places = r.wait("the places", |n| match n {
         LibraryNote::Event(LibraryEvent::Places { places, .. }, _) => Some(places.clone()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let places = places.expect("places");
     let holds: Vec<_> = places.iter().map(|p| (p.root.clone(), p.holds)).collect();
@@ -593,7 +604,7 @@ fn a_scan_at_start_fills_the_rows_and_lists_by_kind() {
         .expect("asked");
     let told = r.wait("the place", |n| match n {
         LibraryNote::Event(LibraryEvent::Place { place }, _) => Some(place.clone()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(told.setting, PlaceSetting::Films);
 }
@@ -771,7 +782,7 @@ fn marks_records_and_plays_of_items() {
         .expect("asked");
     let refused = r.wait("a refusal", |n| match n {
         LibraryNote::Event(LibraryEvent::Refused { refusal, .. }, _) => Some(*refusal),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(refused, LibraryError::NoSuchItem);
 
@@ -854,7 +865,7 @@ fn marks_records_and_plays_of_items() {
         LibraryNote::Event(LibraryEvent::Item { item }, _) if item.id != lanterns => {
             Some(item.clone())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(titles(std::slice::from_ref(&added)), ["Orbit Station"]);
     assert_eq!(added.state.resume, Some(Duration::from_secs(300)));
@@ -1179,7 +1190,9 @@ impl Rig {
                 },
                 _,
             ) if *q == request => Some(*refusal),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -1378,7 +1391,9 @@ impl Rig {
                 },
                 _,
             ) if *i == id => Some(episodes.clone()),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -1428,7 +1443,7 @@ fn a_season_is_marked_and_removed_in_one_go() {
         LibraryNote::Event(LibraryEvent::Episodes { id: i, .. }, files) if *i == id => {
             Some(files.clone())
         }
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     let (first, path) = files
         .into_iter()
@@ -1457,7 +1472,9 @@ fn a_season_is_marked_and_removed_in_one_go() {
         .iter()
         .filter_map(|n| match n {
             LibraryNote::Event(LibraryEvent::Item { item }, _) => Some(item.clone()),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
         .collect();
     assert_eq!(marked.len(), 2);
@@ -1484,7 +1501,7 @@ fn a_season_is_marked_and_removed_in_one_go() {
         .expect("asked");
     r.wait("the specials marked", |n| match n {
         LibraryNote::Event(LibraryEvent::EpisodesChanged { .. }, _) => Some(()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(
         r.seasons_of(sid),
@@ -1503,7 +1520,7 @@ fn a_season_is_marked_and_removed_in_one_go() {
         .expect("asked");
     r.wait("season 1 unmarked", |n| match n {
         LibraryNote::Event(LibraryEvent::EpisodesChanged { .. }, _) => Some(()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(
         r.seasons_of(sid),
@@ -1567,7 +1584,7 @@ fn a_season_is_marked_and_removed_in_one_go() {
         .expect("asked");
     r.wait("season 1 removed", |n| match n {
         LibraryNote::Event(LibraryEvent::EpisodesChanged { .. }, _) => Some(()),
-        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => None,
     });
     assert_eq!(r.seasons_of(sid), Ok(vec![(Some(2), vec![false])]));
     let shows = r.all(Kind::Shows, Sort::Title).expect("shows").items;
@@ -1655,6 +1672,7 @@ fn a_season_is_all_or_nothing() {
 mod arr;
 mod films;
 mod hook;
+pub(crate) mod marks;
 mod search;
 mod shows;
 mod tmdb;
@@ -1713,7 +1731,9 @@ fn a_file_s_information_comes_from_the_probe() {
             LibraryNote::Event(LibraryEvent::FileInfo { id: i, info, .. }, _) if *i == id => {
                 Some(info.clone())
             }
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     };
     let got = info(&mut r, boat).expect("its information");

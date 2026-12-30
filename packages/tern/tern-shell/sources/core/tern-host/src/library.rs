@@ -34,7 +34,9 @@
 //!   ([`PICTURE_JOBS`]), read from the box's picture cache ([`PICTURES_PATH`]) and decoded.
 //!
 //! The lengths of a film's versions are read on `library-tmdb` too, after each of its rounds,
-//! by the file's probe ([`runtimes`]), never while a file plays.
+//! by the file's probe ([`runtimes`]), never while a file plays; after them, once a week,
+//! IntroDB's data is fetched (ADR-0022, [`fetcher`]), which the worker looks an episode up in
+//! as it plays ([`marks`]).
 //!
 //! Step 3 (MDBList's ratings, Explore's lists) runs on `library-tmdb` too: the ratings after
 //! TMDB's work in each round, Explore's lists and films when a UI asks (the worker answers at
@@ -64,6 +66,7 @@ pub(crate) mod arr;
 mod arrivals;
 mod fetcher;
 pub(crate) mod hook;
+pub(crate) mod marks;
 mod pictures;
 pub(crate) mod probe;
 pub(crate) mod recorder;
@@ -140,6 +143,8 @@ pub(crate) const JOBS: usize = 64;
 pub(crate) const PICTURE_JOBS: usize = 32;
 /// The box's picture cache (on its own card, beside the store).
 pub(crate) const PICTURES_PATH: &str = tern_library::pictures::DEFAULT_DIR;
+/// IntroDB's data, kept beside it.
+pub(crate) const INTRODB_PATH: &str = tern_library::introdb::DEFAULT_PATH;
 /// A scan's counts go to the UI at most this often while it runs.
 pub(crate) const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// How long the program's end waits for the scanner to stop (it stops between two folders);
@@ -187,6 +192,8 @@ pub(crate) struct LibraryConfig {
     pub(crate) progress_every: Duration,
     /// The picture cache's folder.
     pub(crate) pictures: PathBuf,
+    /// IntroDB's data, once fetched ([`marks`]).
+    pub(crate) introdb: PathBuf,
     pub(crate) transport: MakeTransport,
     pub(crate) decoder: MakeDecoder,
     /// A file's probe (`tern_media::probe::probe`), and how long a UI waits for it.
@@ -226,6 +233,7 @@ impl LibraryConfig {
             keep_missing: KEEP_MISSING,
             progress_every: PROGRESS_EVERY,
             pictures: PathBuf::from(PICTURES_PATH),
+            introdb: PathBuf::from(INTRODB_PATH),
             transport: Arc::new(|| {
                 tern_library::tmdb::box_transport(Path::new(tern_library::tmdb::CA_FILE))
             }),
@@ -263,12 +271,20 @@ pub(crate) enum LibraryNote {
         item: ItemId,
         found: Result<(PathBuf, Item), LibraryError>,
     },
+    /// What was looked up for the marks of the episode opened as `open`
+    /// ([`LibraryHost::follow`]).
+    Follows { open: u64, facts: marks::Facts },
 }
 
 /// What the worker is given.
 enum Job {
     Ask(LibraryRequest),
     Save(Save),
+    /// An episode opened: what its marks need ([`marks::look_up`]).
+    Follow {
+        open: u64,
+        item: ItemId,
+    },
     /// A media source removed (ADR-0014): its place's titles go at once, Tern-side only
     /// ([`LibraryHost::forget_place`]).
     ForgetPlace(PathBuf),
@@ -379,6 +395,7 @@ impl LibraryHost {
         let (arr_ready_tx, arr_ready_rx) = mpsc::channel::<bool>();
         let shared = Arc::new(Shared::default());
         let fetch = Arc::new(fetcher::FetchShared::default());
+        let introdb = tern_library::introdb::Kept::new(cfg.introdb.clone());
         let prober = probe::Prober::start(cfg.probe.clone(), notify.clone(), cfg.probe_within)?;
         let w = worker::Worker {
             probe: prober.asker(),
@@ -387,6 +404,7 @@ impl LibraryHost {
             wall: cfg.wall.clone(),
             notify: notify.clone(),
             fetch: fetch.clone(),
+            introdb: introdb.clone(),
         };
         let worker = threads::spawn("library", move || {
             w.run(
@@ -444,6 +462,8 @@ impl LibraryHost {
                 host.prober.as_ref().and_then(probe::Prober::asker),
                 cfg.probe_within,
             ),
+            introdb,
+            introdb_off: false,
         };
         // a failed start of a thread stops those started (the host's drop)
         host.fetcher = Some(threads::spawn("library-tmdb", move || {
@@ -594,6 +614,12 @@ impl LibraryHost {
         if let Err(e) = self.send(Job::Save(s)) {
             log!("library: a record of the file playing is lost ({e:?}): the store is busy");
         }
+    }
+
+    /// The episode `item` opened as `open`: what its marks need, looked up by the worker and
+    /// answered as [`LibraryNote::Follows`]. `Busy` when [`JOBS`] wait already.
+    pub(crate) fn follow(&self, open: u64, item: ItemId) -> Result<(), LibraryError> {
+        self.send(Job::Follow { open, item })
     }
 
     fn send(&self, job: Job) -> Result<(), LibraryError> {

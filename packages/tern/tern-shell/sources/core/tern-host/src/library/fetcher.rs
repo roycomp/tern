@@ -53,6 +53,14 @@
 //! titles come again at the round's pace. One at a time: another asked meanwhile is refused
 //! `Busy`.
 //!
+//! **IntroDB's data** (docs/decisions/0022-up-next-and-skip-intro.md): last after a round, the
+//! whole export fetched when it is due (`tern_library::introdb`: a week after it last was, a
+//! day after a failure; both kept in the store), while `player.up_next` or
+//! `player.skip_intro` is on, a show on the box has an IMDb id to look up, and the network is
+//! there (TMDB answered last, or a share was mounted). Never while a file plays: it steps back
+//! before each of its two requests, and is done once the file stops. A line in the journal
+//! for each.
+//!
 //! **Progress:** counts only, never a title: a journal line at most every
 //! [`super::MATCH_LOG_EVERY`] while a round runs and at the end of a round that matched or
 //! failed (films and shows matched, unmatched and to do; pictures cached and to fetch;
@@ -71,6 +79,7 @@ use tern_api::library::{
     MatchActivity, QueryId, Row, Window,
 };
 use tern_core::prefs::{BackdropSize, LibraryPrefs};
+use tern_library::introdb::{self, Kept, Standing};
 use tern_library::mdblist;
 use tern_library::pictures::Cache;
 use tern_library::store::Library;
@@ -464,8 +473,16 @@ impl FetchShared {
             Vec::new()
         };
         w.region = region;
+        // Up next or Skip intro switched on: what they take is fetched if it is due
+        let marks = |p: &LibraryPrefs| p.up_next || p.skip_intro;
+        let marks_on = marks(&prefs) && w.prefs.as_ref().is_some_and(|p| !marks(p));
         if same {
             w.prefs = Some(prefs);
+            if marks_on {
+                w.kick = true;
+                drop(w);
+                self.changed.notify_all();
+            }
             return changed;
         }
         w.prefs = Some(prefs);
@@ -497,6 +514,10 @@ pub(super) struct FetchThread {
     pub(super) arrivals: super::arrivals::SharedArrivals,
     /// The versions' lengths, read after each round (`super::runtimes`).
     pub(super) runtimes: super::runtimes::Runtimes,
+    /// IntroDB's data, fetched after them.
+    pub(super) introdb: Kept,
+    /// When it was fetched can't be kept: not fetched again in this run.
+    pub(super) introdb_off: bool,
 }
 
 /// The round's world, on the thread.
@@ -945,17 +966,22 @@ impl FetchThread {
         let mut told_key = None::<bool>;
         // the settings the last round ran with
         let mut last = None::<u64>;
-        // the versions' lengths stepped back for a file playing: read once it stops
+        // the versions' lengths stepped back for a file playing: read once it stops; and
+        // IntroDB's data the same
         let mut lengths_left = false;
+        let mut introdb_left = false;
+        // the network was there when last seen: TMDB answered, or a share was mounted
+        let mut online = false;
         loop {
             // until kicked, the next round due, or the end; after a failure, only new
             // settings end the wait early (a kick waits for the round due). Meanwhile, the
-            // versions' lengths left once no file plays
+            // versions' lengths and IntroDB's data left once no file plays
             let (prefs, region, generation) = {
                 let mut w = self.shared.lock();
                 let due = Instant::now() + self.wait(offline);
                 loop {
-                    while !wakes(&w, offline, last) && !(lengths_left && !w.playing) {
+                    let left_over = lengths_left || introdb_left;
+                    while !wakes(&w, offline, last) && !(left_over && !w.playing) {
                         let left = due.saturating_duration_since(Instant::now());
                         if left.is_zero() {
                             break;
@@ -967,13 +993,16 @@ impl FetchThread {
                             .map(|(g, _)| g)
                             .unwrap_or_else(|p| p.into_inner().0);
                     }
-                    if lengths_left
-                        && !w.playing
-                        && !wakes(&w, offline, last)
-                        && Instant::now() < due
+                    if left_over && !w.playing && !wakes(&w, offline, last) && Instant::now() < due
                     {
                         drop(w);
-                        lengths_left = self.read_lengths(&mut lib, offline, last);
+                        if lengths_left {
+                            lengths_left = self.read_lengths(&mut lib, offline, last);
+                        }
+                        if introdb_left {
+                            introdb_left =
+                                self.fetch_introdb(&mut lib, net.as_mut(), offline, last);
+                        }
                         w = self.shared.lock();
                         continue;
                     }
@@ -984,6 +1013,7 @@ impl FetchThread {
                 }
                 if std::mem::take(&mut w.network_up) {
                     offline = 0;
+                    online = true;
                 }
                 w.kick = false;
                 (w.prefs.clone(), w.region.clone(), w.generation)
@@ -1071,6 +1101,7 @@ impl FetchThread {
             }
             // an answer this round: the network works, the waits start again
             let answered = pace.answered > report.start.answered;
+            online = (online || answered) && !matches!(outcome, Outcome::Offline(_));
             let activity = match &outcome {
                 Outcome::Done | Outcome::NoKey | Outcome::Interrupted => {
                     offline = 0;
@@ -1108,6 +1139,7 @@ impl FetchThread {
             self.round_end(&mut lib, &prefs, &pace, &mut report, activity);
             // the versions' lengths the round's scan and matches left to read
             lengths_left = self.read_lengths(&mut lib, offline, last);
+            introdb_left = online && self.fetch_introdb(&mut lib, net.as_mut(), offline, last);
             if outcome == Outcome::BadKey {
                 // waits for a kick with a new key: no recheck of a refused one
                 self.wait_for_change(generation);
@@ -1137,6 +1169,57 @@ impl FetchThread {
             );
         }
         step.stepped_back
+    }
+
+    /// IntroDB's data, when it is due (the module's comment), stepping back as
+    /// [`FetchThread::read_lengths`] does. True when it did with the data still to fetch.
+    fn fetch_introdb(
+        &mut self,
+        lib: &mut Library,
+        net: &mut dyn Transport,
+        offline: usize,
+        last: Option<u64>,
+    ) -> bool {
+        let on = |p: &LibraryPrefs| p.up_next || p.skip_intro;
+        if self.introdb_off || !self.shared.lock().prefs.as_ref().is_some_and(on) {
+            return false;
+        }
+        let now = (self.wall)();
+        let standing = match lib.introdb() {
+            Ok(s) if s.due(now, self.introdb.len()) => s,
+            Ok(_) | Err(_) => return false,
+        };
+        if !lib.has_show_ids().unwrap_or(false) {
+            return false;
+        }
+        let back = StepBack::new(self.shared.clone(), offline, last);
+        let standing = match introdb::fetch(net, &self.introdb, &mut || !back.now()) {
+            Ok(None) => return true,
+            Ok(Some((checked, bytes))) => {
+                log!(
+                    "library: IntroDB's data fetched: {} times for episodes, {bytes} bytes",
+                    checked.used
+                );
+                Standing {
+                    fetched: Some(now),
+                    bytes,
+                    sorted: checked.sorted,
+                    failed: None,
+                }
+            }
+            Err(e) => {
+                log!("library: IntroDB's data not fetched ({e}): tried again in a day");
+                Standing {
+                    failed: Some(now),
+                    ..standing
+                }
+            }
+        };
+        if let Err(e) = lib.set_introdb(&standing) {
+            log!("library: when IntroDB's data was fetched can't be kept: {e}");
+            self.introdb_off = true;
+        }
+        false
     }
 
     /// A round's end: `Matching` for a UI, and the journal's line when the round matched
@@ -1678,6 +1761,8 @@ mod tests {
                 &super::super::told::ArrTiming::on_the_box(),
             )),
             runtimes: super::super::runtimes::Runtimes::new(None, Duration::from_secs(1)),
+            introdb: Kept::new("/nonexistent/introdb.csv.gz"),
+            introdb_off: false,
         };
         (t, heard)
     }
@@ -1728,7 +1813,9 @@ mod tests {
             .iter()
             .filter_map(|n| match n {
                 LibraryNote::Event(e @ LibraryEvent::Refused { .. }, _) => Some(e.clone()),
-                LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+                LibraryNote::Event(..)
+                | LibraryNote::Resolved { .. }
+                | LibraryNote::Follows { .. } => None,
             })
             .collect();
         assert_eq!(

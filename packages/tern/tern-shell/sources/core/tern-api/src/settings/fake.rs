@@ -92,7 +92,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 56] = {
+const BOX: [Row; 58] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -175,6 +175,8 @@ const BOX: [Row; 56] = {
             Shape::Choice(&["1", "2", "5", "10", "15", "30"], "5"),
             NEXT,
         ),
+        ("player.up_next", None, Shape::Switch, NEXT),
+        ("player.skip_intro", None, Shape::Switch, NEXT),
         (
             "ui.glass_frost",
             None,
@@ -1212,7 +1214,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 56);
+        assert_eq!(s.settings.len(), 58);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

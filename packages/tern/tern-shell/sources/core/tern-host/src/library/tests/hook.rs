@@ -348,7 +348,9 @@ impl Rig {
                 | LibraryEvent::ArrHookDone { id: i, .. }),
                 _,
             ) if *i == id => Some(e.clone()),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 
@@ -364,7 +366,9 @@ impl Rig {
                 },
                 _,
             ) if *i == id => Some(radarr_hook.clone()),
-            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } | LibraryNote::Follows { .. } => {
+                None
+            }
         })
     }
 }
