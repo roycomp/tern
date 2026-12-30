@@ -20,15 +20,17 @@ on `main` a plain `make image` builds Home). The box runs a later one, `f02bf92-
 
 ## Next: streaming titles that aren't in the library
 
-Researched on 2026-12-29, **not approved and not started**. The proposal: test a debrid service's cached files against
-reading straight from Usenet, side by side, then build one of them as one seekable stream into the player, on a branch
-`feature/streaming`. The plan, the research and the user's answers are local: `docs/logs/handoff-next.md` first.
+Researched on 2026-12-29; the user chose the debrid service, **tested first**: `tools/tern/stream-probe.py` on the branch
+`feature/streaming` is ready and has not run against it yet. Reading straight from Usenet is the fallback, tested only if
+the debrid service fails the plan's limits. Nothing goes into Tern before the results are talked over. Local:
+`docs/logs/2026-12-29-streaming-plan.md`, `docs/logs/2026-12-29-streaming-research.md`.
 
 ## Waiting on the user
 
-- **Streaming:** whether to run the side-by-side test, or what to change in the plan.
+- **Streaming:** the service's key in the gitignored `.work/streaming.conf`, their downloader paused, and their word to run.
 
-- **To try on the TV** (the box runs `f02bf92-home`, 2026-12-29): a series' own screen, Explore's logos, a series that waits in Continue;
+- **To try on the TV** (the box runs `b5db2e7-home`, 2026-12-30): the Up next card and Skip intro (ADR-0022), and that the
+  screen stays lit from one episode to the next; a series' own screen, Explore's logos, a series that waits in Continue;
   a series marked watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the
   bigger bubbles; Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear
   of the switch; a collection's fade. Then read, over SSH: "HEVC decoder opens with … of CMA free" level over the skips,
@@ -48,7 +50,7 @@ when something private comes up.
 
 ## Reviews
 
-Last reviewed: 4a72ba4 (2026-12-28: 0 must, 2 should, both settled). The next batch review is due.
+Last reviewed: 3dde5b4 (2026-12-29). The next is due at 20 commits after it, or before a push.
 
 ## How the work is done
 

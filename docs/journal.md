@@ -3786,3 +3786,20 @@ The user gave the box a config; it had connected again by itself after a restart
 
 The user had the box restarted: WireGuard connected by itself, IPv4 and IPv6 at the provider's exit, the ways round it
 blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the build, no card error, `tern-shell` not restarted.
+
+## 2026-12-30 — Up next and Skip intro; `b5db2e7` on the box
+
+- Asked: a card for the next episode when the credits start, by a database or the picture and sound, else a set time; and a
+  skip for the intro if it can be known. Decided in [ADR-0022](decisions/0022-up-next-and-skip-intro.md): the file's chapters,
+  IntroDB's open data kept on the box, the show's usual credits, a set time; an intro is never guessed. Detecting it from the
+  sound or picture is left out: some 10 minutes of two episodes would have to be read from the share.
+- `d9c1453` the boundary, `22c03db` the core, `b5db2e7` the interface. On the user's episodes: credits by chapters or IntroDB
+  for 54 %, intros for 58 %; what follows is known for 96 % (the rest: the last on the box, specials, shows by date,
+  3 before a gap).
+- Two files in a row keep the TV's mode when both want the same (`Display::hold_output`, `PlayerControl::set_followed`):
+  tested on the fakes only. HDR metadata that differs still costs one black.
+- IntroDB's credit is in the README, not on the box's screen (the user's word of 2026-12-17 on notices).
+- Checks: the workspace's tests, clippy, fmt, target-check. Gate 17 of 17; on the box: WireGuard connected, the way round it
+  blocked, no card error, `SYSTEM` in memory as built, IntroDB fetched (160457 times, 1.7 MB) a minute after the start.
+- Still to be seen on the TV: the card and the button over a film, where Skip intro lands, no black between two episodes
+  (journal: "the output stays for the next file", then no modeset), two 4K episodes in a row (CMA).
