@@ -20,8 +20,10 @@
 //! changed, the focus kept on its row and its item when a row comes or goes (Resume, after a
 //! file is started or finished). A row of posters keeps [`VISIBLE`] columns on screen; the
 //! TV's Resume shows its episodes as wide tiles two columns each ([`Row::span`]), the focus
-//! keeping its place on screen from row to row in columns. OK (or Play) on a tile or the
-//! hero's Play plays the item by its id: the core opens its file from where it stopped.
+//! keeping its place on screen from row to row in columns. Play on a tile (OK too on a film
+//! in progress) or the hero's Play plays the item by its id: the core opens its file from
+//! where it stopped. OK on any other film, or on any series of TV's, brings its own hero
+//! (`crate::detail`), the tab's coming down to its place where it shows that title already.
 //!
 //! The hero shows one of the recently added, a new one picked at random every [`Home::hero_every`]
 //! while the focus isn't on it (and Home shows the tab, nothing over it); while Play or
@@ -647,6 +649,15 @@ enum Removal {
     },
 }
 
+/// Play pressed for a whole series known only by one of its episodes: what waits for its
+/// show's own item, to play that ([`Home::play_show`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlayWaits {
+    show: lib::ShowId,
+    /// The show's name, should it not play.
+    title: String,
+}
+
 /// How long a message shows.
 pub const TOAST_FOR: Duration = Duration::from_millis(3500);
 
@@ -712,6 +723,8 @@ pub struct Home {
     /// The last thing asked removed from the library (a film, a show, a season, an
     /// episode), and what it is (a refusal names it).
     removing: Option<(Removal, String)>,
+    /// The one series whose Play waits for its show's own item.
+    play_waits: Option<PlayWaits>,
     /// Picks the hero among the recently added (`Home::seed`).
     seed: u64,
 
@@ -898,6 +911,7 @@ impl Home {
             scan: None,
             scan_asked: false,
             removing: None,
+            play_waits: None,
             seed: 0,
             playing: None,
             subs_language: None,
@@ -1572,11 +1586,41 @@ impl Home {
         c.rows.iter().flat_map(|r| &r.items).find(|i| i.id == id)
     }
 
+    /// Whether the hero says of `item` the whole series it stands for, never an episode: any
+    /// of TV's tiles but Continue's, which says its episode (the user, 2026-12-30: "the hero
+    /// view for a whole series should show info ... for the whole series, not one random
+    /// episode. the continue watching section is fine").
+    pub fn says_series(&self, item: &lib::Item) -> bool {
+        let led = |r: &Row| r.items.iter().take(r.lead).any(|i| i.id == item.id);
+        item.show.is_some() && !self.content[shelf_of(Kind::Shows)].rows.iter().any(led)
+    }
+
+    /// Whether a title's screen is open that the tab's hero came down to
+    /// (`crate::view::Morph::SlideIn`), a series' behind its episodes included, which Back
+    /// from them returns to.
+    pub fn slid_down(&self) -> bool {
+        self.detail.as_ref().is_some_and(|d| d.slides)
+            || self.page.as_ref().is_some_and(|d| d.slides)
+            || self.explore_detail.as_ref().is_some_and(|e| e.slides)
+    }
+
+    /// The item a series' screen open over the tab was opened from, as it is now: the tile
+    /// the focus is still on, else the hero's.
+    pub fn opened_on(&self) -> Option<&lib::Item> {
+        match self.focus {
+            Focus::Row { row, col } => self.shown()?.rows.get(row)?.items.get(col),
+            Focus::Bar(_) | Focus::Hero(_) | Focus::Window | Focus::Explore(_) | Focus::Search => {
+                self.hero()
+            }
+        }
+    }
+
     /// What the hero's Play button says and plays (the details screen's says the same): a
     /// film in progress "Resume", from its place; a series on TV, by the core's Continue
     /// (one item per series played: its episode in progress, else the next after the one
     /// watched last), "Resume" for an episode in progress and "Continue" for the next one,
-    /// that episode played; else "Play", the hero's own item.
+    /// that episode played; else "Play", the hero's own item (a whole series', its show's
+    /// own: [`Home::play_show`]).
     pub fn hero_play(&self) -> Option<(&'static str, &lib::Item)> {
         Some(self.play_of(self.hero()?))
     }
@@ -2257,6 +2301,7 @@ impl Home {
     pub fn open(&mut self, path: PathBuf, title: String, now: Duration) -> Vec<Action> {
         let session = self.new_session();
         self.overlay = None;
+        self.play_waits = None;
         self.playing = Some(self.player(session, title, now));
         vec![Action::Playback(PlaybackRequest::Open { session, path })]
     }
@@ -2279,6 +2324,7 @@ impl Home {
     fn play_id(&mut self, item: ItemId, title: String, now: Duration) -> Vec<Action> {
         let session = self.new_session();
         self.overlay = None;
+        self.play_waits = None;
         let mut p = self.player(session, title, now);
         p.heading.item = Some(item);
         self.playing = Some(p);
@@ -2354,12 +2400,24 @@ impl Home {
     /// into view (another tab, Explore's other half) stays its interval from now.
     pub fn key(&mut self, key: Key, repeat: bool, now: Duration) -> Vec<Action> {
         let was = (self.tab, self.explore.half);
+        let waited = self.play_waits.as_ref().map(|w| (w.show, self.place()));
         // on a list's scroll bar the key is the bar's (`home/bars.rs`)
-        let out = if self.bar_key(key, repeat, now) {
+        let mut out = if self.bar_key(key, repeat, now) {
             Vec::new()
         } else {
             self.key_on(key, repeat, now)
         };
+        // a Play waiting for its series is let go by any other key that acts
+        if let Some((show, place)) = waited
+            && self.play_waits.as_ref().is_some_and(|w| w.show == show)
+            && (!out.is_empty() || self.place() != place)
+        {
+            self.play_waits = None;
+            // its answer is nobody's, unless a screen of the series asked too
+            if self.show_open().is_none() && !out.contains(&Action::CloseEpisodes) {
+                out.insert(0, Action::CloseEpisodes);
+            }
+        }
         self.settle_lists();
         if (self.tab, self.explore.half) != was {
             if let Some(k) = self.tab.shelf() {
@@ -2370,6 +2428,16 @@ impl Home {
             }
         }
         out
+    }
+
+    /// Where the user is, as far as a Play can wait there: on a shelf or on a series' screen.
+    fn place(&self) -> impl PartialEq + use<> {
+        let page =
+            |d: &crate::detail::DetailView| (d.button, d.open, d.menu.is_some(), d.art.is_some());
+        (
+            (self.tab, self.focus, self.shown().and_then(|c| c.hero)),
+            (self.covered(), self.detail.as_ref().map(page)),
+        )
     }
 
     fn key_on(&mut self, key: Key, repeat: bool, now: Duration) -> Vec<Action> {
@@ -2831,18 +2899,43 @@ impl Home {
         }
     }
 
-    /// A show's own item, its seasons and episodes came: kept if that show is open.
+    /// A show's own item, its seasons and episodes came: kept if that show is open, and its
+    /// own item played if its Play waits for it ([`Home::play_show`]; a failed answer says
+    /// so). Whether what shows changed, and what to ask.
     pub fn episodes_answered(
         &mut self,
         show: lib::ShowId,
         episodes: Result<Box<lib::ShowEpisodes>, LibraryError>,
-    ) -> bool {
-        if let Some(d) = self.detail.as_mut() {
-            return d.episodes_answered(show, episodes);
+        now: Duration,
+    ) -> (bool, Vec<Action>) {
+        let waits = self.play_waits.take_if(|w| w.show == show);
+        let own = waits.map(|w| (w.title, episodes.as_ref().map(|e| e.item.clone())));
+        let own = own.map(|(title, item)| (title, item.map_err(|e| *e)));
+        let ours = match self.detail.as_mut() {
+            Some(d) => d.episodes_answered(show, episodes),
+            None => self
+                .show
+                .as_mut()
+                .is_some_and(|v| v.answered(show, episodes)),
+        };
+        match own {
+            None => (ours, Vec::new()),
+            Some((_, Ok(own))) => {
+                let at = if self.detail.is_some() {
+                    PickerAt::Detail
+                } else {
+                    PickerAt::Hero
+                };
+                // (Continue's, should the series be in it by now)
+                let item = self.play_of(&own).1.clone();
+                (true, self.play_film(&item, at, now))
+            }
+            Some((title, Err(e))) => {
+                let text = format!("Couldn't play {title}: {}", words::refusal(e));
+                self.toast(&text, now);
+                (true, Vec::new())
+            }
         }
-        self.show
-            .as_mut()
-            .is_some_and(|v| v.answered(show, episodes))
     }
 
     /// The show open, if one is: its episodes, or its own screen.
@@ -3189,7 +3282,10 @@ impl Home {
                     }
                 } else if let Some((_, i)) = self.hero_play() {
                     let i = i.clone();
-                    return self.play_film(&i, PickerAt::Hero, now);
+                    return match self.whole_series(&i) {
+                        Some(show) => self.play_show(show, &i),
+                        None => self.play_film(&i, PickerAt::Hero, now),
+                    };
                 }
             }
             Cmd::Pause | Cmd::Stop | Cmd::Forward | Cmd::Rewind | Cmd::Other => {}
@@ -3247,28 +3343,25 @@ impl Home {
             Cmd::Back => self.focus_bar(),
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
                 if let Some(i) = r.items.get(col) {
-                    // TV's recently added are series: OK opens the series, Play plays; so
-                    // does OK on any series with nothing to play until its next episode
-                    let series = cmd == Cmd::Ok
-                        && self.shown().is_some_and(|c| c.kind == Kind::Shows)
-                        && (r.which == lib::Row::RecentlyAdded && col >= r.lead
-                            || self.awaited(i).is_some());
-                    if series && let Some((v, step)) = ShowView::open(i.clone()) {
-                        self.show = Some(v);
-                        return self.show_step(step, now);
-                    }
-                    // (Movies' only: TV's opens a series' seasons and episodes, as it did)
-                    let recent = r.which == lib::Row::RecentlyAdded
-                        && col >= r.lead
-                        && self.shown().is_some_and(|c| c.kind == Kind::Films);
-                    // the hero already the film's (it follows the tile the focus rests on)
+                    let films = self.shown().is_some_and(|c| c.kind == Kind::Films);
+                    // the hero already the title's (it follows the tile the focus rests on)
                     let shown = self.shown().and_then(|c| c.hero) == Some(i.id);
-                    let out = self.open_item(i, cmd != Cmd::Ok, now);
-                    // a film's hero from Recently added: Movies' hero comes down to its
-                    // place, the rows go down out of the frame (the user, 2026-12-19); a
-                    // film chosen before the hero has followed it cross-fades, and so does
-                    // a collection's view (the user, 2026-12-28)
-                    if recent
+                    // OK on a series of any of TV's rows: its hero, as a film's from Movies'
+                    // Recently added (the user, 2026-12-30); Play plays
+                    let series = !films && cmd == Cmd::Ok && i.show.is_some();
+                    let out = if series {
+                        self.open_series_hero(i, now)
+                    } else if let Some(show) = self.whole_series(i) {
+                        self.play_show(show, i)
+                    } else {
+                        self.open_item(i, cmd != Cmd::Ok, now)
+                    };
+                    // the tab's hero comes down to its place, the rows go down out of the
+                    // frame (the user, 2026-12-19); a title chosen before the hero has
+                    // followed it cross-fades, and so does a collection's view (the user,
+                    // 2026-12-28)
+                    let recent = films && r.which == lib::Row::RecentlyAdded && col >= r.lead;
+                    if (series || recent)
                         && shown
                         && let Some(d) = self.detail.as_mut()
                     {
@@ -3612,7 +3705,20 @@ impl Home {
         }
     }
 
-    /// A show's seasons and episodes opened (OK on its tile).
+    /// The hero of the series a tile of TV's stands for (OK on it): its own screen, its
+    /// details shut, the focus on Play, or on Details while it waits for its next episode.
+    fn open_series_hero(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
+        let waits = self.awaited(item).is_some();
+        match crate::detail::DetailView::series_hero(item.clone(), waits) {
+            Some((d, step)) => {
+                self.detail = Some(d);
+                self.detail_step(step, now)
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// A show's seasons and episodes opened (OK on its poster on Explore).
     fn open_episodes(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
         match ShowView::open(item.clone()) {
             Some((v, step)) => {
@@ -4006,6 +4112,37 @@ impl Home {
         }
     }
 
+    /// The show of the whole series the episode `item` stands for (its newest: Recently
+    /// added's tiles): one not in Continue, of which Play plays the next episode. None for
+    /// Continue's own episodes, for a show's own item (the core plays its next episode) and
+    /// for what is of no show.
+    fn whole_series(&self, item: &lib::Item) -> Option<lib::ShowId> {
+        item.show
+            .filter(|s| item.kind() == lib::ItemKind::Episode && self.continues(*s).is_none())
+    }
+
+    /// Play on the whole series `show`, known only by its episode `item`: its show's own item
+    /// is asked of the core, once, and played as it comes ([`Home::episodes_answered`]), for
+    /// the core plays that one's next episode (in progress, else the first not watched, else
+    /// the first). Any other key that acts lets it go ([`Home::key`]).
+    fn play_show(&mut self, show: lib::ShowId, item: &lib::Item) -> Vec<Action> {
+        if self.play_waits.as_ref().is_some_and(|w| w.show == show) {
+            return Vec::new();
+        }
+        self.play_waits = Some(PlayWaits {
+            show,
+            title: words::hero_title(&words::show_face(item)),
+        });
+        // its screen asked as it opened: again only once that failed
+        if let Some(v) = self.detail.as_mut().and_then(|d| d.series.as_mut()) {
+            if v.loading == crate::all::Loading::Pending {
+                return Vec::new();
+            }
+            v.loading = crate::all::Loading::Pending;
+        }
+        vec![Action::AskEpisodes(show)]
+    }
+
     /// A collection's view opened, its films asked of the core.
     fn open_collection(&mut self, item: &lib::Item) -> Vec<Action> {
         match CollectionView::open(item.clone()) {
@@ -4066,6 +4203,14 @@ impl Home {
             S::Nothing => Vec::new(),
             // a series': as its hero's, its episode in progress or the next
             S::Play(item) => {
+                // not in Continue, and its show's own item not there yet
+                let asked = |d: &crate::detail::DetailView| d.series.is_some() && d.own().is_none();
+                if let Some(show) = item.show
+                    && self.continues(show).is_none()
+                    && self.detail.as_ref().is_some_and(asked)
+                {
+                    return self.play_show(show, &item);
+                }
                 let item = self.play_of(&item).1.clone();
                 self.play_film(&item, PickerAt::Detail, now)
             }

@@ -353,6 +353,8 @@ pub enum SlideShot {
     /// A film's tile on Recently added: its hero brought down as Up does, the rows going
     /// down out of the frame (OK), and back (Back).
     Recent,
+    /// A series' tile on TV's Continue: the same.
+    Series,
     /// A film from the Search tab's results: its hero, then its Details.
     Search,
     /// Explore's hero, a film not in the library.
@@ -374,6 +376,7 @@ impl SlideShot {
             "movies" => SlideShot::Movies,
             "tile" => SlideShot::Tile,
             "recent" => SlideShot::Recent,
+            "series" => SlideShot::Series,
             "search" => SlideShot::Search,
             "explore" => SlideShot::ExploreHero,
             "title" => SlideShot::ExploreTitle,
@@ -1217,7 +1220,8 @@ fn answer_show(home: &mut Home) {
         .and_then(|v| v.own().cloned())
         .unwrap_or_else(art_show);
     let seasons = art_seasons();
-    home.episodes_answered(SHOW, Ok(Box::new(lib::ShowEpisodes { item, seasons })));
+    let answer = Ok(Box::new(lib::ShowEpisodes { item, seasons }));
+    home.episodes_answered(SHOW, answer, Duration::ZERO);
 }
 
 /// Its seasons, as the core would answer `Episodes`.
@@ -2161,6 +2165,7 @@ fn posed(
         Shot::Slide(
             SlideShot::Tile
             | SlideShot::Recent
+            | SlideShot::Series
             | SlideShot::Search
             | SlideShot::ExploreHero
             | SlideShot::ExploreTitle
@@ -2750,6 +2755,7 @@ fn slide_from(home: &mut Home, place: SlideShot, now: Duration) {
             home.tick(now);
             home.tick(now + Duration::from_millis(500));
         }
+        SlideShot::Series => hero::on_tv_tile(home, false, now),
         SlideShot::Search => {
             search(home, false, now);
             // the first result, the library's film
@@ -2828,7 +2834,10 @@ fn explored_details(home: &mut Home) {
 
 /// How far open the title's screen shown (or going) is.
 fn openness(home: &Home, view: &View, place: SlideShot) -> f32 {
-    if matches!(place, SlideShot::Recent | SlideShot::Poster) {
+    if matches!(
+        place,
+        SlideShot::Recent | SlideShot::Series | SlideShot::Poster
+    ) {
         // how far in its hero has slid
         return view.slid();
     }
@@ -3221,6 +3230,7 @@ pub fn glass_reference(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene {
     Scene {
         backdrop: Backdrop::Background,
         background: Vec::new(),
+        shade: crate::scene::Shade::NONE,
         layers: vec![ground, top],
         transfer,
         frost,
@@ -3265,6 +3275,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
     Scene {
         backdrop: Backdrop::Background,
         background: Vec::new(),
+        shade: crate::scene::Shade::NONE,
         layers: vec![ground, top],
         transfer,
         frost,

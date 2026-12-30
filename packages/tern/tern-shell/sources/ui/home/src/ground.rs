@@ -12,7 +12,11 @@
 //! sheet's blurred copy as it is, or, while two cross-fade, their blurred copies laid one over
 //! the other at the sheets' opacities: the blur is linear, so for opaque sheets that is
 //! exactly the blur of the frame's ground, at the cost of a pass at a quarter of the frame's
-//! size instead of a blur a frame. A backdrop asked ahead (unseen) has its blurred copy made
+//! size instead of a blur a frame. The shade a hero's words lie in (`Scene::shade`) is no part
+//! of a sheet: it is laid with the sheets, in the same draws, and with their blurred copies in
+//! that same small pass, so it may move from frame to frame and no sheet is blurred again for
+//! it (blurred with the picture it would come out the same to the eye: it changes over
+//! hundreds of pixels, the blur gathers over tens). A backdrop asked ahead (unseen) has its blurred copy made
 //! as soon as it is on the GPU ([`Ground::ahead`]), so the cross-fade finds it ready.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -100,22 +104,33 @@ pub fn sheet_key(scene: &Scene, sheet: Sheet) -> u64 {
     h.finish()
 }
 
+/// The shade over the scene's pictures, into a signature; nothing where none is drawn.
+pub fn shade_into(scene: &Scene, h: &mut impl Hasher) {
+    if let Some(s) = scene.shaded() {
+        for v in [s.x, s.y, s.right, s.up, s.strength, s.bars] {
+            v.to_bits().hash(h);
+        }
+    }
+}
+
 impl Ground {
-    /// The ground's look: its sheets and their opacities (what the glass's level 0 is made
-    /// of).
+    /// The ground's look: its sheets, their opacities and the shade over them (what the
+    /// glass's level 0 is made of).
     pub fn signature(&self, scene: &Scene) -> u64 {
         let mut h = DefaultHasher::new();
         for (sheet, o) in &self.sheets {
             sheet_key(scene, *sheet).hash(&mut h);
             o.to_bits().hash(&mut h);
         }
+        shade_into(scene, &mut h);
         h.finish()
     }
 
-    /// One sheet in full: the glass samples its blurred copy as it is, no pass made.
-    pub fn single(&self) -> Option<Sheet> {
+    /// One sheet in full and no shade over it: the glass samples its blurred copy as it is,
+    /// no pass made.
+    pub fn single(&self, scene: &Scene) -> Option<Sheet> {
         match self.sheets.as_slice() {
-            [(s, _)] => Some(*s),
+            [(s, _)] if *s == Sheet::Generated || scene.shaded().is_none() => Some(*s),
             _ => None,
         }
     }
@@ -158,6 +173,7 @@ pub fn with_background(scene: &Scene, background: Vec<Shape>) -> Scene {
     Scene {
         backdrop: scene.backdrop,
         background,
+        shade: scene.shade,
         layers: scene.layers.clone(),
         transfer: scene.transfer,
         frost: scene.frost,
@@ -169,7 +185,7 @@ pub fn with_background(scene: &Scene, background: Vec<Shape>) -> Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::Fit;
+    use crate::scene::{Fit, Shade};
     use tern_api::library::PictureId;
     use tern_api::plane::Transfer;
 
@@ -184,7 +200,7 @@ mod tests {
             VIEW_H,
             0.0,
         )
-        .params(0.55, 0.4)
+        .params(0.55, 0.0)
         .opacity(opacity);
         if let Some(p) = s.pic.as_mut() {
             p.tex = tex;
@@ -203,14 +219,43 @@ mod tests {
         let s = scene(vec![backdrop(4, 1.0)]);
         let g = ground(&s, |_| true);
         assert_eq!(g.sheets, vec![(Sheet::Picture(0), 1.0)]);
-        assert_eq!(g.single(), Some(Sheet::Picture(0)));
+        assert_eq!(g.single(&s), Some(Sheet::Picture(0)));
         // one with see-through parts: the generated background stays under it
         let g = ground(&s, |_| false);
         assert_eq!(
             g.sheets,
             vec![(Sheet::Generated, 1.0), (Sheet::Picture(0), 1.0)]
         );
-        assert_eq!(g.single(), None);
+        assert_eq!(g.single(&s), None);
+    }
+
+    #[test]
+    fn a_shade_is_part_of_the_ground_and_leaves_its_blurred_copies_as_they_are() {
+        let clear = scene(vec![backdrop(4, 1.0)]);
+        let mut s = clear.clone();
+        s.shade = Shade {
+            x: 600.0,
+            y: 860.0,
+            right: 1300.0,
+            up: 580.0,
+            strength: 0.45,
+            bars: 0.0,
+        };
+        let g = ground(&s, |_| true);
+        // the same sheets, their copies' keys the same; but glass over them can't take one
+        // of the copies for what is beneath it
+        assert_eq!(g.sheets, ground(&clear, |_| true).sheets);
+        assert_eq!(g.single(&s), None);
+        // and what is made of the ground is made again when the shade moves, not else
+        let of = |s: &Scene| ground(s, |_| true).signature(s);
+        assert_ne!(of(&s), of(&clear));
+        assert_eq!(of(&s), of(&s.clone()));
+        let mut moved = s.clone();
+        moved.shade.y -= 1.0;
+        assert_ne!(of(&s), of(&moved));
+        // over no picture there is nothing to darken
+        s.background.clear();
+        assert_eq!(s.shaded(), None);
     }
 
     #[test]

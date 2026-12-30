@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use crate::layout::BUTTON_GROW;
+use crate::layout::{BUTTON_GROW, TILE_GROW};
 
 /// The text's three weights and the icons, as baked.
 const LIGHT: &[u8] = include_bytes!("../data/text-light.glyphs");
@@ -53,6 +53,9 @@ pub enum Face {
     /// A focused button's word: [`Face::Label`] grown as its bubble is
     /// ([`crate::layout::BUTTON_GROW`]), so it is as sharp as at rest.
     Grown,
+    /// What stands on a focused poster of Home's rows: [`Face::Small`] grown as it is
+    /// ([`crate::layout::TILE_GROW`]).
+    SmallGrown,
     /// A row's title: Semibold 30.
     Heading,
     /// The hero's title, a pane's name: Light 56.
@@ -60,11 +63,12 @@ pub enum Face {
 }
 
 impl Face {
-    pub const ALL: [Face; 6] = [
+    pub const ALL: [Face; 7] = [
         Face::Body,
         Face::Small,
         Face::Label,
         Face::Grown,
+        Face::SmallGrown,
         Face::Heading,
         Face::Title,
     ];
@@ -75,6 +79,7 @@ impl Face {
             Face::Small => (Weight::Semilight, 22.0),
             Face::Label => (Weight::Semilight, 26.0),
             Face::Grown => (Weight::Semilight, 26.0 * (1.0 + BUTTON_GROW)),
+            Face::SmallGrown => (Weight::Semilight, 22.0 * (1.0 + TILE_GROW)),
             Face::Heading => (Weight::Semibold, 30.0),
             Face::Title => (Weight::Light, 56.0),
         }
@@ -86,8 +91,9 @@ impl Face {
             Face::Small => 1,
             Face::Label => 2,
             Face::Grown => 3,
-            Face::Heading => 4,
-            Face::Title => 5,
+            Face::SmallGrown => 4,
+            Face::Heading => 5,
+            Face::Title => 6,
         }
     }
 }

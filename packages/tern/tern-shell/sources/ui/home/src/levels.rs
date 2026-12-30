@@ -592,8 +592,8 @@ fn pic_into(s: &Shape, h: &mut impl Hasher) {
     }
 }
 
-/// The pictures over the background (and their opacity, their place), into a signature:
-/// what the background's blur holds besides the frost.
+/// The pictures over the background (and their opacity, their place) and the shade over
+/// them, into a signature: what the background's blur holds besides the frost.
 pub fn background_into(scene: &Scene, h: &mut impl Hasher) {
     for s in &scene.background {
         for v in [s.x, s.y, s.w, s.h, s.radius, s.a, s.b, s.opacity] {
@@ -604,6 +604,7 @@ pub fn background_into(scene: &Scene, h: &mut impl Hasher) {
         }
         pic_into(s, h);
     }
+    crate::ground::shade_into(scene, h);
 }
 
 /// What a capture holds: made over `region`, of a frame whose signature over it was `sig`.

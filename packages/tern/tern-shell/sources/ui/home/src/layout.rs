@@ -63,19 +63,13 @@ const OVERVIEW_W: f32 = 1040.0;
 /// The facts line's room, ratings included.
 const FACTS_W: f32 = 1500.0;
 const HERO_BUTTONS: f32 = 522.0;
-/// The hero's backdrop: darkened toward the bottom (the rows) and the left (the words).
+/// The hero's backdrop: darkened toward the bottom (the rows); for the words, by the shade
+/// ([`shade`]).
 const BACKDROP_FOOT: f32 = 0.55;
-const BACKDROP_SIDE: f32 = 0.40;
-/// The haze behind a hero's words (its logo or title, facts and overview): black at this
-/// opacity at its middle, feathered to nothing [`HAZE_FEATHER`] beyond the words, so they
-/// stand out from a bright backdrop. One soft quad (`Kind::Shadow`), under the words.
-pub const HERO_HAZE: f32 = 0.20;
-/// How far the haze reaches past the words' block, fading out; its corners' size.
-const HAZE_FEATHER: f32 = 90.0;
-const HAZE_CORNER: f32 = 80.0;
 /// The library's rows: the first's top; a column (a poster and the gap after it), a
 /// poster, a wide tile (two columns, 16:9: the TV's Resume); a row's title band above its
-/// tiles, the room under a row of posters for the focused one's caption, and between rows.
+/// tiles, the room under a row of posters (for the focused one's caption, where it has one:
+/// the full list's, a collection's), and between rows.
 const ROW_TOP: f32 = 620.0;
 pub const COL: f32 = 250.0;
 pub const POSTER_W: f32 = 224.0;
@@ -85,6 +79,11 @@ pub const WIDE_H: f32 = 267.0;
 const TILE_TOP: f32 = 50.0;
 const CAPTION: f32 = 62.0;
 const ROW_GAP: f32 = 18.0;
+/// How much lower than their title's band the posters of Home's rows sit once their row is up
+/// ([`tile_drop`]), for the focused one, grown, to be clear of the title: taken from the room
+/// under them, which no caption uses there; nothing else moves (the user, 2026-12-30: "only
+/// move the poster row down, keep everything else where it is").
+const TILE_DROP: f32 = 18.0;
 /// The folder browser's and Explore's tiles (16:9, no artwork) and their pitch.
 const TILE_W: f32 = 320.0;
 const TILE_H: f32 = 180.0;
@@ -92,7 +91,9 @@ pub const PITCH: f32 = TILE_W + 28.0;
 /// The page scrolls so the focused row's tiles end this far above the frame's bottom.
 const BOTTOM_ROOM: f32 = 48.0;
 /// The focused tile grows by this much.
-const TILE_GROW: f32 = 0.08;
+pub(crate) const TILE_GROW: f32 = 0.08;
+// the last row's focused poster, grown, ends inside the frame, in the room it had a caption in
+const _: () = assert!(TILE_DROP + POSTER_H * TILE_GROW * 0.5 < CAPTION);
 
 /// Corner sizes: superellipse corners look smaller than circular ones of the same size.
 const R_PILL: f32 = 1.0; // times half the height: a capsule
@@ -282,7 +283,7 @@ pub fn row_tops(rows: &[crate::home::Row]) -> Vec<f32> {
 }
 
 /// The page's scroll for the focus: none on the bar and the hero; on a row, enough for its
-/// tiles (the focused one grown) and a poster's caption to end [`BOTTOM_ROOM`] above the
+/// tiles (the focused one grown) and the room under them to end [`BOTTOM_ROOM`] above the
 /// bottom.
 pub fn page_scroll(home: &Home) -> f32 {
     // the window chooser at "Top rated"'s title: as its row
@@ -312,8 +313,8 @@ pub fn page_scroll(home: &Home) -> f32 {
 }
 
 /// A title's hero opened from the tile the tab's hero followed (a film of Movies' Recently
-/// added, `crate::view::Morph::SlideIn`; an Explore poster's film, or its title not in the
-/// library) coming down to its place, or (Back, `SlideOut`) going back up into the tab: how
+/// added, `crate::view::Morph::SlideIn`; a series of any of TV's rows; an Explore poster's
+/// film, or its title not in the library) coming down to its place, or (Back, `SlideOut`) going back up into the tab: how
 /// far it has come (0: the tab with the focus on the row, as it was; 1: the title's hero).
 /// The hero's cluster (already the title's: the hero follows the tile the focus rests on)
 /// moves as Up moves it, on Up's own springs (`View::peek`, `View::page`, which the view
@@ -342,6 +343,13 @@ pub(crate) const ROWS_AWAY: f32 = (TILE_TOP + POSTER_H) * 0.2 + 60.0;
 /// How far the rows sit below their place while the focus is above them: only their top
 /// fifth shows at the bottom of the screen.
 pub const ROWS_PEEK: f32 = VIEW_H - (TILE_TOP + POSTER_H) * 0.2 - ROW_TOP;
+
+/// How much lower the rows' posters sit than their titles' band now: [`TILE_DROP`] on a row,
+/// coming in as the rows rise, none of it while they peek (as much of the posters shows then
+/// as their band leaves).
+fn tile_drop(view: &View) -> f32 {
+    TILE_DROP * (1.0 - view.peek.value / ROWS_PEEK).clamp(0.0, 1.0)
+}
 
 /// The rows' drop for the focus (`crate::view`): none on a row, [`ROWS_PEEK`] above them
 /// (the bar, the hero, Explore's switch; not on an Explore page with no title to show).
@@ -746,19 +754,17 @@ pub(crate) struct TileFace<'a> {
 
 /// A small dark capsule with a word, at the top left of a tile at (`x`, `y`).
 pub(crate) fn mark(layer: &mut Layer, fonts: &Fonts, word: &str, x: f32, y: f32) {
+    mark_on(layer, fonts, word, x, y, &Growing::still());
+}
+
+/// As [`mark`], the tile at rest at (`x`, `y`), its word growing as `on` says (its capsule
+/// left at rest, for [`Growing::shapes`]).
+fn mark_on(layer: &mut Layer, fonts: &Fonts, word: &str, x: f32, y: f32, on: &Growing) {
     let w = fonts.measure(Face::Small, word) + 28.0;
     layer
         .shapes
         .push(Shape::new(Kind::Fill, x + 16.0, y + 16.0, w, 34.0, 17.0).color(grey(0.0, 0.42)));
-    text(
-        layer,
-        fonts,
-        Face::Small,
-        word,
-        x + 30.0,
-        y + 40.0,
-        grey(1.0, 0.92),
-    );
+    on.word(layer, fonts, word, x + 30.0, y + 40.0, grey(1.0, 0.92));
 }
 
 /// A tile named `name`, its pattern seeded by the name.
@@ -918,10 +924,60 @@ fn tile_state(layer: &mut Layer, item: &lib::Item, inner: [f32; 4], grow: f32) {
     }
 }
 
+/// A poster's name and its line, on the generated pattern at `rect` (its padding `grow` times
+/// what it is at rest) at opacity `ink`: they give way to the picture as it fades in. With a
+/// tag on the poster, its top at `tag`, the name alone, above it: the tag says the line's
+/// number.
+#[allow(clippy::too_many_arguments)]
+fn poster_name(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    item: &lib::Item,
+    rect: [f32; 4],
+    grow: f32,
+    ink: f32,
+    on: &Growing,
+    tag: Option<f32>,
+) {
+    if ink <= 0.01 {
+        return;
+    }
+    let [x, y, w, h] = rect;
+    let (title, detail) = words::caption(item);
+    let detail = detail.filter(|_| tag.is_none());
+    let pad = 16.0 * grow;
+    let width = w - 2.0 * pad;
+    let lines = fonts.wrap(Face::Small, &title, width, 3);
+    let line_h = 27.0;
+    let last = tag.map_or(y + h - pad - 18.0 * grow, |top| top - pad);
+    let mut base = last - (lines.len().saturating_sub(1)) as f32 * line_h;
+    if detail.is_some() {
+        base -= line_h;
+    }
+    for l in &lines {
+        on.word(layer, fonts, l, x + pad, base, grey(1.0, 0.96 * ink));
+        base += line_h;
+    }
+    if let Some(d) = &detail {
+        let d = fonts.fit(Face::Small, d, width);
+        on.word(layer, fonts, &d, x + pad, base, grey(1.0, 0.70 * ink));
+    }
+}
+
+/// A poster's picture over its ground at `place` ([`plain_ground`]'s); how far it has faded
+/// in (0: none).
+fn poster_picture(layer: &mut Layer, art: Art, item: &lib::Item, place: ([f32; 4], usize)) -> f32 {
+    match item.artwork.as_deref().and_then(|a| a.poster) {
+        Some(id) => plain_picture(layer, art, id, POSTER_ASK, place, 0.0),
+        None => 0.0,
+    }
+}
+
 /// A library item as a poster (2:3): its picture over the generated pattern (the poster's,
 /// a show's for an episode), the name on the pattern until the picture is there (or when
 /// there is none), its resume bar and watched mark; under it, while focused, its caption
-/// (its name, and its year, an episode's number or a show's episodes).
+/// (its name, and its year, an episode's number or a show's episodes). The full list's and a
+/// collection's: Home's rows' have no caption ([`row_tile`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn poster_tile(
     layer: &mut Layer,
@@ -935,52 +991,12 @@ pub(crate) fn poster_tile(
     let grow = 1.0 + TILE_GROW * focus;
     let place = plain_ground(layer, item, [x, y, POSTER_W, POSTER_H], focus);
     let inner = place.0;
-    let shown = match item.artwork.as_deref().and_then(|a| a.poster) {
-        Some(id) => plain_picture(layer, art, id, POSTER_ASK, place, 0.0),
-        None => 0.0,
-    };
-    let (title, detail) = words::caption(item);
-    // the name on the pattern, giving way to the poster as it fades in
-    let words_a = 1.0 - shown;
-    if words_a > 0.01 {
-        let pad = 16.0 * grow;
-        let width = inner[2] - 2.0 * pad;
-        let lines = fonts.wrap(Face::Small, &title, width, 3);
-        let line_h = 27.0;
-        let mut base = inner[1] + inner[3]
-            - pad
-            - 18.0 * grow
-            - (lines.len().saturating_sub(1)) as f32 * line_h;
-        if detail.is_some() {
-            base -= line_h;
-        }
-        for l in &lines {
-            text(
-                layer,
-                fonts,
-                Face::Small,
-                l,
-                inner[0] + pad,
-                base,
-                grey(1.0, 0.96 * words_a),
-            );
-            base += line_h;
-        }
-        if let Some(d) = &detail {
-            let d = fonts.fit(Face::Small, d, width);
-            text(
-                layer,
-                fonts,
-                Face::Small,
-                &d,
-                inner[0] + pad,
-                base,
-                grey(1.0, 0.70 * words_a),
-            );
-        }
-    }
+    let shown = poster_picture(layer, art, item, place);
+    let still = Growing::still();
+    poster_name(layer, fonts, item, inner, grow, 1.0 - shown, &still, None);
     tile_state(layer, item, inner, grow);
     if focus > 0.01 {
+        let (title, detail) = words::caption(item);
         let left = x - POSTER_W * (grow - 1.0) * 0.5;
         let below = y + POSTER_H * (1.0 + (grow - 1.0) * 0.5) + 32.0;
         let room = 2.0 * COL - (COL - POSTER_W);
@@ -1059,7 +1075,10 @@ pub(crate) fn wide_tile(
     tile_state(layer, item, inner, grow);
 }
 
-/// A library item's tile in a row of `span` columns: a poster, or a wide tile.
+/// A library item's tile in one of Home's rows, of `span` columns: a wide tile, or a poster as
+/// [`poster_tile`] with nothing under it (the hero says what it is; the user, 2026-12-30),
+/// `tag`ged with its episode's number on TV's Continue, `faded` where more follow it. What
+/// stands on the poster is laid out at rest and grows with it, as one thing.
 #[allow(clippy::too_many_arguments)]
 fn row_tile(
     layer: &mut Layer,
@@ -1068,29 +1087,50 @@ fn row_tile(
     item: &lib::Item,
     span: usize,
     tag: bool,
+    faded: bool,
     x: f32,
     y: f32,
     focus: f32,
 ) {
     if span > 1 {
         wide_tile(layer, fonts, art, item, x, y, focus);
-    } else {
-        poster_tile(layer, fonts, art, item, x, y, focus);
-        // TV's Continue: the series' poster says which episode plays
-        if tag
-            && let lib::Title::Episode {
-                season, episodes, ..
-            } = &item.title
-            && let Some(code) = words::episode_code(*season, episodes)
-        {
-            let bar = if words::progress(&item.state).is_some() {
-                26.0
-            } else {
-                8.0
-            };
-            mark(layer, fonts, &code, x - 6.0, y + POSTER_H - 50.0 - bar);
+        if faded {
+            fade(layer, x, y, WIDE_W, WIDE_H);
         }
+        return;
     }
+    let rest = [x, y, POSTER_W, POSTER_H];
+    let on = Growing::on_tile(rest, focus);
+    let place = plain_ground(layer, item, rest, focus);
+    let shown = poster_picture(layer, art, item, place);
+    let from = layer.shapes.len();
+    // TV's Continue: the series' poster says which episode plays
+    let code = if let lib::Title::Episode {
+        season, episodes, ..
+    } = &item.title
+        && tag
+    {
+        words::episode_code(*season, episodes)
+    } else {
+        None
+    };
+    // above the progress bar, if there is one
+    let bar = if words::progress(&item.state).is_some() {
+        26.0
+    } else {
+        8.0
+    };
+    let foot = y + POSTER_H - 50.0 - bar;
+    let above = code.as_ref().map(|_| foot + 16.0);
+    poster_name(layer, fonts, item, rest, 1.0, 1.0 - shown, &on, above);
+    tile_state(layer, item, rest, 1.0);
+    if let Some(code) = &code {
+        mark_on(layer, fonts, code, x - 6.0, foot, &on);
+    }
+    if faded {
+        fade(layer, x, y, POSTER_W, POSTER_H);
+    }
+    on.shapes(&mut layer.shapes[from..]);
 }
 
 /// The height of a tile's progress bar, and its room above the tile's foot.
@@ -1233,14 +1273,19 @@ pub(crate) fn grown(rect: [f32; 4], focus: f32) -> [f32; 4] {
     [x - (gw - w) * 0.5, y - (gh - h) * 0.5, gw, gh]
 }
 
-/// What stands on a bubble, growing with it about its middle: its word and icon, given
-/// where they are at rest. Drawn there as any text at rest; from then on from the bigger
-/// letters ([`Face::Grown`], [`IconSize::Grown`]), scaled down until the bubble is whole,
-/// so they are as sharp there as at rest. At both ends they stand on whole pixels, and on
-/// the way between them move evenly from the one to the other.
+/// What stands on a bubble or on a poster of Home's rows, growing with it about its middle:
+/// its word and icon, given where they are at rest. Drawn there as any text at rest; from
+/// then on from the bigger letters ([`Face::Grown`], [`IconSize::Grown`]; a poster's,
+/// [`Face::SmallGrown`]), scaled down until the bubble is whole, so they are as sharp there
+/// as at rest. At both ends they stand on whole pixels, and on the way between them move
+/// evenly from the one to the other.
 pub(crate) struct Growing {
     middle: (f32, f32),
     focus: f32,
+    /// How much bigger it is with the focus on it.
+    by: f32,
+    /// Its words' face at rest, and grown.
+    faces: (Face, Face),
 }
 
 impl Growing {
@@ -1250,6 +1295,39 @@ impl Growing {
         Growing {
             middle: (x + w * 0.5, y + h * 0.5),
             focus,
+            by: BUTTON_GROW,
+            faces: (Face::Label, Face::Grown),
+        }
+    }
+
+    /// On the poster at rest at `rect`, as far as it has the focus: its small words.
+    fn on_tile(rect: [f32; 4], focus: f32) -> Growing {
+        Growing {
+            by: TILE_GROW,
+            faces: (Face::Small, Face::SmallGrown),
+            ..Growing::of(rect, focus)
+        }
+    }
+
+    /// A tile's small words at rest, wherever they are.
+    fn still() -> Growing {
+        Growing::on_tile([0.0; 4], 0.0)
+    }
+
+    /// `shapes`, given where they are at rest, as they are now: their places, sizes, corners
+    /// and a shadow's blur, all by one factor about the middle.
+    fn shapes(&self, shapes: &mut [Shape]) {
+        let s = 1.0 + self.by * self.focus;
+        let (cx, cy) = self.middle;
+        for q in shapes {
+            q.x = cx + (q.x - cx) * s;
+            q.y = cy + (q.y - cy) * s;
+            q.w *= s;
+            q.h *= s;
+            q.radius *= s;
+            if q.kind == Kind::Shadow {
+                q.a *= s;
+            }
         }
     }
 
@@ -1257,12 +1335,12 @@ impl Growing {
     /// whole pixels at rest and grown.
     fn at(&self, at: f32, middle: f32) -> f32 {
         let f = self.focus;
-        let big = middle + (at - middle) * (1.0 + BUTTON_GROW);
+        let big = middle + (at - middle) * (1.0 + self.by);
         at.round() + (big.round() - at.round()) * f
     }
 
     fn glyph(&self, g: &crate::text::Glyph, at: (f32, f32), color: [f32; 4]) -> GlyphQuad {
-        let s = (1.0 + BUTTON_GROW * self.focus) / (1.0 + BUTTON_GROW);
+        let s = (1.0 + self.by * self.focus) / (1.0 + self.by);
         GlyphQuad {
             x: self.at(at.0, self.middle.0) + g.left as f32 * s,
             y: self.at(at.1, self.middle.1) + g.top as f32 * s,
@@ -1284,13 +1362,13 @@ impl Growing {
         color: [f32; 4],
     ) {
         if self.focus <= 0.0 {
-            text(layer, fonts, Face::Label, word, x, y, color);
+            text(layer, fonts, self.faces.0, word, x, y, color);
             return;
         }
         #[cfg(test)]
         SAID.with(|said| said.borrow_mut().push(word.to_string()));
-        for (c, pen) in pens(fonts, Face::Label, word) {
-            if let Some(g) = fonts.glyph(Face::Grown, c).filter(|g| g.atlas[2] > 0) {
+        for (c, pen) in pens(fonts, self.faces.0, word) {
+            if let Some(g) = fonts.glyph(self.faces.1, c).filter(|g| g.atlas[2] > 0) {
                 layer.glyphs.push(self.glyph(g, (x + pen, y), color));
             }
         }
@@ -1624,30 +1702,43 @@ impl<'a> Words<'a> {
             before: None,
         }
     }
+
+    /// The whole series', of the show's own item or any episode of it: what the series'
+    /// screen says (`words::show_face`), nothing of the episode's.
+    fn of_series(item: &'a lib::Item) -> Words<'a> {
+        let face = words::show_face(item);
+        Words {
+            title: words::hero_title(&face),
+            facts: words::hero_facts(&face),
+            overview: words::show_overview(item),
+            ..Words::of(item)
+        }
+    }
 }
 
-/// What a shelf's hero says of `item`: of an episode standing for a series that waits for
-/// its next one, that one's number and name and the show's overview (nothing of the
-/// episode watched).
+/// What a shelf's hero says of `item`. A tile of TV's stands for its whole series, and the
+/// hero says that ([`Words::of_series`]); on Continue it stands for the episode to go on with,
+/// and the hero says that one: for a series that waits for its next one, that one's number
+/// and name and the show's overview (nothing of the episode watched).
 fn shelf_words<'a>(home: &Home, item: &'a lib::Item) -> Words<'a> {
+    if home.says_series(item) {
+        return Words::of_series(item);
+    }
     let mut w = Words::of(item);
     if let Some(a) = home.awaited(item) {
         w.facts = words::hero_facts(&words::awaited_face(item, a));
-        w.overview = item
-            .show_details
-            .as_deref()
-            .and_then(|d| d.overview.as_deref())
-            .filter(|o| !o.trim().is_empty());
+        w.overview = words::show_overview(item);
     }
     w
 }
 
-/// What a series' screen says of its show `item`, the hero's words for the episode it was
-/// opened from giving way to them as it opens (and coming back as it goes).
+/// What a series' screen says of its show `item`, the hero's words for the tile it was opened
+/// from (an episode's, from Continue) giving way to them as its details open (and coming back
+/// as they go).
 pub(crate) fn series_words<'a>(home: &'a Home, item: &'a lib::Item) -> Words<'a> {
     let mut w = explore::film_words(home, item);
     if let Some(h) = home
-        .hero()
+        .opened_on()
         .filter(|h| h.show.is_some() && h.show == item.show)
     {
         let hero = shelf_words(home, h);
@@ -1678,9 +1769,8 @@ pub(crate) fn hero_text(
 /// As [`hero_text`], its overview `grow` of the way (0 to 1) from its `lines` lines to its
 /// whole (a film's screen's, [`detail::plot_lines`]): the lines it hadn't come in one after
 /// another, a line it had cut cross-fading into the whole's. How much lower than the
-/// hero's its overview's foot (and so what is under it) now is. Everything of it, the haze
-/// included, is a function of `grow` with no step: the haze's size goes from the card's to
-/// the screen's as `grow` does, whatever line comes or goes.
+/// hero's its overview's foot (and so what is under it) now is. Everything of it is a
+/// function of `grow` with no step. The shade it lies in is the backdrop's ([`shade`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn grown_text(
     layer: &mut Layer,
@@ -1698,10 +1788,6 @@ pub(crate) fn grown_text(
         return 0.0;
     }
     let grow = grow.clamp(0.0, 1.0);
-    let whole_a = a;
-    // the haze goes under everything of the words: its size is known once they are laid
-    // out, so its place in the layer is kept
-    let haze_at = layer.shapes.len();
     let logo = w.logo;
     let shown = match logo {
         Some(id) => picture(
@@ -1717,7 +1803,6 @@ pub(crate) fn grown_text(
         None => 0.0,
     };
     let title = fonts.fit(Face::Title, &w.title, 1300.0);
-    let title_w = fonts.measure(Face::Title, &title);
     if shown < 0.99 {
         let ink = scale(WHITE, a * (1.0 - shown));
         text(
@@ -1730,10 +1815,6 @@ pub(crate) fn grown_text(
             ink,
         );
     }
-    // the words' right edge on the card and on the screen (the haze's, `grow` between): the
-    // logo's place in the title's as it comes in
-    let right = MARGIN + title_w + (LOGO[2] - title_w) * shown;
-    let (mut card_right, mut page_right) = (right, right);
     // the facts, then the ratings on the same line
     // (on a film's screen the content's whole width: the hero's line, cut, cross-fading
     // into the whole one as it grows)
@@ -1776,23 +1857,6 @@ pub(crate) fn grown_text(
         );
         fw += tw * ink;
     }
-    // a line's right end with the ratings after it
-    let ends = |facts: &str| {
-        let tw = fonts.measure(Face::Body, facts);
-        let x = if tw > 0.0 {
-            MARGIN + tw + RATINGS_LEAD
-        } else {
-            MARGIN
-        };
-        if rated.is_some() { x + rw } else { MARGIN + tw }
-    };
-    let from = was.as_deref().map(ends);
-    let end = |facts: &str| {
-        let to = ends(facts);
-        from.map_or(to, |from| from + (to - from) * told)
-    };
-    card_right = card_right.max(end(&card));
-    page_right = page_right.max(end(&page));
     let x = if fw > 0.0 {
         MARGIN + fw + RATINGS_LEAD
     } else {
@@ -1812,12 +1876,6 @@ pub(crate) fn grown_text(
         let a = if changed { a * told } else { a };
         ratings(layer, fonts, r, mono, Face::Body, x, HERO_FACTS + dy, a);
     }
-    let widest = |ls: &[String]| {
-        ls.iter()
-            .map(|l| MARGIN + fonts.measure(Face::Body, l))
-            .fold(MARGIN, f32::max)
-    };
-    let mut foot = HERO_FACTS;
     let mut lower = 0.0;
     // the hero's lines of the overview, and the screen's; one that came with the details
     // fades in with them
@@ -1833,8 +1891,6 @@ pub(crate) fn grown_text(
             let (whole, cut) = w
                 .overview
                 .map_or_else(|| (Vec::new(), false), |o| detail::plot_lines(fonts, o));
-            card_right = card_right.max(widest(&was));
-            page_right = page_right.max(widest(&whole));
             let open = was.len() as f32 + (whole.len() as f32 - was.len() as f32) * grow;
             let last = whole.len().saturating_sub(1);
             // the hero's lines the whole (wider) doesn't have, going
@@ -1886,13 +1942,10 @@ pub(crate) fn grown_text(
                     );
                 }
             }
-            foot = HERO_OVERVIEW + (open.max(1.0) - 1.0) * OVERVIEW_LINE;
             lower = (open - lines as f32).max(0.0) * OVERVIEW_LINE;
         }
         Some(_) => {
-            card_right = card_right.max(widest(&was));
             for (n, l) in was.iter().enumerate() {
-                foot = HERO_OVERVIEW + n as f32 * OVERVIEW_LINE;
                 text(
                     layer,
                     fonts,
@@ -1906,26 +1959,7 @@ pub(crate) fn grown_text(
         }
         None => {}
     }
-    let right = card_right + (page_right - card_right) * grow;
-    // from the title's top (the logo's place, as it comes in) to the last line's descenders
-    let title_top = HERO_TITLE - fonts.metrics(Face::Title).ascent;
-    let top = title_top + (LOGO[1] - title_top) * shown;
-    let foot = foot + fonts.metrics(Face::Body).descent;
-    let block = [MARGIN, top + dy, right - MARGIN, foot - top];
-    layer.shapes.insert(haze_at, haze(block, whole_a));
     lower
-}
-
-/// The haze under a block of words at `rect` (x, y, w, h), at opacity `a`: [`HERO_HAZE`]
-/// black over the block, feathered to nothing [`HAZE_FEATHER`] beyond it.
-pub(crate) fn haze(rect: [f32; 4], a: f32) -> Shape {
-    shadow(
-        rect,
-        HAZE_CORNER,
-        HAZE_FEATHER,
-        0.0,
-        grey(0.0, HERO_HAZE * a),
-    )
 }
 
 /// What a hero shows (a shelf's, Explore's): the title's words, the one before it and how
@@ -2327,7 +2361,8 @@ pub fn near_keys(home: &Home, travel: crate::home::Travel, out: &mut Vec<PicKey>
     out.truncate(crate::pictures::AHEAD_MOST);
 }
 
-/// A full-screen backdrop over the background: darkened at the foot and the left.
+/// A full-screen backdrop over the background: darkened at the foot (and by the shade of the
+/// frame, [`shade`]).
 fn backdrop(id: PictureId, opacity: f32) -> Shape {
     Shape::picture(
         id,
@@ -2339,7 +2374,7 @@ fn backdrop(id: PictureId, opacity: f32) -> Shape {
         VIEW_H,
         0.0,
     )
-    .params(BACKDROP_FOOT, BACKDROP_SIDE)
+    .params(BACKDROP_FOOT, 0.0)
     .opacity(opacity)
 }
 
@@ -2464,6 +2499,7 @@ fn shelf(
     };
     let tops = row_tops(&c.rows);
     let peek = rows_down(view);
+    let drop = tile_drop(view);
     // what scrolls with the rows in layers of their own ("Top rated"'s chooser)
     let mut riders = Vec::new();
     // the row the page is at: the focused one, else the first (peeking, or the focus above)
@@ -2488,7 +2524,7 @@ fn shelf(
         let scroll = view.rows[k][r].value;
         let pitch = COL * row.span as f32;
         let (tw, _) = tile_size(row.span);
-        let ty = ry + TILE_TOP;
+        let ty = ry + TILE_TOP + drop;
         // what is in progress leads the row in a window of its own; the row's own tiles
         // start past it, and take the whole width once the row is scrolled that far
         let lead = row.lead;
@@ -2557,7 +2593,7 @@ fn shelf(
                     Face::Body,
                     &words::top_empty(c.kind, home.top[k]),
                     MARGIN,
-                    ty + 30.0,
+                    ry + TILE_TOP + 30.0,
                     grey(1.0, 0.82),
                 );
             }
@@ -2609,10 +2645,7 @@ fn shelf(
                     .map(|a| words::awaited_face(own, a))
             };
             let item = face.as_ref().unwrap_or(own);
-            row_tile(layer, fonts, art, item, row.span, tagged, x, ty, f);
-            if faded {
-                fade(layer, x, ty, tw, tile_size(row.span).1);
-            }
+            row_tile(layer, fonts, art, item, row.span, tagged, faded, x, ty, f);
         };
         let mut last: Option<(usize, f32, bool)> = None;
         for col in 0..row.items.len() {
@@ -2980,7 +3013,12 @@ pub fn scene_with(
             s.y += shift;
         }
         for g in &mut l.glyphs {
-            g.y = (g.y + shift).round();
+            g.y += shift;
+            // on whole pixels, but for a letter on its way to another size ([`Growing`]):
+            // that one moves as evenly as what it stands on
+            if g.h == g.atlas[3] as f32 {
+                g.y = g.y.round();
+            }
         }
         l.alpha = content_alpha.min(l.alpha);
     }
@@ -3112,6 +3150,7 @@ pub fn scene_with(
     Scene {
         backdrop: Backdrop::Background,
         background,
+        shade: shade::shade(home, view),
         layers,
         transfer,
         frost: home.frost(),
@@ -3129,6 +3168,7 @@ mod player;
 mod scrollbar;
 mod search;
 mod settings_pane;
+mod shade;
 mod show;
 #[cfg(test)]
 mod tests;

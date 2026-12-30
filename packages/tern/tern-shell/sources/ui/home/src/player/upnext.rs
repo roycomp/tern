@@ -6,10 +6,11 @@
 //!
 //! - **Skip intro** shows while the position is in the title sequence, until under
 //!   [`SKIP_LEAST`] of it is left: OK seeks to its end, Back puts it away for the session.
-//! - **Up next** shows from the credits on, when there is a next episode: OK plays it at once
-//!   ([`CARD_READY`] after the card came up, until then OK pauses as ever: it was meant for the
-//!   video), Back puts it away for the session. Left alone, or never seen, the next one plays once the
+//! - **Up next** shows from the credits on, when there is a next episode: OK plays it at once,
+//!   Back puts it away for the session. Left alone, or never seen, the next one plays once the
 //!   file has finished; put away, it doesn't.
+//! - OK is either's only [`OFFER_READY`] after it came up; until then it pauses as ever: it was
+//!   meant for the video.
 //! - Neither shows while the overlay does, nor while the file is paused; every key but OK and
 //!   Back keeps its meaning.
 //!
@@ -39,8 +40,8 @@ const LOOK_SLACK: Duration = Duration::from_millis(500);
 /// not for the little by which two answers differ.
 const COUNT_SLACK: Duration = Duration::from_millis(500);
 
-/// How long the card is up before OK is its own, each time it comes up.
-pub const CARD_READY: Duration = Duration::from_millis(500);
+/// How long an offer is up before OK is its own, each time it comes up.
+pub const OFFER_READY: Duration = Duration::from_secs(1);
 
 /// What shows at the bottom right of the video, drawn focused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,8 +66,8 @@ pub(super) struct Offers {
     pub asked: Option<Duration>,
     /// What showed when the time was last looked at, and the seconds the card said.
     seen: Option<Offer>,
-    /// Since when the card has been up.
-    card_from: Option<Duration>,
+    /// Since when what shows has been up.
+    since: Option<Duration>,
     left: Option<u64>,
 }
 
@@ -127,16 +128,13 @@ impl Player {
         self.offers.left
     }
 
-    /// Whether OK is the offer's at `now`: the card's not before it has been up for
-    /// [`CARD_READY`].
+    /// Whether OK is the offer's at `now`: not before it has been up for [`OFFER_READY`].
     pub(super) fn takes_ok(&self, offer: Offer, now: Duration) -> bool {
-        match offer {
-            Offer::Intro => true,
-            Offer::Next => self
+        self.offers.seen == Some(offer)
+            && self
                 .offers
-                .card_from
-                .is_some_and(|t| now.saturating_sub(t) >= CARD_READY),
-        }
+                .since
+                .is_some_and(|t| now.saturating_sub(t) >= OFFER_READY)
     }
 
     /// OK on what is offered.
@@ -254,9 +252,10 @@ impl Player {
         let offer = self.offer(now);
         let left = self.count(now).filter(|_| offer == Some(Offer::Next));
         let changed = offer != self.offers.seen || left != self.offers.left;
+        if offer != self.offers.seen {
+            self.offers.since = offer.map(|_| now);
+        }
         self.offers.seen = offer;
-        self.offers.card_from =
-            (offer == Some(Offer::Next)).then(|| self.offers.card_from.unwrap_or(now));
         self.offers.left = left;
         (changed, self.look_at(now).is_some_and(|t| now >= t))
     }

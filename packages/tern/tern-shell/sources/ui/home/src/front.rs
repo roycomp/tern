@@ -593,7 +593,9 @@ impl Front {
             }
             Update::All { kind, sort, list } => self.home.all_answered(kind, sort, list),
             Update::Episodes { show, episodes } => {
-                if !self.home.episodes_answered(show, episodes) {
+                let (changed, actions) = self.home.episodes_answered(show, episodes, now);
+                self.act(actions);
+                if !changed {
                     return;
                 }
             }

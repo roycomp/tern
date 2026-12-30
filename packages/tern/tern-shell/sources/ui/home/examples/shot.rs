@@ -17,9 +17,10 @@
 //!      settings-old-<network|services>|
 //!      wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|
 //!      phone-refused|phone-closed>|
-//!      slide-<movies|tile|recent|search|explore|title|show|poster|collection>-<open|close>-<percent>|
+//!      slide-<movies|tile|recent|series|search|explore|title|show|poster|collection>-<open|close>-<percent>|
 //!      hero-<movies|request|popular|popular-own|top|top-own|downloading|more|seasons|logo|
-//!      waiting|waiting-tile|series|series-waiting>|
+//!      waiting|waiting-tile|series|series-waiting|
+//!      tv|tv-continue[-opened]|tv-recent[-opened]>|
 //!      versions-<hero|detail>-<percent>|collection-card|collection-view|collection-view-<n>|
 //!      collection-info|
 //!      subs-<list|empty|languages|forced|searching|likely|nokey|limit|nothing|settings|
@@ -33,7 +34,9 @@
 //!
 //! `TERN_SHOT_SCALE=2` draws it at 3840x2160 instead of 1920x1080; `TERN_SHOT_VIDEO=dark`
 //! makes the player's stand-in picture dark all over, `=light` light (its left half is light
-//! otherwise).
+//! otherwise); `TERN_SHOT_BACKDROP=bright` makes every backdrop a bright and busy one (a pale
+//! sky over a town in full sun), `=plain` one flat light grey, to judge the shade behind a
+//! hero's words by.
 //!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default
 //! frost, written to the system's temporary folder as `tern-home-<scene>.png`. The settings
@@ -192,6 +195,13 @@ fn picture(id: PictureId, max_w: u16, max_h: u16) -> Option<Image> {
         return Some(img);
     }
     let backdrop = w >= 600 && (w * 9).abs_diff(h * 16) <= 32;
+    if backdrop && let Some(px) = judged_backdrop(w, h) {
+        return Some(Image {
+            width: img.width,
+            height: img.height,
+            rgba: std::sync::Arc::new(px),
+        });
+    }
     let mut px = img.rgba.as_ref().clone();
     let discs: &[(f32, f32, f32, [u8; 3])] = if backdrop {
         &[
@@ -233,6 +243,79 @@ fn picture(id: PictureId, max_w: u16, max_h: u16) -> Option<Image> {
         height: img.height,
         rgba: std::sync::Arc::new(px),
     })
+}
+
+/// The backdrop `TERN_SHOT_BACKDROP` asks for, `w` by `h`: "bright", a made-up town in full sun
+/// (a pale sky with clouds over rows of light fronts with dark windows, white awnings and a
+/// striped square before them), as hard on the words over it as a picture gets; "plain", one
+/// light grey, on which an edge or a band of the shade would show. None: as it is.
+fn judged_backdrop(w: usize, h: usize) -> Option<Vec<u8>> {
+    let bright = match std::env::var("TERN_SHOT_BACKDROP").as_deref() {
+        Ok("bright") => true,
+        Ok("plain") => false,
+        Ok(_) | Err(_) => return None,
+    };
+    let mut px = Vec::with_capacity(w * h * 4);
+    // a number of its own for each cell, 0 to 1
+    let of = |a: i32, b: i32| {
+        let n =
+            (a.wrapping_mul(374_761_393) ^ b.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
+        ((n ^ (n >> 13)) & 1023) as f32 / 1023.0
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 * 1920.0 / w as f32, y as f32 * 1080.0 / h as f32);
+            let c = if !bright {
+                [206.0, 206.0, 206.0]
+            } else {
+                let house = (u / 148.0).floor() as i32;
+                let roof = 380.0 + 150.0 * of(house, 7);
+                if v < roof {
+                    // the sky, paler toward the roofs, its clouds
+                    let cloud = ((u * 0.011).sin()
+                        + (u * 0.023 + v * 0.02).sin()
+                        + (v * 0.031 - u * 0.004).cos())
+                    .clamp(0.0, 1.6)
+                        / 1.6;
+                    let k = v / 530.0;
+                    [
+                        150.0 + 70.0 * k + 60.0 * cloud * (1.0 - k * 0.6),
+                        196.0 + 34.0 * k + 38.0 * cloud * (1.0 - k * 0.6),
+                        240.0 + 8.0 * cloud,
+                    ]
+                } else if v < 860.0 {
+                    let wall = 205.0 + 45.0 * of(house, 3);
+                    let warm = 26.0 * of(house, 11);
+                    let (iu, iv) = (u.rem_euclid(37.0), (v - roof).rem_euclid(62.0));
+                    let window = iu > 11.0 && iu < 28.0 && iv > 16.0 && iv < 48.0;
+                    let lit = of((u / 37.0) as i32, ((v - roof) / 62.0) as i32);
+                    if window && lit < 0.75 {
+                        [60.0 + 40.0 * lit, 74.0 + 40.0 * lit, 92.0 + 50.0 * lit]
+                    } else {
+                        [wall, wall - warm * 0.5, wall - warm]
+                    }
+                } else if v < 905.0 {
+                    // awnings
+                    if (u / 24.0) as i32 % 2 == 0 {
+                        [250.0, 248.0, 244.0]
+                    } else {
+                        [214.0, 96.0, 70.0]
+                    }
+                } else {
+                    // the square, in stripes toward the middle
+                    let k = (u - 960.0) / (v - 780.0);
+                    if (k * 6.0).floor() as i32 % 2 == 0 {
+                        [236.0, 230.0, 216.0]
+                    } else {
+                        [206.0, 198.0, 184.0]
+                    }
+                }
+            };
+            px.extend(c.map(|v: f32| v.clamp(0.0, 255.0) as u8));
+            px.push(255);
+        }
+    }
+    Some(px)
 }
 
 /// A made-up logo as high as a logo's box lets one be: three upright bars with a round head

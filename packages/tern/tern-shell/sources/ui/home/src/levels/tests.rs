@@ -18,6 +18,7 @@ fn scene(layers: Vec<Layer>) -> Scene {
     Scene {
         backdrop: Backdrop::Background,
         background: Vec::new(),
+        shade: crate::scene::Shade::NONE,
         layers,
         transfer: Transfer::Sdr,
         frost: 0.5,

@@ -242,6 +242,94 @@ pub enum Backdrop {
     Clear,
 }
 
+/// The shade a hero's words lie in (the user, 2026-12-30: a hill rising from the bottom left
+/// corner, "a single shape that shifts right and up to cover the whole screen"): how much the
+/// pictures over the background are darkened, by one smooth function of the place. Whole left
+/// of and below the middle (`x`, `y`), and right and up of it falling off to nothing at its
+/// reach, along ellipses: `w * w * (3 - 2 * w)` of `w`, one less the square of the distance (the
+/// middle 0, the reach 1), so it is still nine tenths at 0.44 of the way and half at 0.71, and
+/// has no edge at either end. The renderer draws it with the backdrop, in the same pixels (`crate::shaders`,
+/// the ground's program); no shape of a layer. What it is for each screen:
+/// `crate::layout::shade`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade {
+    pub x: f32,
+    pub y: f32,
+    /// How far right and how far up of the middle it reaches.
+    pub right: f32,
+    pub up: f32,
+    /// How much of the picture's light it takes where it is whole.
+    pub strength: f32,
+    /// How much of it a small shade of its own takes in the frame's top left corner, where the
+    /// quad-bar is, whose words the picture shines through ([`Shade::CORNER`]).
+    pub bars: f32,
+}
+
+impl Shade {
+    pub const NONE: Shade = Shade {
+        x: 0.0,
+        y: 0.0,
+        right: 1.0,
+        up: 1.0,
+        strength: 0.0,
+        bars: 0.0,
+    };
+    /// How far right and down the corner's shade reaches.
+    pub const CORNER: [f32; 2] = [1000.0, 330.0];
+
+    /// Whether anything of it shows.
+    pub fn shows(&self) -> bool {
+        self.hill() || self.bars > 0.001
+    }
+
+    fn hill(&self) -> bool {
+        self.strength > 0.001
+    }
+
+    /// How much of the light the hill takes at a place of the frame, as the shader computes
+    /// it.
+    pub fn at(&self, x: f32, y: f32) -> f32 {
+        let q = [
+            ((x - self.x) / self.right).max(0.0),
+            ((self.y - y) / self.up).max(0.0),
+        ];
+        let w = (1.0 - q[0] * q[0] - q[1] * q[1]).max(0.0);
+        self.strength * w * w * (3.0 - 2.0 * w)
+    }
+
+    /// `self` on its way to `to`, `t` of it (0 to 1): one shade between the two, never one
+    /// over the other. From none, or to none, the place stays and the strength alone goes.
+    pub fn toward(&self, to: &Shade, t: f32) -> Shade {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let bars = (self.bars, to.bars);
+        let (from, to) = match (self.hill(), to.hill()) {
+            (false, _) => (
+                &Shade {
+                    strength: self.strength,
+                    ..*to
+                },
+                to,
+            ),
+            (true, false) => (
+                self,
+                &Shade {
+                    strength: to.strength,
+                    ..*self
+                },
+            ),
+            (true, true) => (self, to),
+        };
+        Shade {
+            x: mix(from.x, to.x),
+            y: mix(from.y, to.y),
+            right: mix(from.right, to.right),
+            up: mix(from.up, to.up),
+            strength: mix(from.strength, to.strength),
+            bars: mix(bars.0, bars.1),
+        }
+    }
+}
+
 /// A whole frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
@@ -251,6 +339,9 @@ pub struct Scene {
     /// so the glass bends them as it does the background. Only over
     /// [`Backdrop::Background`].
     pub background: Vec<Shape>,
+    /// How the pictures over the background are darkened for a hero's words, part of the
+    /// ground as they are: the glass bends it.
+    pub shade: Shade,
     pub layers: Vec<Layer>,
     pub transfer: Transfer,
     /// The glass's frost, 0.0 (nearly clear) to 1.0 (the full look): `crate::frost`.
@@ -297,12 +388,20 @@ impl Scene {
         Scene {
             backdrop,
             background: Vec::new(),
+            shade: Shade::NONE,
             layers,
             transfer,
             frost,
             blur: true,
             turn: None,
         }
+    }
+
+    /// The shade as it is drawn: none where there is no picture for it to darken (Home's own
+    /// background is black).
+    pub fn shaded(&self) -> Option<&Shade> {
+        let seen = |s: &Shape| s.opacity > 0.0 && s.pic.is_some_and(|p| p.tex != 0);
+        (self.shade.shows() && self.background.iter().any(seen)).then_some(&self.shade)
     }
 
     #[cfg(test)]

@@ -1115,18 +1115,14 @@ fn ok_on_a_show_opens_its_episodes_and_back_closes_them() {
         .iter()
         .find(|i| i.state.resume.is_some())
         .map(|i| i.id);
-    assert!(h.episodes_answered(
-        SHOW,
-        crate::testing::show_answer(
-            lib.show(),
-            vec![lib::Season {
-                number: Some(1),
-                name: None,
-                poster: None,
-                episodes,
-            }]
-        )
-    ));
+    let seasons = vec![lib::Season {
+        number: Some(1),
+        name: None,
+        poster: None,
+        episodes,
+    }];
+    let answer = crate::testing::show_answer(lib.show(), seasons);
+    assert_eq!(h.episodes_answered(SHOW, answer, NOW), (true, Vec::new()));
     // the next to watch has the focus: the one half seen; OK plays it
     let a = press(&mut h, &[Key::Select]);
     assert_eq!(played(&a).map(|p| p.1), half_seen);
@@ -1357,7 +1353,7 @@ fn a_shows_options_send_the_core_its_requests() {
             // is answered below, as the core does
             for e in core.take_ready() {
                 if let CoreEvent::Library(LibraryEvent::Episodes { show, episodes, .. }) = e {
-                    h.episodes_answered(show, episodes);
+                    h.episodes_answered(show, episodes, NOW);
                 } else if let CoreEvent::Library(
                     LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item },
                 ) = e
@@ -1766,17 +1762,21 @@ fn a_series_begun_takes_the_hero_and_the_focus_with_it_to_continue() {
 }
 
 #[test]
-fn a_series_not_played_says_play_and_plays_its_hero() {
+fn a_series_not_played_says_play_and_plays_its_show_s_next_episode() {
     // the core's Continue has another show only
     let mut h = tv_hero(vec![episode(900, 8, 1)], episode(505, 7, 5));
     assert_eq!(
         h.hero_play().map(|(w, i)| (w, i.id)),
         Some((PLAY, ItemId(505)))
     );
-    assert_eq!(
-        played_item(&press(&mut h, &[Key::Select])),
-        Some(ItemId(505))
-    );
+    // not the hero's own item, its newest episode: the show's, for the core to choose
+    let show = lib::ShowId(7);
+    let asked = press(&mut h, &[Key::Select]);
+    assert_eq!(asked, [Action::AskEpisodes(show)]);
+    let (own, seasons) = crate::testing::show_with(700, 7, 5, 0);
+    let answer = crate::testing::show_answer(own, seasons);
+    let (_, out) = h.episodes_answered(show, answer, NOW);
+    assert_eq!(played_item(&out), Some(ItemId(700)));
     // the word follows the core's state: played, Continue comes with the next one
     h.playing = None;
     h.rows_answered(

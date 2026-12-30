@@ -62,6 +62,7 @@ pub fn beneath(scene: &Scene, turn: &Turn, page: bool) -> Scene {
     Scene {
         backdrop: scene.backdrop,
         background: scene.background.clone(),
+        shade: scene.shade,
         layers,
         transfer: scene.transfer,
         frost: scene.frost,

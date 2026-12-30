@@ -1110,3 +1110,33 @@ this as there is something else we need to address afterwards"
 
 "reduce the number of individual commits you make. we are making very many. bundle changes together a bit more to reduce the
 commit count"
+
+"build from main and update the pi" (2026-12-30, of `3c2d0f3`).
+
+## 2026-12-30 — The TV view as the films' view, posters without captions, the hero's shadow
+
+Of the three to try on the TV: a series in one row "good", the wizard "good too"; the Up next card's half second: "make this 1
+second. same applies to the skip intro popup." Then:
+
+1. "on the tv view, clicking a poster should do the same thing as it does in the movies view. ie it should take you to the hero
+   view. this applies both to titles/posters in the continue section and the recently added section. selecting either should just
+   slide everything down to focus on the hero view, just as it does in the movie view. with the selector landing on the play or
+   continue button."
+2. "the hero view of a series in the home tv view'r recently added row, when highlighted, shows info for some random episodes, even
+   when all episodes are watched for that series. the hero view for a whole series should show info (description, ratings, etc) for
+   the whole series, not one random episode. the continue watching section is fine. it should stay as is."
+3. "the continue section of the tv view has a little tag on the poster which does not scale with it when highlighted and it grows.
+   make it grow with the poster in unison. also remove the series name, sNNeNN, and episode name from underneath the highlighted
+   poster. its already shown in the hero view so its redundant. also remove the series names from under the posters in the recently
+   added section too as they are also unnecessary. this should free up some space under the posters allowing them to move slightly
+   further down. currently when a poster is highlighted and it grows, it slightly overlaps onto the "continue" and "recently added"
+   labels, so only move the poster row down, keep everything else where it is."
+4. "also remove all the info from underneath the highlighted poster in the movie home view in the same way as in the tv view. also
+   move the posters down by the same amount as in the tv view."
+5. "the shadow around the hero view info is a pretty ugly hard cornered rectangle right now which makes it very noticeable when it
+   moves and expands. ive attached a crude drawing of how i want the shadow to look normally (top frame) and after the details
+   bubble is pressed. the transition should be animated smoothly between them. i presume you can just use a single shape that shifts
+   right and up to cover the whole screen in the details page. the top frame's shadow should cover the whole area where the hero view
+   shows text. the bottom frame has shadow everywhere. the feather should be nice and gradual, and the shadow strength can be a
+   little stronger than currently." (The drawing: top, a rounded hill from the left edge at about 56% of the height, falling to the
+   bottom edge at about 72% of the width, under logo, ratings, synopsis and bubbles; bottom, the whole screen.)

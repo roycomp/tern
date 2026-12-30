@@ -642,6 +642,76 @@ out vec4 o_color;
 "
 );
 
+/// The ground's vertices where a shade lies over it ([`GROUND_FS`]): the shapes' own, and each
+/// one's place in the shade (`scene::Shade`: 0 at its middle, 1 at its reach, right and up of
+/// it; and in its corner's), which the fragments are given ready made.
+pub const GROUND_VS: &str = "#version 300 es
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec2 a_local;
+layout(location = 3) in vec4 a_params;
+layout(location = 5) in float a_opacity;
+layout(location = 6) in vec2 a_uv;
+uniform vec2 u_view;
+uniform vec2 u_shade_at;
+uniform vec2 u_shade_per;
+out vec2 v_uv;
+out vec4 v_shade;
+out float v_down;
+flat out float v_foot;
+flat out float v_opacity;
+void main() {
+    v_uv = a_uv;
+    v_shade = vec4((a_pos - u_shade_at) * u_shade_per, a_pos * SHADE_CORNER);
+    v_down = a_local.y;
+    v_foot = a_params.z;
+    v_opacity = a_opacity;
+    gl_Position = vec4(a_pos / u_view * 2.0 - 1.0, 0.0, 1.0);
+}
+";
+
+/// [`GROUND_VS`] with the shade's numbers in it.
+pub fn ground_vs() -> String {
+    let [right, down] = crate::scene::Shade::CORNER;
+    let per = format!("vec2({:.8}, {:.8})", 1.0 / right, 1.0 / down);
+    GROUND_VS.replace("SHADE_CORNER", &per)
+}
+
+/// A backdrop with the shade a hero's words lie in over it (`scene::Shade`): its picture (white:
+/// a backdrop has no colour of its own), darkened toward its foot as the plain program darkens
+/// it and by the shade, all in the one draw that lays it: no layer blended over the frame. The
+/// shade falls off over the square of the distance, so that it takes no root.
+///
+/// Dithered: what it writes is 8 bits a channel, and over a dark or an even picture a fall-off
+/// this long would show each step as a line. Half a step of noise either way (Jimenez's
+/// interleaved gradient noise, from a talk on Call of Duty's renderer, SIGGRAPH 2014) hides
+/// them, still from frame to frame, and leaves a value that is a whole step as it is.
+pub const GROUND_FS: &str = concat!(
+    "#version 300 es
+precision highp float;
+in vec2 v_uv;
+in vec4 v_shade;
+in float v_down;
+flat in float v_foot;
+flat in float v_opacity;
+uniform sampler2D u_pic;
+uniform float u_alpha;
+uniform vec2 u_shade;
+out vec4 o_color;
+",
+    common!(),
+    "void main() {
+    vec2 q = max(v_shade.xy, 0.0);
+    vec2 w = max(1.0 - vec2(dot(q, q), dot(v_shade.zw, v_shade.zw)), 0.0);
+    w *= w * vec2(3.0 - 2.0 * w.x, 1.0) * u_shade;
+    vec4 t = texture(u_pic, v_uv);
+    t.rgb *= (1.0 - v_foot * smoothstep(0.30, 1.0, v_down)) * (1.0 - w.x) * (1.0 - w.y);
+    o_color = out_color(t * (u_alpha * v_opacity));
+    float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    o_color.rgb += (n - 0.5) / 255.0;
+}
+"
+);
+
 /// The blur's up pass (the dual filter's: eight taps half a source texel out, `u_step`), its
 /// result weighted by `u_weight` so that, blended over the target, it is mixed with what the
 /// target held: the frost's step between two blur levels (`crate::frost::BlurPlan`). At 1,
@@ -713,7 +783,9 @@ mod tests {
 
     #[test]
     fn the_shaders_are_glsl_es_3_and_write_their_output() {
-        for vs in [SHAPE_VS, TEXT_VS] {
+        let ground_vs = ground_vs();
+        assert!(ground_vs.contains("vec2(0.00100000, 0.00303030)"));
+        for vs in [SHAPE_VS, TEXT_VS, ground_vs.as_str()] {
             assert!(vs.starts_with("#version 300 es\n"));
             assert!(vs.contains("gl_Position ="));
         }
@@ -722,7 +794,13 @@ mod tests {
         assert!(shape_fs.contains("uniform float u_frost;"));
         assert!(shape_fs.contains("uniform sampler2D u_pic;") && SHAPE_VS.contains("v_uv = a_uv;"));
         assert!(PLAIN_FS.contains("uniform sampler2D u_pic;") && !PLAIN_FS.contains("g2box"));
-        for fs in [BACKGROUND_FS, shape_fs.as_str(), TEXT_FS, PLAIN_FS] {
+        for fs in [
+            BACKGROUND_FS,
+            shape_fs.as_str(),
+            TEXT_FS,
+            PLAIN_FS,
+            GROUND_FS,
+        ] {
             assert!(fs.starts_with("#version 300 es\nprecision highp float;\n"));
             assert!(fs.contains("o_color ="));
             assert!(fs.contains("uniform int u_transfer;"));

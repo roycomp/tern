@@ -3831,3 +3831,22 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
 - Home's shelves are at rest while a file plays (`View::rest_shelves`): a row changing beneath drew a frame or two.
 - Asked: fewer commits. One a round from now on, docs included (docs/README.md); the five unpushed ones made one.
 - On the TV, the user says: Explore's logos, a series' own screen, a series that waits are good. IntroDB's weekly fetch stays.
+
+## 2026-12-30 — `3c2d0f3` on the box
+
+- Installed at the user's word: gate 17 of 17, `tern-shell` up.
+
+## 2026-12-30 — The TV view as the films' view, posters without captions, the hero's shade
+
+- **TV's tiles:** OK on any (Continue, Recently added, Top rated) brings its series' hero down as Movies' Recently added does
+  (`DetailView::series_hero`), the focus on Play, or on Details while it waits. The episodes are at Details, Episodes.
+- **A whole series' hero:** outside Continue the hero says the show's facts, ratings and overview (`Home::says_series`), and
+  Play plays the show's next episode (`Home::play_show` asks for its own item first); it played the newest one before.
+- **Posters** in Movies and TV: nothing written under them, 18 px lower on a row (as they were while they peek), the tag and all
+  else on a tile growing with it. Letters that grow aren't snapped to whole pixels any more.
+- **The hero's shade** (`layout/shade.rs`): one quarter ellipse from the bottom left, 54 % of the light, computed in the
+  backdrop's own draw and dithered; over the details it covers the frame, 46 %. The left's darkening is gone (a small shade
+  under the quad-bar stays). On a bright picture white text at the hero has 4.5 to 16.7 to 1 (2.7 to 18.5 before).
+  Fill a frame is a little less than before; the Pi's GPU time isn't measured.
+- **Up next and Skip intro** take OK only after a second on screen (`OFFER_READY`; the card had half a second).
+- Movies' Continue still plays at OK: offered to the user, not asked for.

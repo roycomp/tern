@@ -4,7 +4,7 @@
 //! Shots of the heroes' buttons, Explore's above all (docs/ui/design.md, "Explore"): a title the library has or
 //! hasn't, with the focus on its buttons (low) or on a poster (high), its request's states,
 //! a show's seasons open over it, a title's own logo; TV's of a series that waits for its next
-//! episode, and the series' own screen its Details opens.
+//! episode, the series' own screen its Details opens, and its tiles with series in both rows.
 
 use std::time::Duration;
 
@@ -39,6 +39,103 @@ pub enum HeroShot {
     /// The series' own screen, from TV's hero's Details: waiting for its next episode, or
     /// with one to go on with.
     Series { waiting: bool },
+    /// TV with four series in Continue and others recently added, one of them its hero.
+    Tv(TvShot),
+}
+
+/// Where TV's focus is, for [`HeroShot::Tv`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TvShot {
+    /// On the hero's Play, the rows peeking: a series recently added.
+    Hero,
+    /// On Continue's first tile, or on Recently added's (`recent`); OK on it (`opened`).
+    Tile { recent: bool, opened: bool },
+}
+
+/// TV with series in both rows: Continue's first in progress, its second watched to the next
+/// episode, its third with no poster; the hero one of those recently added, all of whose
+/// episodes are watched.
+fn on_tv(home: &mut Home) {
+    use tern_api::library::{Item, Kind, Row, ShowId, Title};
+    let films = super::art_films();
+    let series = |n: usize, episode: usize, name: &str| -> Option<Item> {
+        let mut i = super::art_episodes(200 + 20 * n as u64, 1)
+            .into_iter()
+            .nth(episode)?;
+        i.show = Some(ShowId(10 + n as u64));
+        if let Title::Episode { show, .. } = &mut i.title {
+            *show = name.to_string();
+        }
+        if let Some(d) = i.show_details.as_mut() {
+            d.title = name.to_string();
+            d.year = Some(2012 + n as u16);
+            if n > 0 {
+                d.overview = Some(format!(
+                    "{name}: the whole series in two lines, as a listing tells it, from its first \
+                     episode to its last and nothing of any one of them."
+                ));
+            }
+        }
+        // the films' pictures, for each its own
+        let mut pictured = films.iter().filter_map(|f| f.artwork.as_ref()).cycle();
+        i.artwork = pictured.nth(n).cloned();
+        if n > 0
+            && let Some(a) = i.artwork.as_mut()
+        {
+            a.logo = None;
+        }
+        Some(i)
+    };
+    let mut third = series(3, 6, "Orchard Nine");
+    if let Some(i) = third.as_mut() {
+        i.artwork = None;
+    }
+    let next = [
+        super::art_episodes(100, 1).into_iter().nth(2),
+        series(1, 4, "Salt and Signal"),
+        third,
+        series(4, 3, "Lamplight Row"),
+    ];
+    let names = [
+        "The Paper Meridian",
+        "Nine Tides",
+        "Ferry to Ostrava",
+        "Cold Harbour Radio",
+        "A Loft in Winter",
+    ];
+    let recent = names.iter().enumerate().filter_map(|(n, name)| {
+        let mut i = series(n + 5, 1, name)?;
+        i.state.watched = true;
+        Some(i)
+    });
+    let recent: Vec<Item> = recent.collect();
+    let first = recent.first().map(|i| i.id);
+    let next = next.into_iter().flatten().collect();
+    home.rows_answered(Kind::Shows, Row::Continue, Ok(next));
+    home.rows_answered(Kind::Shows, Row::RecentlyAdded, Ok(recent));
+    home.tab = crate::home::Tab::Tv;
+    home.content[1].hero = first;
+    home.focus = Focus::Row { row: 0, col: 1 };
+    home.key(Key::Left, false, Duration::ZERO);
+    home.focus = Focus::Hero(HeroButton::Play);
+}
+
+/// TV with the focus on Continue's first tile, or on Recently added's, the hero that series:
+/// what `Shot::Slide` brings down.
+pub(super) fn on_tv_tile(home: &mut Home, recent: bool, now: Duration) {
+    on_tv(home);
+    home.key(Key::Down, false, now);
+    if recent {
+        let lead = home
+            .shown()
+            .and_then(|c| c.rows.first())
+            .map_or(0, |r| r.lead);
+        for _ in 0..lead {
+            home.key(Key::Right, false, now);
+        }
+    }
+    home.tick(now);
+    home.tick(now + HERO_FOLLOWS_AFTER);
 }
 
 /// TV with one series, "Kites over Kyoto", on 29 December 2026: every episode on the box
@@ -118,6 +215,7 @@ impl HeroShot {
     /// `hero-<name>`.
     pub fn parse(s: &str) -> Option<HeroShot> {
         let poster = |popular, own| HeroShot::Poster { popular, own };
+        let tv = |recent, opened| HeroShot::Tv(TvShot::Tile { recent, opened });
         Some(match s.strip_prefix("hero-")? {
             "movies" => HeroShot::Movies,
             "request" => HeroShot::Request,
@@ -133,6 +231,11 @@ impl HeroShot {
             "waiting-tile" => HeroShot::Waiting { tile: true },
             "series" => HeroShot::Series { waiting: false },
             "series-waiting" => HeroShot::Series { waiting: true },
+            "tv" => HeroShot::Tv(TvShot::Hero),
+            "tv-continue" => tv(false, false),
+            "tv-continue-opened" => tv(false, true),
+            "tv-recent" => tv(true, false),
+            "tv-recent-opened" => tv(true, true),
             _ => return None,
         })
     }
@@ -146,7 +249,7 @@ impl HeroShot {
             | HeroShot::Poster { .. }
             | HeroShot::Downloading
             | HeroShot::Logo => Shot::Explore,
-            HeroShot::Waiting { .. } | HeroShot::Series { .. } => Shot::ArtTv,
+            HeroShot::Waiting { .. } | HeroShot::Series { .. } | HeroShot::Tv(_) => Shot::ArtTv,
         }
     }
 
@@ -172,9 +275,21 @@ impl HeroShot {
                 }
                 let item = super::art_show();
                 let answer = tern_api::library::ShowEpisodes { item, seasons };
-                home.episodes_answered(super::SHOW, Ok(Box::new(answer)));
+                home.episodes_answered(super::SHOW, Ok(Box::new(answer)), Duration::ZERO);
             } else {
                 super::answer_show(home);
+            }
+            return;
+        }
+        if let HeroShot::Tv(at) = self {
+            match at {
+                TvShot::Hero => on_tv(home),
+                TvShot::Tile { recent, opened } => {
+                    on_tv_tile(home, recent, now);
+                    if opened {
+                        home.key(Key::Select, false, now);
+                    }
+                }
             }
             return;
         }
@@ -191,7 +306,8 @@ impl HeroShot {
             | HeroShot::More(_)
             | HeroShot::Logo
             | HeroShot::Waiting { .. }
-            | HeroShot::Series { .. } => (0, 0),
+            | HeroShot::Series { .. }
+            | HeroShot::Tv(_) => (0, 0),
         };
         if self
             == (HeroShot::Poster {
@@ -227,7 +343,8 @@ impl HeroShot {
             | HeroShot::Poster { .. }
             | HeroShot::Logo
             | HeroShot::Waiting { .. }
-            | HeroShot::Series { .. } => TitleState::NotThere,
+            | HeroShot::Series { .. }
+            | HeroShot::Tv(_) => TitleState::NotThere,
             HeroShot::Downloading => TitleState::Downloading {
                 percent: 45,
                 eta: Some(Duration::from_secs(12 * 60)),
@@ -264,7 +381,8 @@ impl HeroShot {
             HeroShot::Movies
             | HeroShot::Poster { .. }
             | HeroShot::Waiting { .. }
-            | HeroShot::Series { .. } => {}
+            | HeroShot::Series { .. }
+            | HeroShot::Tv(_) => {}
         }
     }
 }

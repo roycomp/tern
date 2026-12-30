@@ -72,6 +72,8 @@ fn uniforms(prog: &str) -> u64 {
         // sRGB's (PQ's 49, HLG's 51), compiled the same way on 2026-12-23
         "inside" => 31,
         "plain" => 36,
+        // the plain one's and the shade's, by its text (not compiled for V3D)
+        "ground" => 48,
         "text" => 36,
         "background" => 2,
         "down" => 12,
@@ -83,7 +85,7 @@ fn uniforms(prog: &str) -> u64 {
 /// Texture reads a pixel of each kind of fill.
 fn taps(kind: &str) -> f64 {
     match kind {
-        "glass-flat" | "pic-round" | "plain" | "pic-plain" | "glyphs" => 1.0,
+        "glass-flat" | "pic-round" | "plain" | "ground" | "pic-plain" | "glyphs" => 1.0,
         "glass-rim" => 4.0,
         "down" => 5.0,
         "up" => 8.0,
@@ -684,8 +686,12 @@ impl Model {
                 Sheet::Generated => view(),
                 Sheet::Picture(i) => scene.background.get(i).map_or(Rect::EMPTY, rect),
             };
-            self.draw_with(c, "plain");
-            c.add(pass, "plain", cut(r, region) / SCREEN * scale);
+            let prog = match *sheet {
+                Sheet::Picture(_) if scene.shaded().is_some() => "ground",
+                Sheet::Picture(_) | Sheet::Generated => "plain",
+            };
+            self.draw_with(c, prog);
+            c.add(pass, prog, cut(r, region) / SCREEN * scale);
             if *sheet == Sheet::Generated && ground.sheets.len() > 1 {
                 // black under a sheet that covers it, drawn (under a scissor)
                 c.generated += cut(r, region) / SCREEN * scale;
@@ -723,15 +729,20 @@ impl Model {
         for i in &ground.ahead {
             self.ensure_plate(c, scene, Sheet::Picture(*i));
         }
-        if !ready || ground.single().is_some() {
+        if !ready || ground.single(scene).is_some() {
             return;
         }
         if self.mixed != Some(sig) {
             // its target was made at the start (`Renderer::make_spares`)
             c.jobs += 1;
+            let prog = if scene.shaded().is_some() {
+                "ground"
+            } else {
+                "plain"
+            };
             for _ in &ground.sheets {
-                self.draw_with(c, "plain");
-                c.add("ground", "plain", 1.0 / 16.0);
+                self.draw_with(c, prog);
+                c.add("ground", prog, 1.0 / 16.0);
             }
             c.mips += 1;
             c.mixed += 1;
@@ -2628,8 +2639,9 @@ fn median(v: impl Iterator<Item = f64>) -> f64 {
     v[v.len() / 2]
 }
 
-const KINDS: [&str; 15] = [
+const KINDS: [&str; 16] = [
     "plain",
+    "ground",
     "background",
     "pic-plain",
     "pic-round",

@@ -20,9 +20,11 @@
 //! screen opens: [`FileState`]). All of it shows at once: nothing scrolls, so Up and Down
 //! do nothing on the buttons (the focus stays where it is).
 //!
-//! A series has the same screen (the user, 2026-12-29), opened by a hero's Details from any
-//! of its episodes or its own item ([`DetailView::open_series`]): the show's words, never an
-//! episode's; in the bottom half who made it and what of it is on the box; a third button,
+//! A series has the same screen (the user, 2026-12-29), opened from any of its episodes or
+//! its own item by a hero's Details ([`DetailView::open_series`]) or, its details shut, by OK
+//! on a tile of TV's ([`DetailView::series_hero`]; the user, 2026-12-30: "just as it does in
+//! the movie view"): the show's words, never an episode's (shut, the hero's it came from);
+//! in the bottom half who made it and what of it is on the box; a third button there,
 //! Episodes, at Options' right, opens its seasons and episodes (`crate::show`), whose state
 //! the screen holds meanwhile ([`DetailView::series`]). Its menu is the series', asked of the
 //! show's own item, so it opens once the core gave that. A series waiting for its next
@@ -109,9 +111,10 @@ pub struct DetailView {
     /// Details), opened by a hero's Details it is open at once. Its second button reads
     /// Details while it is shut, Options while it is open.
     pub open: bool,
-    /// Opened by OK on a tile of Movies' Recently added or on an Explore poster, whose title
-    /// the hero showed: that hero comes down to the film's as the screen opens and goes back
-    /// up on Back (`crate::layout::film_slide`); from anywhere else it cross-fades.
+    /// Opened by OK on a tile of Movies' Recently added, of TV's or on an Explore poster,
+    /// whose title the hero showed: that hero comes down to the title's as the screen opens
+    /// and goes back up on Back (`crate::layout::film_slide`); from anywhere else it
+    /// cross-fades.
     pub slides: bool,
     /// The file as the core read it; none until it is asked (as the screen opens).
     pub file: Option<FileState>,
@@ -260,6 +263,17 @@ impl DetailView {
         d.series = Some(Box::new(v));
         d.opened_from_hero();
         Some((d, Step::AskEpisodes(show)))
+    }
+
+    /// The same screen by OK on a tile of the series: first the title's hero, its details
+    /// shut, the focus on Play, or on Details while the series `waits` for its next episode.
+    pub fn series_hero(item: Item, waits: bool) -> Option<(DetailView, Step)> {
+        let (mut d, step) = DetailView::open_series(item)?;
+        d.from_hero = false;
+        d.open = false;
+        d.waits = waits;
+        d.button = if waits { Button::Options } else { Button::Play };
+        Some((d, step))
     }
 
     /// The item what is asked of the title is asked of: the film's; a series' show's own,
@@ -446,7 +460,10 @@ impl DetailView {
             Key::Right => {
                 self.button = match self.button {
                     Button::Play => Button::Options,
-                    Button::Options | Button::Episodes if self.series.is_some() => Button::Episodes,
+                    // (Episodes comes with the details)
+                    Button::Options | Button::Episodes if self.series.is_some() && self.open => {
+                        Button::Episodes
+                    }
                     Button::Options | Button::Episodes => Button::Options,
                 }
             }
@@ -456,7 +473,13 @@ impl DetailView {
             Key::Select if self.button == Button::Options => self.open_menu(),
             Key::Select | Key::Play | Key::PlayPause => return Step::Play(self.item.clone()),
             // back from the details to the title's hero, when the screen began as it
-            Key::Back if self.open && !self.from_hero => self.open = false,
+            Key::Back if self.open && !self.from_hero => {
+                self.open = false;
+                // Episodes goes with them
+                if self.button == Button::Episodes {
+                    self.button = Button::Options;
+                }
+            }
             Key::Back | Key::Exit => return Step::Close,
             Key::Menu | Key::Info if !self.open => {
                 self.button = Button::Options;

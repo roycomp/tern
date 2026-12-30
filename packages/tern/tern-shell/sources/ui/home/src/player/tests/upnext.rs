@@ -7,7 +7,7 @@
 use tern_api::library::Marks;
 use tern_api::playback::fake::DEFAULT_DURATION;
 
-use super::super::upnext::{CARD_READY, LOOK_BEFORE, LOOK_EVERY, SKIP_LEAST};
+use super::super::upnext::{LOOK_BEFORE, LOOK_EVERY, OFFER_READY, SKIP_LEAST};
 use super::*;
 
 const fn s(n: u64) -> Duration {
@@ -119,7 +119,8 @@ fn skip_intro_shows_in_the_intro_and_goes_by_itself() {
 #[test]
 fn ok_on_skip_intro_seeks_to_its_end_and_the_button_goes() {
     let mut r = episode(marks());
-    r.play_to(s(100));
+    r.play_to(s(99));
+    r.wait(OFFER_READY);
     r.key(Key::Select);
     assert_eq!(r.seeks(), [50_000]);
     assert_eq!(r.offer(), None, "gone at once");
@@ -133,10 +134,32 @@ fn ok_on_skip_intro_seeks_to_its_end_and_the_button_goes() {
     assert_eq!(r.seeks(), [50_000]);
 }
 
+/// As the card's: an OK as the button comes up pauses the video.
+#[test]
+fn ok_is_skip_intros_only_once_it_has_been_up_for_a_second() {
+    let ms = Duration::from_millis;
+    for after in [ms(0), ms(500), OFFER_READY - ms(1), OFFER_READY] {
+        let mut r = episode(marks());
+        r.play_to(INTRO.0);
+        assert_eq!(r.offer(), Some(Offer::Intro));
+        // the loop needn't have turned since it came up
+        r.now += after;
+        let out = r.p.key(Key::Select, false, r.now);
+        if after < OFFER_READY {
+            let pause = PlaybackRequest::Pause { session: S1 };
+            assert_eq!(out.requests, [pause], "{after:?}");
+        } else {
+            let seek = matches!(out.requests[..], [PlaybackRequest::SeekBy { .. }]);
+            assert!(seek, "{after:?}: {:?}", out.requests);
+        }
+    }
+}
+
 #[test]
 fn a_seek_that_lands_short_doesnt_bring_the_button_back_but_the_persons_own_does() {
     let mut r = episode(marks());
-    r.play_to(s(100));
+    r.play_to(s(99));
+    r.wait(OFFER_READY);
     let out = r.p.key(Key::Select, false, r.now);
     assert_eq!(out.requests.len(), 1);
     // it lands 8 s before the end: the picture there is a key frame
@@ -164,7 +187,8 @@ fn a_seek_that_lands_short_doesnt_bring_the_button_back_but_the_persons_own_does
     assert!(r.p.bar_visible(r.now));
     // and so once the core refused the button's seek
     let mut r = episode(marks());
-    r.play_to(s(100));
+    r.play_to(s(99));
+    r.wait(OFFER_READY);
     let out = r.p.key(Key::Select, false, r.now);
     assert_eq!(r.offer(), None);
     let request = out.requests.into_iter().next().expect("the seek");
@@ -220,9 +244,9 @@ fn the_card_shows_from_the_credits_on_and_ok_plays_the_next_at_once() {
 }
 
 /// An OK meant for the video as the card comes up pauses it: OK is the card's only once it has
-/// been up for half a second, each time it comes up.
+/// been up for a second, each time it comes up.
 #[test]
-fn ok_is_the_cards_only_once_it_has_been_up_for_half_a_second() {
+fn ok_is_the_cards_only_once_it_has_been_up_for_a_second() {
     let ms = Duration::from_millis;
     let at = |after: Duration| {
         let mut r = episode(marks());
@@ -233,7 +257,7 @@ fn ok_is_the_cards_only_once_it_has_been_up_for_half_a_second() {
         r.now += after;
         r
     };
-    for after in [ms(0), ms(1), CARD_READY - ms(1)] {
+    for after in [ms(0), ms(1), OFFER_READY - ms(1)] {
         let mut r = at(after);
         assert_eq!(r.offer(), Some(Offer::Next), "{after:?}: the card is up");
         let out = r.p.key(Key::Select, false, r.now);
@@ -242,7 +266,7 @@ fn ok_is_the_cards_only_once_it_has_been_up_for_half_a_second() {
         assert_eq!(out.requests, [pause], "{after:?}");
         assert!(r.p.overlay_visible(r.now), "{after:?}");
     }
-    let mut r = at(CARD_READY);
+    let mut r = at(OFFER_READY);
     let out = r.p.key(Key::Select, false, r.now);
     assert_eq!(out.next.as_deref(), Some(&next()));
     assert!(out.requests.is_empty());
@@ -253,7 +277,7 @@ fn ok_is_the_cards_only_once_it_has_been_up_for_half_a_second() {
     assert_eq!(r.offer(), None);
 
     // paused by it and played again: the card comes back once the overlay is gone, and its
-    // half second starts again
+    // second starts again
     let mut r = at(ms(0));
     r.key(Key::Select);
     assert_eq!(r.p.phase, PlayState::Paused);
@@ -262,11 +286,11 @@ fn ok_is_the_cards_only_once_it_has_been_up_for_half_a_second() {
     assert_eq!(r.p.phase, PlayState::Playing);
     r.wait(OVERLAY_FOR);
     assert_eq!(r.offer(), Some(Offer::Next));
-    let out = r.p.key(Key::Select, false, r.now + CARD_READY - ms(1));
+    let out = r.p.key(Key::Select, false, r.now + OFFER_READY - ms(1));
     assert_eq!(out.next, None);
     r.p.close_overlay();
     r.wait(ms(0));
-    r.wait(CARD_READY);
+    r.wait(OFFER_READY);
     let out = r.p.key(Key::Select, false, r.now);
     assert_eq!(out.next.as_deref(), Some(&next()));
 }

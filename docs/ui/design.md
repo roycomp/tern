@@ -154,7 +154,28 @@ This replaces what the two sections below say where they differ; it is not built
   every series in progress the hero picks from Continue. **Continue** is in
   recently-watched order, one tile per series: the episode in progress (with its progress
   bar), or the next episode after the last one watched; a small `S01E02` tag sits at the
-  foot of the poster. OK plays that episode.
+  foot of the poster.
+- **OK on any TV tile brings its series' hero down** (the user, 2026-12-30: "clicking a poster
+  should do the same thing as it does in the movies view"; until then it played Continue's
+  episode and opened the episodes of the others), from Continue, Recently added and Top rated
+  alike, as "OK on Recently added…" below says of a film: the focus lands on Play (Resume,
+  Continue), or on Details for a series that waits for its next episode. Details there opens
+  the series' details, with Options and Episodes ("A series' screen"); Back goes back up to the
+  tile. The Play key on a tile still plays at once. A file not recognised, of no series, plays
+  by OK too.
+- **Play for a whole series plays its next episode, never its newest** (2026-12-30): for one not
+  in Continue, on TV's hero, by the Play key on its tile and on its own screen alike, the episode
+  in progress, else the first not watched, else the first. The core chooses it, given the show's
+  own item; Recently added gives a series as its newest episode, so that item is asked first and
+  played as it comes (`Home::play_show`). Any other key that acts lets the wait go; a failed
+  answer says "Couldn't play …" and why. A series in Continue plays its episode there.
+- **What TV's hero says goes by the row** (the user, 2026-12-30: "the hero view for a whole
+  series should show info (description, ratings, etc) for the whole series, not one random
+  episode. the continue watching section is fine"): for a tile of Recently added or Top rated,
+  and as it changes by itself among those, the show's own title, facts, ratings and overview,
+  as its details say them, watched or not (`Home::says_series`, `Words::of_series`); for one of
+  Continue its episode's number, name and overview. The words stay the same as the hero comes
+  down, and turn into the show's as Details opens.
 - **Rows peek:** while the focus is on the bar or the hero, the rows sit low with only
   their top fifth showing. Moving down to a row brings it up to where it sits today.
   Whether there are rows above or below shows in the screen's corner (below, "The
@@ -206,10 +227,24 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   the same distance field as the glass) and fades in over 150 ms over the generated
   pattern, which stays as the placeholder (seeded by the item's id, so a title keeps its
   look). Where there is no poster (not matched, none on TMDB, not fetched yet) the pattern
-  carries the item's name in two lines, as before. **Only the focused tile has a caption**
-  under it: its title (TMDB's once matched; else the name from the file) and its year or
-  episode. A resume point with a known length: a thin white progress bar along the tile's
-  foot; watched: a small dark **Watched** capsule at its top left.
+  carries the item's name in two lines, as before; under TV Continue's tag only the series'
+  name, above the tag, which says the episode (2026-12-30). **Nothing is written under a poster** of
+  Movies' or TV's rows, the focused one included (the user, 2026-12-30: "its already shown in
+  the hero view so its redundant"); the full list's and a collection's focused poster keep their
+  caption (its title and its year or episode). A resume point with a known length: a thin white
+  progress bar along the tile's foot; watched: a green tick at its top right.
+- **A focused poster grows as one thing** (the user, 2026-12-30: "make it grow with the poster
+  in unison"): by 8 % about its middle, and all that stands on it by the same factor in every
+  frame: TV's `S01E02` tag, the progress bar, the tick, the name on a poster not there yet, the
+  fade over Continue's third (`layout::row_tile`, `Growing`; its small letters are drawn from
+  letters of the grown size, `text::Face::SmallGrown`, so they are sharp grown too).
+- **The posters sit 18 px lower than their row's title band** (`TILE_DROP`, on both tabs), in
+  the room the caption had, so a focused one, grown, is clear of "Continue" or "Recently added":
+  11 px from the letters' lowest point to its outline (the user, 2026-12-30: "only move the
+  poster row down, keep everything else where it is"; it lay over the title by 7 px). The row
+  titles, the rows' pitch, the page's scroll and the hero are where they were. The 18 px come in
+  as the rows rise: while they peek as much of the posters shows as before
+  (`layout::tile_drop`).
 - **TV's Resume** shows **wide tiles** (16:9, two columns wide, 474 x 267): the episode's
   still, else the show's backdrop, darkened toward the foot under the show's name, the
   episode (`S01E02 · title`) and the progress bar. The focus moves by what is on screen
@@ -235,13 +270,29 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   a 640 x 160 box at its bottom left) or, without one, the title in large type; then year ·
   runtime · certification · up to three genres (an episode's number and title first, the
   state last: "Resumes at 40:00 of 2:12:00", "Watched"), the rating's place left empty
-  until ratings come; then two lines of the overview. Under these words (logo or title,
-  facts, overview) lies a **haze**: black at 20 % at its middle (`HERO_HAZE = 0.20`),
-  feathered to nothing about 90 px beyond the words, so they stand out from a bright
-  backdrop (the user, 2026-12-18). It follows the cluster as it rises and lowers and fades
-  with the words in a change of hero; a film's screen and an Explore title's screen,
-  which share the cluster, have it too. One soft quad (the shadow kind) over about 1.3 x
-  0.5 kpx at 1080p, a third of the frame at most (x4 at 2160p). Its first button reads **Resume** for
+  until ratings come; then two lines of the overview. Under all of the cluster, over the
+  backdrop, lies one **shade** (the user, 2026-12-30, of the soft-edged rectangle there
+  before: "a pretty ugly hard cornered rectangle"; "a single shape that shifts right and up
+  to cover the whole screen in the details page"; "the feather should be nice and gradual"):
+  a hill of darkness from the frame's bottom left corner (`layout/shade.rs`), a quarter of
+  an ellipse about 600, 860 that reaches 1300 px right and 580 px up, whole left of and
+  below its middle. It takes 54 % of the backdrop's light where it is whole (46 % over the
+  details, on the same spring, for the backdrop to stay a picture), nine tenths of
+  that at 0.44 of its reach, half at 0.71, nothing at the end, on a curve with no edge. The
+  longest logo, overview and bubbles lie in nearly all of it; only the longest facts and
+  titles reach into the feather. It is the same whatever the words, so a change of hero
+  leaves it as it is. It rises and lowers with the cluster on the same springs, whole beneath
+  it to the frame's foot, and goes as the cluster goes up under the bars. As the details
+  open its middle goes to the frame's top right corner on their spring, which leaves the
+  whole frame evenly dark; Back is the same backwards; a cross-fade of two screens moves the
+  one shade from the old place to the new (`View::blend`). A title's own screens, a series'
+  episodes (even, as over details) and a collection's have it too. With it the backdrop's
+  darkening toward the left went (the picture is clear beside the hill, as in the user's
+  drawing); the one toward the foot stays, for the rows. What the left gave the quad-bar, whose
+  focused word is white on light glass, a small shade in the frame's top left corner still
+  gives (30 %, to nothing 1000 px right and 330 px down), there while Home's bars are. It is no
+  layer: the backdrop's own draw darkens by it (`shaders::GROUND_FS`), dithered, since so long
+  and dark a ramp would band in 8 bits. Its first button reads **Resume** for
   an item in progress, else **Play**; on TV, by the core's Continue row (one item per
   series played: its episode in progress, else the next after the one watched last),
   **Resume** for a series with an episode in progress (that episode, from its place) and
@@ -258,9 +309,9 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   28 px apart (`BUTTON_GAP`; 22 until then, 18 beside a show's bar of seasons): at least
   8 px stay clear whichever has the focus, with the longest words a button shows. Over
   video nothing grows, as before.
-- **OK** (or Play) on a tile, or the hero's Play, plays the item by its id: the core opens
-  its file from its resume point, less 5 s. A refusal (its file missing, its share offline,
-  the player busy) is a message in words, and Home stays where it was.
+- **Play** on a tile (OK too on a film in progress), or the hero's Play, plays the item by its
+  id: the core opens its file from its resume point, less 5 s. A refusal (its file missing, its
+  share offline, the player busy) is a message in words, and Home stays where it was.
 - **Nothing to show yet:** "Loading the library…" until the core answers; while a scan runs
   and the shelf is still empty (the first scan), "Scanning…" with its counts (videos and
   folders found so far, places done); an empty library says "No films yet" (or "No TV yet")
@@ -271,11 +322,11 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
 
 The same as Movies, except the first row, **Resume / Continue**, which joins two cases:
 
-- **An episode stopped partway:** it shows with a progress bar matching how far it got; OK
-  resumes it where it stopped.
+- **An episode stopped partway:** it shows with a progress bar matching how far it got; its
+  Resume, or the Play key, resumes it where it stopped.
 - **Several series in progress:** one entry per series, the most recent first.
 - **Nothing unfinished:** the series watched last shows with its poster, fanart or image
-  and a **Continue** label; OK plays the episode after the last one watched.
+  and a **Continue** label; its Continue plays the episode after the last one watched.
 
 As built (2026-12-15): Resume is the core's (episodes stopped partway) as wide stills (see
 Movies); Continue comes later.
@@ -286,8 +337,8 @@ is available"): a series whose episodes on the box are all watched stays in Cont
 the season's next is to come (the core says which and when, `Details::awaited`; never for a
 new season's first).
 
-- **Its tile** says the coming episode (`S01E03`, its name in the caption), with no progress
-  bar and no watched mark.
+- **Its tile** is tagged with the coming episode (`S01E03`), with no progress bar and no
+  watched mark.
 - **The hero** says that episode's number and name and the show's overview. **Continue** is
   greyed and never has the focus, which starts on Details; beside the buttons a dark capsule,
   Explore's "Not in your library" one, says when: "Next episode today", "tomorrow", "Monday"
@@ -296,12 +347,14 @@ new season's first).
   time's in the box's time zone, else TMDB's date; the words change as midnight passes.
 - **Nothing plays for it**, wherever the series stands (its tile, the hero here and on
   Explore, its own screen, Search): the Play key says the same line as a message. OK on its
-  tile opens its episodes, where any of them can be played again.
+  tile brings its hero down, the focus on Details; any of its episodes can be played again from
+  Details, Episodes.
 
 ### A show's seasons and episodes
 
-Opened by OK on a show in the full TV list (Play there plays its next episode at once), on
-its tile, or by **Episodes** on its own screen ("A series' screen"), which Back returns to.
+Opened by OK on a show in the full TV list (Play there plays its next episode at once) or on
+its Explore poster, or by **Episodes** on its own screen ("A series' screen"), which Back
+returns to.
 Over the show's backdrop: its logo (else its name, large) and year · runtime ·
 certification · genres; under them the **season chooser**, a glass capsule of the seasons
 like the sort chooser (the one shown on a faint fill, a lens of brighter glass while it has
@@ -342,7 +395,7 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
   finds them again.
 - **Whose options** (2026-12-28): what is asked of the whole series is asked of the show's
   own item, which comes with the core's answer, whatever the screen was opened from. TV's
-  Recently added gives a series as its newest episode, and "Mark series as watched" there
+  Recently added gives a series as its newest episode, and "Mark series as watched" from there
   used to mark that episode alone. Until the answer there is no series' menu (the screen says
   "Loading…", with neither the bubble nor the bar); its backdrop is the same before and after.
 - While asked: "Loading…"; a refusal says why, and OK asks again.
@@ -757,9 +810,10 @@ a list's dark glass (0.92) with the light lens of a focused control over it and 
 - **The end:** a file played to its end goes on to the next episode, whether or not the card
   was seen. Put away, it goes Home, as it does with no next episode and after any other end. A
   next episode the core can't play goes Home with the message a refused play has.
-- **Keys:** OK is the offer's (the card's only once it has been up for 0.5 s, each time it comes
-  up; before that OK pauses, as with no card: the user, 2026-12-30), and **Back** puts it away until the file is played again (it
-  doesn't stop the file; the next Back does). Every other key keeps its meaning. The overlay, a
+- **Keys:** OK is the offer's, the card's and the button's alike, only once it has been up for a
+  second, each time it comes up; before that OK pauses, as with nothing there (the user,
+  2026-12-30). **Back** puts it away until the file is played again (it doesn't stop the file;
+  the next Back does). Every other key keeps its meaning. The overlay, a
   list, the facts, the subtitles' panel and a pause hide the offer, and OK means there what it
   means there; it comes back after. Skipping back before the mark hides it and it comes again when
   reached; skipping past the credits shows the card at once.
@@ -1437,7 +1491,7 @@ and when on the home screen ... something fairly discreet." Built from the core'
 design since 2026-12-19). From the hero's Details the film's screen's first frame draws the
 hero's cluster exactly where the card has it with the focus on the hero (the rows dropped
 to peek: `ROWS_PEEK` below the hero's place, `layout::detail::DOWN`): logo or title, facts
-and ratings, the overview's two lines and breaks, the haze, and the button row. From there
+and ratings, the overview's two lines and breaks, the shade, and the button row. From there
 the cluster rises to the screen's top half (below). A test asserts the first frame from the
 layout and the resting halves at 1080p and 2160p
 (`the_film_s_screen_starts_as_the_hero_s_card_and_rests_in_two_halves`).
@@ -1593,7 +1647,10 @@ Explore's, opens a film's screen for the whole show, with the film's motion both
   **in your library** (its episodes and how many are watched, then each season's; past the
   pane's room "and 3 more").
 
-OK on a series' tile opens its episodes as before.
+OK on a series' tile of TV's opens this screen with its details shut: the series' hero, whose
+Details opens them (the user, 2026-12-30; it opened the episodes until then). Episodes is there
+only while the details are, so Right from Details goes nowhere on the hero; Back from the
+details returns to the hero, the focus on Details, and Back again to the tile.
 
 **A file's name whole** (the user, 2026-12-19: "file names that are too long and get
 truncated should just wrap to a new line so they are fully visible"): the File value wraps
@@ -1623,10 +1680,9 @@ back up into place, the bars fading in, the focus on the tile), from wherever it
 part way opens the details from where the cluster is (the slide has a spring of its own,
 `View::slide`). A film chosen before the hero has followed it (under 250 ms on its tile)
 opens with the cross-fade. Up keeps its own motion (the rows stay peeking). Explore's posters
-do the same since 2026-12-28 ("A title from Explore"); Movies' Top rated, the full list and
-every other place keep the cross-fade. TV's Recently added stays as it is (the
-user: "The tv view should stay as it is because it's not a single file"): a series opens its
-seasons and episodes, cross-fading.
+do the same since 2026-12-28 ("A title from Explore"), and so do TV's, from all of its rows,
+since 2026-12-30 ("OK on any TV tile…"; until then a series opened its seasons and episodes,
+cross-fading); Movies' Top rated, the full list and every other place keep the cross-fade.
 
 **Back is the opening run backwards** (what made it jank, 2026-12-19): Back drew the hero
 under a fade meant for the page passing under the bar, so the logo's top half vanished at
@@ -1638,10 +1694,11 @@ came in and shrank back at the last frame; and Back part way through the opening
 the morph from fully open. Now the cluster and the pane are drawn live at every frame from
 how far open the screen is (the screen going is kept and drawn as it goes,
 `View::closing`); the morph's spring rests within a ten-thousandth (`Spring::fraction`);
-the haze's size goes from the card's to the screen's with the overview's growth; a morph
+the haze's size went from the card's to the screen's with the overview's growth (since
+2026-12-30 the shade in its place is a function of how far open the screen is alone); a morph
 turned round goes back from where it is with its speed. Tests
 (`layout/tests.rs`): the close sampled a millisecond a frame, each shared rectangle (Play,
-Options, the haze, the pane) moving one way, never more in a millisecond than the spring's
+Options, the shade, the pane) moving one way, never more in a millisecond than the spring's
 peak speed allows, the cluster and pane never faded; every 7th frame of the close equal to
 the opening's frame as far open, to a hundredth of a pixel; the last frame equal to the
 card; the same for Back part way through the opening and Details part way through going

@@ -367,6 +367,14 @@ pub fn overview(item: &Item) -> Option<&str> {
         .filter(|o| !o.trim().is_empty())
 }
 
+/// The whole show's overview, for an item of its own or any of its episodes.
+pub fn show_overview(item: &Item) -> Option<&str> {
+    about(item)
+        .0
+        .and_then(|d| d.overview.as_deref())
+        .filter(|o| !o.trim().is_empty())
+}
+
 /// A season's name in its chooser: TMDB's, else `Season 2`, `Specials`, `Other episodes`.
 pub fn season_name(s: &Season) -> String {
     if let Some(n) = s.name.as_deref().filter(|n| !n.trim().is_empty()) {

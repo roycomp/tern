@@ -28,6 +28,10 @@
 //!    straight at a quarter for more, then blurred there as the sheets are, scissored; with
 //!    the blur off at half the frame's size, unblurred. All before the frame: its own render
 //!    pass is never broken to read what it drew.
+//!    **The shade** a hero's words lie in (`scene::Shade`) is laid with the backdrop, in the
+//!    same draw (`shaders::GROUND_FS`), and with the sheets' copies in that small pass at the
+//!    quarter size, which a frame with a shade makes for one sheet too, again only when the
+//!    shade moves.
 //! 3. **Into the lent buffer:** the ground (or transparent while a file plays), then the
 //!    draws in order, each layer's shapes and its glyphs, blended premultiplied, the glass of
 //!    each level sampling its texture, a picture its own (a square picture through a small
@@ -87,8 +91,8 @@ use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FRO
 use crate::once::{self, Marks, Picture as Beneath, Sig};
 use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
-    Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shape,
-    VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices, shape_vertices,
+    Backdrop, GLYPH_ATTRIBUTES, GLYPH_FLOATS, Kind, SHAPE_ATTRIBUTES, SHAPE_FLOATS, Scene, Shade,
+    Shape, VIEW_H, VIEW_W, add_glyph_vertices, add_shape_part, add_shape_vertices, shape_vertices,
 };
 use crate::shaders::{self, Group};
 use crate::still::{self, Still, Use};
@@ -119,6 +123,11 @@ struct Prog {
     step: Uniform,
     weight: Uniform,
     frost: Uniform,
+    /// The shade's middle, one over its reach (right, and down: up is negative), its strength
+    /// and its corner's.
+    shade_at: Uniform,
+    shade_per: Uniform,
+    shade: Uniform,
     /// What its uniforms were last given, by their bits: a program keeps a uniform's value,
     /// so one that is the same is not sent again (a frame's draws change programs 38 times
     /// and four of five would send what the program has already).
@@ -132,6 +141,7 @@ struct Sent {
     alpha: Cell<Option<u32>>,
     fade: Cell<Option<(u32, u32)>>,
     frost: Cell<Option<u32>>,
+    shade: Cell<Option<Shade>>,
 }
 
 impl Prog {
@@ -156,6 +166,9 @@ impl Prog {
             step: program.uniform("u_step"),
             weight: program.uniform("u_weight"),
             frost: program.uniform("u_frost"),
+            shade_at: program.uniform("u_shade_at"),
+            shade_per: program.uniform("u_shade_per"),
+            shade: program.uniform("u_shade"),
             program,
             sent: Sent::default(),
         })
@@ -177,6 +190,15 @@ impl Prog {
         let f = (fade.0.to_bits(), fade.1.to_bits());
         if self.sent.fade.replace(Some(f)) != Some(f) {
             self.program.set_vec2(self.fade, fade.0, fade.1);
+        }
+    }
+
+    fn set_shade(&self, s: &Shade) {
+        if self.sent.shade.replace(Some(*s)) != Some(*s) {
+            self.program.set_vec2(self.shade_at, s.x, s.y);
+            self.program
+                .set_vec2(self.shade_per, 1.0 / s.right.max(1.0), -1.0 / s.up.max(1.0));
+            self.program.set_vec2(self.shade, s.strength, s.bars);
         }
     }
 
@@ -202,11 +224,13 @@ struct Once {
 
 /// The programs that draw through one curve of the output (0 sRGB, 1 PQ, 2 HLG; the curve a
 /// constant in each, `shaders::with_transfer`): the shapes' by group of kinds, the plain
-/// one, the text's and the glass's flat inside.
+/// one, the shaded ground's, the text's and the glass's flat inside.
 struct Curve {
     /// The shapes' program for each group, by `Group::index`.
     groups: Vec<Prog>,
     plain: Prog,
+    /// A backdrop with the shade over it (`shaders::GROUND_FS`).
+    ground: Prog,
     text: Prog,
     /// A box-like glass's flat inside (`shaders::glass_inside_fs`): a pane's in its turn
     /// (`crate::once`). None where the driver refused it: the turn's frames are then drawn
@@ -224,10 +248,12 @@ impl Curve {
             _ => return None,
         };
         let text = progs.pop()?;
+        let ground = progs.pop()?;
         let plain = progs.pop()?;
         Some(Curve {
             groups: progs,
             plain,
+            ground,
             text,
             inside,
         })
@@ -237,7 +263,7 @@ impl Curve {
     fn progs(&self) -> impl Iterator<Item = &Prog> {
         self.groups
             .iter()
-            .chain([&self.plain, &self.text])
+            .chain([&self.plain, &self.ground, &self.text])
             .chain(self.inside.as_ref())
     }
 }
@@ -264,12 +290,13 @@ impl FirstDraw {
     }
 }
 
-/// The programs of a curve: its groups', then the plain one, the text's and the glass's flat
-/// inside's.
-const CURVE_PROGS: usize = Group::ALL.len() + 3;
-/// The text's place among them, and the glass's flat inside's: the last, which a curve can
-/// do without.
-const TEXT: usize = Group::ALL.len() + 1;
+/// The programs of a curve: its groups', then the plain one, the shaded ground's, the text's
+/// and the glass's flat inside's.
+const CURVE_PROGS: usize = Group::ALL.len() + 4;
+/// The shaded ground's place among them, the text's, and the glass's flat inside's: the last,
+/// which a curve can do without.
+const GROUND: usize = Group::ALL.len() + 1;
+const TEXT: usize = GROUND + 1;
 const INSIDE: usize = CURVE_PROGS - 1;
 /// The curves' names, for the log.
 const CURVES: [&str; 3] = ["sRGB", "PQ", "HLG"];
@@ -290,6 +317,12 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
             let name = format!("{curve} plain").to_lowercase();
             let fs = shaders::with_transfer(shaders::PLAIN_FS, transfer);
             let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_pic"])?;
+            Ok((p, name))
+        }
+        None if i == GROUND => {
+            let name = format!("{curve} ground").to_lowercase();
+            let fs = shaders::with_transfer(shaders::GROUND_FS, transfer);
+            let p = Prog::build(gl, &name, &shaders::ground_vs(), &fs, &["u_pic"])?;
             Ok((p, name))
         }
         None if i == TEXT => {
@@ -420,7 +453,7 @@ struct Plate {
 enum Zero {
     /// One sheet's blurred copy, by its key.
     Plate(u64),
-    /// The cross-fading sheets' copies laid over each other.
+    /// The sheets' copies laid over each other (cross-fading), or one's under the shade.
     Mixed,
     /// The blur off: the ground at half the frame's size.
     Sharp,
@@ -548,7 +581,8 @@ pub struct Renderer {
     spare_mixed: Option<Target>,
     /// The still part's copy for the lent buffers' size, made when they are imported.
     spare_still: Option<Target>,
-    /// Level 0 while sheets cross-fade (their copies laid), and what it holds.
+    /// Level 0 while sheets cross-fade or a shade lies over one (the copies laid), and what it
+    /// holds.
     mixed: Option<(Target, u64)>,
     /// Level 0 with the blur off, and what it holds.
     sharp0: Option<(Target, u64)>,
@@ -1115,6 +1149,19 @@ impl Renderer {
         }
     }
 
+    /// The program that lays a sheet bound with a draw's uniforms: the plain one, or where
+    /// the scene has a shade over its ground the one that darkens by it in the same draw.
+    fn sheet_uniforms(&self, scene: &Scene, transfer: i32, alpha: f32) {
+        match (scene.shaded(), self.curve(transfer)) {
+            (Some(s), Some(c)) => {
+                c.ground.program.bind();
+                c.ground.set_layer(alpha, (0.0, 0.0));
+                c.ground.set_shade(s);
+            }
+            (_, _) => self.plain_uniforms(transfer, alpha, (0.0, 0.0)),
+        }
+    }
+
     /// The generated background's texture drawn over the bound target at opacity `o`,
     /// through `transfer`.
     fn draw_generated(&self, transfer: i32, o: f32) {
@@ -1127,8 +1174,8 @@ impl Renderer {
     }
 
     /// The ground's sheets laid into the bound target, sharp: the generated background, the
-    /// pictures as they are (each at its opacity), through `transfer`. The first replaces
-    /// what the target held. `whole`: all of the target is laid and nothing was drawn into
+    /// pictures as they are (each at its opacity), the shade over them, through `transfer`.
+    /// The first replaces what the target held. `whole`: all of the target is laid and nothing was drawn into
     /// it yet (no scissor is set), so the generated background, which is opaque black
     /// through every curve (the test below holds it to that), is a clear and not a
     /// full-screen textured draw: a tiler clears its tiles for nothing, and need not load
@@ -1151,7 +1198,7 @@ impl Renderer {
                         .and_then(|p| self.pictures.get(&p.tex));
                     if let (Some(p), Some(&(first, count))) = (pic, self.back_at.get(i)) {
                         p.tex.bind();
-                        self.plain_uniforms(transfer, 1.0, (0.0, 0.0));
+                        self.sheet_uniforms(scene, transfer, 1.0);
                         self.shapes.draw_range(first, count);
                         add(&self.counts.draws, 1);
                     }
@@ -1276,7 +1323,7 @@ impl Renderer {
         if !ready {
             return Ok(());
         }
-        if let Some(s) = ground.single() {
+        if let Some(s) = ground.single(scene) {
             self.zero = Some(Zero::Plate(sheet_key(scene, s)));
             return Ok(());
         }
@@ -1293,7 +1340,7 @@ impl Renderer {
                 };
                 self.gl.blend(n > 0);
                 p.target.tex.bind();
-                self.plain_uniforms(0, *o, (0.0, 0.0));
+                self.sheet_uniforms(scene, 0, *o);
                 self.full.draw();
                 add(&self.counts.draws, 1);
             }

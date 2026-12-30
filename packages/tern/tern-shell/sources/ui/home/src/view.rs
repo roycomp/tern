@@ -20,7 +20,7 @@ use crate::home::{ExploreAt, Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
 use crate::motion::{Spring, speed};
 use crate::player::{Control, ListKind, Offer};
-use crate::scene::{Layer, Scene, Shape};
+use crate::scene::{Layer, Scene, Shade, Shape};
 use crate::scrollbar::ListId;
 
 /// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
@@ -559,7 +559,8 @@ impl TitleScreen {
     }
 
     /// Whether its hero slides in and out: a film's opened from Movies' Recently added, a
-    /// film's or a title's not in the library from an Explore poster.
+    /// series' from a tile of TV's, a film's or a title's not in the library from an Explore
+    /// poster.
     pub fn slides(&self) -> bool {
         match self {
             TitleScreen::Film(d) => d.slides,
@@ -651,12 +652,23 @@ impl Screen {
     }
 }
 
-/// What was on screen when the screen changed (its layers and background as drawn), fading
-/// out.
-#[derive(Clone, Debug, Default)]
+/// What was on screen when the screen changed (its layers and background as drawn, and the
+/// shade over it), fading out.
+#[derive(Clone, Debug)]
 struct Kept {
     layers: Vec<Layer>,
     background: Vec<Shape>,
+    shade: Shade,
+}
+
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept {
+            layers: Vec::new(),
+            background: Vec::new(),
+            shade: Shade::NONE,
+        }
+    }
 }
 
 /// What a backdrop that follows the focus (a shelf's hero's, Explore's) last showed,
@@ -1012,6 +1024,7 @@ impl View {
         self.ghost = Some(shown.map_or_else(Kept::default, |s| Kept {
             layers: s.layers,
             background: s.background,
+            shade: s.shade,
         }));
     }
 
@@ -1111,7 +1124,9 @@ impl View {
     /// `own` with the screen before it fading out beneath it, while the change lasts. A
     /// layer both have alike stays as it is (two that hold the same key: the new one), and so
     /// does Home's bar when both have one (and the one before was fully there); the
-    /// background too when both show the same pictures. While a title's screen morphs, what
+    /// background too when both show the same pictures. The shade a hero's words lie in is one
+    /// all the way, going from the old screen's to the new one's; while a title's screen moves
+    /// it is the new one's alone, which begins where the old one's was. While a title's screen morphs, what
     /// of it moves ([`Layer::rises`]) is drawn where the morph has it, by the screen coming
     /// or (going) by [`View::closing`]: none of it is kept from the frame before.
     pub fn blend(&self, mut own: Scene) -> Scene {
@@ -1163,7 +1178,22 @@ impl View {
             shown.dedup();
             shown
         };
-        if pics(&ghost.background) != pics(&own.background) {
+        let (before, now) = (pics(&ghost.background), pics(&own.background));
+        if moving {
+            // its place is the motion's; how dark it is goes on from what it was
+            let was = ghost.shade;
+            own.shade.strength = was.strength + (own.shade.strength - was.strength) * t;
+            // (gone a little before the fade rests, which is short of its end)
+            own.shade.bars = own.shade.bars.max(was.bars * (1.0 - t * 1.1));
+        } else if !before.is_empty() {
+            own.shade = if own.shade.shows() || !now.is_empty() {
+                ghost.shade.toward(&own.shade, t)
+            } else {
+                // nothing comes for it to lie over: the picture going goes under its own
+                ghost.shade
+            };
+        }
+        if before != now {
             let mut back: Vec<Shape> = ghost
                 .background
                 .iter()
@@ -1317,9 +1347,7 @@ impl View {
         // a title's hero that slides: the tab's page as Up leaves it (the page at its top,
         // the hero at its place) for as long as the title's hero shows, so OK moves it as Up
         // does and Back as Down does (`layout::film_slide`)
-        let film_up = home.detail.as_ref().is_some_and(|d| d.slides)
-            || home.explore_detail.as_ref().is_some_and(|e| e.slides);
-        if film_up {
+        if home.slid_down() {
             self.page.to(0.0);
             self.peek.to(layout::ROWS_PEEK);
         } else {

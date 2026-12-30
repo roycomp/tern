@@ -18,7 +18,8 @@ use crate::view::{COLLECTION, COLLECTION_BACKDROP, View};
 
 use super::{
     Art, BOTTOM_ROOM, CAPTION, COL, HERO_BUTTONS, Icon, MARGIN, POSTER_H, ROW_TOP, TILE_GROW,
-    TILE_TOP, WHITE, Words, backdrop_of, button, follow_backdrop, grey, hero_text, row_tile, text,
+    TILE_TOP, WHITE, Words, backdrop_of, button, follow_backdrop, grey, hero_text, poster_tile,
+    text,
 };
 
 /// The row's title.
@@ -170,14 +171,14 @@ fn screen(
                     continue;
                 }
                 let focus = view.tile((COLLECTION, 0, c));
-                row_tile(&mut l, fonts, art, f, 1, false, x, ty, focus);
+                poster_tile(&mut l, fonts, art, f, x, ty, focus);
             }
             if let Some(c) = last
                 && let Some(f) = films.get(c)
             {
                 let x = MARGIN + c as f32 * COL - scroll;
                 let focus = view.tile((COLLECTION, 0, c));
-                row_tile(&mut l, fonts, art, f, 1, false, x, ty, focus);
+                poster_tile(&mut l, fonts, art, f, x, ty, focus);
             }
             if films.is_empty() {
                 text(

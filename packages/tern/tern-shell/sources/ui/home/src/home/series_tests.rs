@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! A series on Home: its own screen by a hero's Details, and in Continue while it waits for
-//! its next episode.
+//! A series on Home: its hero by OK on any of TV's tiles, its own screen by a hero's Details,
+//! and in Continue while it waits for its next episode.
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use super::*;
 use crate::clock::{Day, Today, Zone};
 use crate::detail::Button;
 use crate::options::Choice;
-use crate::testing::{episode, home_with, show_answer, show_with, stock, waiting};
+use crate::testing::{episode, films, home_with, show_answer, show_with, stock, waiting};
 
 const NOW: Duration = Duration::from_secs(50);
 const PLAY_BUTTON: Focus = Focus::Hero(HeroButton::Play);
@@ -68,6 +68,14 @@ fn asked(actions: Vec<Action>) -> Vec<LibraryRequest> {
         .collect()
 }
 
+/// The core's answer to `show`'s episodes; whether it changed what shows (nothing plays).
+fn answered(h: &mut Home, show: u64, own: lib::Item, seasons: Vec<lib::Season>) -> bool {
+    let answer = show_answer(own, seasons);
+    let (changed, out) = h.episodes_answered(lib::ShowId(show), answer, NOW);
+    assert!(out.is_empty(), "{out:?}");
+    changed
+}
+
 #[test]
 fn details_of_a_show_in_progress_is_the_whole_series_never_the_episode() {
     let mut h = tv(vec![episode(503, 7, 3)], vec![episode(505, 7, 5)]);
@@ -90,7 +98,7 @@ fn details_of_a_show_in_progress_is_the_whole_series_never_the_episode() {
     assert!(h.detail.as_ref().is_some_and(|d| d.menu.is_none()));
     // the show's own item came: its menu, asked of that item
     let (own, seasons) = show_with(700, 7, 5, 2);
-    assert!(h.episodes_answered(lib::ShowId(7), show_answer(own.clone(), seasons)));
+    assert!(answered(&mut h, 7, own.clone(), seasons));
     press(&mut h, &[Key::Select]);
     let menu = h.detail.as_ref().and_then(|d| d.menu.as_ref());
     assert_eq!(
@@ -132,7 +140,7 @@ fn the_series_screen_plays_what_its_hero_does_and_goes_with_its_removal() {
     h.playing = None;
     // removed from its screen: the show's item, and its screen closes
     let (own, seasons) = show_with(700, 7, 5, 2);
-    h.episodes_answered(lib::ShowId(7), show_answer(own.clone(), seasons));
+    answered(&mut h, 7, own.clone(), seasons);
     let keys = [
         Key::Right,
         Key::Select,
@@ -152,7 +160,7 @@ fn episodes_on_the_series_screen_opens_them_and_back_returns_to_it() {
     let mut h = tv(vec![episode(503, 7, 3)], vec![episode(505, 7, 5)]);
     press(&mut h, &[Key::Right, Key::Select]);
     let (own, seasons) = show_with(700, 7, 5, 2);
-    h.episodes_answered(lib::ShowId(7), show_answer(own.clone(), seasons));
+    answered(&mut h, 7, own.clone(), seasons);
     // OK, Right, OK from the hero: at the episode to watch next, asked of nobody again
     assert!(press(&mut h, &[Key::Right]).is_empty());
     assert_eq!(h.detail.as_ref().map(|d| d.button), Some(Button::Episodes));
@@ -185,13 +193,291 @@ fn episodes_on_the_series_screen_opens_them_and_back_returns_to_it() {
     assert!(out.contains(&Action::CloseEpisodes));
     assert_eq!(asked(out), vec![LibraryRequest::Remove { item: own.id }]);
     assert!(h.detail.is_none() && h.show.is_none() && h.page.is_none());
-    // OK on the tile of a series not in progress opens its episodes as before, with no screen
-    // of its own behind
-    h.rows_answered(Kind::Shows, lib::Row::Continue, Ok(Vec::new()));
-    let out = press(&mut h, &[Key::Down, Key::Select]);
-    assert_eq!(out, vec![Action::AskEpisodes(lib::ShowId(7))]);
-    assert!(h.show.is_some());
+}
+
+/// TV with a series of each kind on its tiles: in Continue show 1 in progress, show 2 at its
+/// next episode, show 3 waiting for one; show 4 recently added, all of it watched; show 5
+/// the best rated. The focus on Continue's first tile.
+fn tv_tiles() -> Home {
+    let mut mid = episode(101, 1, 2);
+    mid.state.resume = Some(Duration::from_secs(600));
+    let mut seen = episode(401, 4, 5);
+    seen.state.watched = true;
+    let mut h = home_with(0, 0);
+    h.set_today(on(date(2027, 1, 1)));
+    stock(
+        &mut h,
+        Kind::Shows,
+        vec![
+            mid,
+            episode(202, 2, 4),
+            waiting(301, 3, date(2027, 1, 4), None),
+        ],
+        vec![seen],
+        Some(vec![show_with(500, 5, 3, 0).0]),
+    );
+    h.tab = Tab::Tv;
+    h.focus = Focus::Row { row: 0, col: 0 };
+    h
+}
+
+/// The hero of `h` on the tile the focus rests on.
+fn follow(h: &mut Home) {
+    h.tick(NOW);
+    h.tick(NOW + HERO_FOLLOWS_AFTER);
+}
+
+#[test]
+fn ok_on_any_tile_of_tv_brings_its_series_hero_down_and_back_returns_to_the_tile() {
+    let tile = |row, col| Focus::Row { row, col };
+    let cases = [
+        (tile(0, 0), 1, RESUME, HeroButton::Play),
+        (tile(0, 1), 2, CONTINUE, HeroButton::Play),
+        (tile(0, 2), 3, CONTINUE, HeroButton::Details),
+        (tile(0, 3), 4, PLAY, HeroButton::Play),
+        (tile(1, 0), 5, PLAY, HeroButton::Play),
+    ];
+    for (at, show, word, lit) in cases {
+        for followed in [true, false] {
+            let mut h = tv_tiles();
+            h.focus = at;
+            if followed {
+                follow(&mut h);
+                assert_eq!(h.hero().and_then(|i| i.show), Some(lib::ShowId(show)));
+            } else {
+                // the hero still another's
+                h.content[1].hero = Some(ItemId(if show == 1 { 202 } else { 101 }));
+            }
+            let out = press(&mut h, &[Key::Select]);
+            assert_eq!(out, vec![Action::AskEpisodes(lib::ShowId(show))]);
+            assert!(h.playing.is_none() && h.show.is_none());
+            let d = h.detail.as_ref().expect("the series' hero");
+            assert!(d.series.is_some() && !d.open && !d.from_hero, "{at:?}");
+            // chosen before the hero followed it, it cross-fades, as a film's does
+            assert_eq!(d.slides, followed, "{at:?}");
+            assert_eq!(h.slid_down(), followed);
+            assert_eq!(h.play_of(&d.item).0, word, "{at:?}");
+            assert_eq!(h.lit_button(), Some(lit), "{at:?}");
+            // Back: the tile it was opened from
+            assert_eq!(press(&mut h, &[Key::Back]), vec![Action::CloseEpisodes]);
+            assert!(h.detail.is_none() && !h.slid_down());
+            assert_eq!(h.focus, at);
+        }
+    }
+}
+
+#[test]
+fn the_series_hero_from_a_tile_plays_what_the_tile_does_and_opens_its_details() {
+    // Resume on it: the episode in progress
+    let mut h = tv_tiles();
+    follow(&mut h);
+    let out = asked(press(&mut h, &[Key::Select, Key::Select]));
+    assert!(
+        matches!(out.as_slice(), [LibraryRequest::Play { item, .. }] if *item == ItemId(101)),
+        "{out:?}"
+    );
+    h.playing = None;
+    // Right: Details, and no further while the details are shut (Episodes comes with them)
+    press(&mut h, &[Key::Right, Key::Right]);
+    let button = |h: &Home| h.detail.as_ref().map(|d| (d.button, d.open));
+    assert_eq!(button(&h), Some((Button::Options, false)));
+    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert_eq!(button(&h), Some((Button::Options, true)));
+    // its options and its episodes, as by a hero's Details; Back from them to the details
+    let (own, seasons) = show_with(700, 1, 5, 1);
+    assert!(answered(&mut h, 1, own, seasons));
+    press(&mut h, &[Key::Select]);
+    assert!(h.detail.as_ref().is_some_and(|d| d.menu.is_some()));
+    press(&mut h, &[Key::Back, Key::Right, Key::Select]);
+    assert!(h.show.is_some() && h.detail.is_none());
+    assert!(h.slid_down(), "the tab's page stays where the hero left it");
+    press(&mut h, &[Key::Back]);
+    assert_eq!(button(&h), Some((Button::Episodes, true)));
+    // Back: the hero, with no Episodes to have the focus; Back again: the tile
+    assert!(press(&mut h, &[Key::Back]).is_empty());
+    assert_eq!(button(&h), Some((Button::Options, false)));
+    assert_eq!(h.lit_button(), Some(HeroButton::Details));
     assert_eq!(press(&mut h, &[Key::Back]), vec![Action::CloseEpisodes]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+}
+
+#[test]
+fn the_play_key_on_a_tile_plays_and_what_is_no_series_plays_by_ok_too() {
+    for key in [Key::Play, Key::PlayPause] {
+        let mut h = tv_tiles();
+        let out = asked(press(&mut h, &[key]));
+        assert!(
+            matches!(out.as_slice(), [LibraryRequest::Play { item, .. }] if *item == ItemId(101)),
+            "{out:?}"
+        );
+        assert!(h.detail.is_none());
+    }
+    // a file not recognised: no show, no hero of one
+    let mut h = tv_tiles();
+    let mut unknown = films(900, 1).remove(0);
+    unknown.title = Title::Unknown {
+        name: "clip 0042".to_string(),
+    };
+    h.rows_answered(Kind::Shows, lib::Row::RecentlyAdded, Ok(vec![unknown]));
+    h.focus = Focus::Row { row: 0, col: 3 };
+    follow(&mut h);
+    let out = asked(press(&mut h, &[Key::Select]));
+    assert!(
+        matches!(out.as_slice(), [LibraryRequest::Play { item, .. }] if *item == ItemId(900)),
+        "{out:?}"
+    );
+    assert!(h.detail.is_none());
+}
+
+/// The items `out` asks the core to play.
+fn plays(out: &[Action]) -> Vec<ItemId> {
+    out.iter()
+        .filter_map(|a| {
+            if let Action::Library(LibraryRequest::Play { item, .. }) = a {
+                Some(*item)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// TV with show 4 recently added, by its fifth episode (item 401), and not in Continue; the
+/// focus where its Play is `at`: on the hero, on its tile, or on its screen's hero, whose
+/// episodes are not answered yet. The key that plays there.
+fn newest(at: usize) -> (Home, Key) {
+    let mut h = tv_tiles();
+    h.focus = Focus::Row { row: 0, col: 3 };
+    follow(&mut h);
+    let key = [Key::Select, Key::Play, Key::Select][at];
+    match at {
+        0 => h.focus = PLAY_BUTTON,
+        1 => {}
+        _ => {
+            press(&mut h, &[Key::Select]);
+            assert!(h.detail.as_ref().is_some_and(|d| d.own().is_none()));
+        }
+    }
+    (h, key)
+}
+
+#[test]
+fn play_on_a_whole_series_waits_for_its_show_s_own_item_and_plays_that_never_the_newest() {
+    let show = lib::ShowId(4);
+    let (own, seasons) = show_with(700, 4, 5, 0);
+    let answer = || show_answer(own.clone(), seasons.clone());
+    for at in 0..3 {
+        let (mut h, key) = newest(at);
+        let word = |h: &Home| h.hero_play().map(|(w, _)| w);
+        assert_eq!(word(&h), Some(PLAY));
+        // its screen asked as it opened; the others ask now
+        let out = press(&mut h, &[key]);
+        let asks = [vec![Action::AskEpisodes(show)], Vec::new()];
+        assert_eq!(out, asks[usize::from(at == 2)], "{at}");
+        assert!(h.playing.is_none() && toast(&h).is_none());
+        assert_eq!(word(&h), Some(PLAY));
+        // again while it waits, held, or a key that does nothing: asked once
+        assert!(press(&mut h, &[key, Key::Play, Key::Red]).is_empty());
+        assert!(h.key(key, true, NOW).is_empty());
+        // another show's answer is not its
+        let (other, theirs) = show_with(800, 9, 2, 0);
+        let not_its = h.episodes_answered(lib::ShowId(9), show_answer(other, theirs), NOW);
+        assert_eq!(not_its, (false, Vec::new()));
+        let (changed, out) = h.episodes_answered(show, answer(), NOW);
+        assert!(changed);
+        assert_eq!(plays(&out), [own.id], "{at}");
+        assert!(h.playing.is_some());
+        // no screen opened by it, and only once
+        assert_eq!((h.detail.is_some(), h.show.is_some()), (at == 2, false));
+        h.playing = None;
+        assert!(h.episodes_answered(show, answer(), NOW).1.is_empty());
+    }
+    // known already: at once, on its screen and on a tile of the best rated
+    let (mut h, _) = newest(2);
+    assert!(h.episodes_answered(show, answer(), NOW).0);
+    assert_eq!(plays(&press(&mut h, &[Key::Select])), [own.id]);
+    let mut h = tv_tiles();
+    h.focus = Focus::Row { row: 1, col: 0 };
+    assert_eq!(plays(&press(&mut h, &[Key::Play])), [ItemId(500)]);
+    // come into Continue since: its episode there
+    let (mut h, key) = newest(0);
+    press(&mut h, &[key]);
+    h.rows_answered(
+        Kind::Shows,
+        lib::Row::Continue,
+        Ok(vec![episode(403, 4, 3)]),
+    );
+    let (_, out) = h.episodes_answered(show, answer(), NOW);
+    assert_eq!(plays(&out), [ItemId(403)]);
+}
+
+#[test]
+fn a_play_that_waits_is_let_go_by_any_other_key_that_acts() {
+    let show = lib::ShowId(4);
+    let (own, seasons) = show_with(700, 4, 5, 0);
+    let close = Action::CloseEpisodes;
+    let ask = Action::AskEpisodes(show);
+    // where it was pressed, the key, what that asks
+    let cases = [
+        (0, Key::Back, vec![close.clone()]),
+        (0, Key::Right, vec![close.clone()]),
+        (0, Key::Down, vec![close.clone()]),
+        (1, Key::Back, vec![close.clone()]),
+        (1, Key::Left, vec![close.clone()]),
+        // its screen opened by OK asks for itself
+        (1, Key::Select, vec![ask]),
+        (2, Key::Back, vec![close]),
+        (2, Key::Right, Vec::new()),
+    ];
+    for (at, key, asks) in cases {
+        let (mut h, play) = newest(at);
+        press(&mut h, &[play]);
+        assert_eq!(press(&mut h, &[key]), asks, "{at} {key:?}");
+        let open = h.detail.is_some();
+        let answer = show_answer(own.clone(), seasons.clone());
+        let (changed, out) = h.episodes_answered(show, answer, NOW);
+        assert_eq!((changed, out), (open, Vec::new()), "{at} {key:?}");
+        assert!(h.playing.is_none() && toast(&h).is_none());
+        assert_eq!(h.detail.is_some(), open);
+    }
+    // Left on the hero's Play: the hero before it
+    let (mut h, play) = newest(0);
+    let before = h.hero().map(|i| i.id);
+    h.content[1].rot.history = vec![ItemId(101), ItemId(401)];
+    h.content[1].rot.at = 1;
+    press(&mut h, &[play, Key::Left]);
+    assert_ne!(h.hero().map(|i| i.id), before);
+    let answer = show_answer(own, seasons);
+    assert_eq!(h.episodes_answered(show, answer, NOW), (false, Vec::new()));
+}
+
+#[test]
+fn a_series_whose_episodes_can_t_be_had_says_why_it_doesn_t_play() {
+    let show = lib::ShowId(4);
+    for at in 0..3 {
+        let (mut h, key) = newest(at);
+        press(&mut h, &[key]);
+        let failed = Err(LibraryError::NoSuchItem);
+        assert_eq!(h.episodes_answered(show, failed, NOW), (true, Vec::new()));
+        let why = "Couldn't play Show 4: it is no longer in the library";
+        assert_eq!(toast(&h), Some(why), "{at}");
+        assert!(h.playing.is_none());
+        // pressed again, asked again: its screen too
+        assert_eq!(press(&mut h, &[key]), [Action::AskEpisodes(show)]);
+    }
+}
+
+#[test]
+fn the_hero_says_the_whole_series_but_on_continue() {
+    let h = tv_tiles();
+    let rows = &h.shown().expect("TV").rows;
+    let says: Vec<Vec<bool>> = rows
+        .iter()
+        .map(|r| r.items.iter().map(|i| h.says_series(i)).collect())
+        .collect();
+    assert_eq!(says, [vec![false, false, false, true], vec![true]]);
+    // Movies' never: a film is itself
+    assert!(!h.says_series(&films(1, 1)[0]));
 }
 
 #[test]
@@ -216,9 +502,15 @@ fn a_series_waiting_for_its_next_episode_is_never_played_for_it() {
     assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
     assert!(press(&mut h, &[Key::PlayPause]).is_empty());
     assert_eq!(toast(&h), Some(line));
-    // OK on the tile: its episodes
+    // OK on the tile: its hero, the focus on Details, where the Play keys say the same
+    h.toast = None;
     let out = press(&mut h, &[Key::Select]);
     assert_eq!(out, vec![Action::AskEpisodes(lib::ShowId(7))]);
+    assert_eq!(h.lit_button(), Some(HeroButton::Details));
+    press(&mut h, &[Key::Left]);
+    assert_eq!(h.lit_button(), Some(HeroButton::Details));
+    assert!(press(&mut h, &[Key::Play]).is_empty());
+    assert_eq!(toast(&h), Some(line));
     press(&mut h, &[Key::Back, Key::Up]);
     // its own screen: Play greyed there too
     h.toast = None;

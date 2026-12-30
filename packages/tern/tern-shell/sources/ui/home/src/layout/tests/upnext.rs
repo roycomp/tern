@@ -11,7 +11,7 @@ use super::super::player::{
 };
 use super::*;
 use crate::player::Offer;
-use crate::player::upnext::CARD_READY;
+use crate::player::upnext::OFFER_READY;
 use crate::view::UpNext;
 
 const fn s(n: u64) -> Duration {
@@ -229,7 +229,7 @@ fn the_card_fades_out_as_it_was_while_the_next_one_opens() {
     let now = when(CREDITS + s(5));
     let mut v = at_rest(&mut h, now);
     // up for long enough that OK is its own
-    let now = now + CARD_READY;
+    let now = now + OFFER_READY;
     h.tick(now);
     v.step(now);
     let place = card_place();

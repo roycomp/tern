@@ -33,8 +33,8 @@ sequence if that can be had the same way.
    TheIntroDB (theintrodb.org) was left out: it is asked per episode, and has no open data.
 4. **The next episode** is the one that follows in the show's order and is on the box: the next number of the season, or the
    first of the next season after the season's last. None over a gap (an episode missing), and none for specials.
-5. **The popup** comes when the credits start; OK plays the next episode at once (from 0.5 s after the card came
-   up; until then OK pauses, as ever), Back puts it away. Left alone, the
+5. **The popup** comes when the credits start; OK plays the next episode at once (from a second after the card came
+   up, as for Skip intro's button; until then OK pauses, as ever), Back puts it away. Left alone, the
    episode plays to its end and the next one then starts by itself; put away, it doesn't. So a wrong time never cuts anything.
 6. **An episode is watched** once its credits start, if that is before the usual mark.
 7. **Two settings**, both on by default: `player.up_next`, `player.skip_intro`.

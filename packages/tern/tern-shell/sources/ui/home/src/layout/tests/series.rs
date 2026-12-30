@@ -51,7 +51,10 @@ fn tv_waiting() -> Home {
 fn screen_of(mut h: Home) -> Home {
     h.key(Key::Select, false, NOW);
     let (own, seasons) = show_with(700, 7, 5, 2);
-    assert!(h.episodes_answered(ShowId(7), show_answer(own, seasons)));
+    assert!(
+        h.episodes_answered(ShowId(7), show_answer(own, seasons), NOW)
+            .0
+    );
     h
 }
 
@@ -156,7 +159,7 @@ fn the_series_screen_opens_from_the_hero_s_words_and_goes_back_into_them() {
         let first = said_in(&h, &v, &f);
         // the hero's facts, overview, buttons and line as they were, no Episodes yet
         let (own, seasons) = show_with(700, 7, 5, 2);
-        h.episodes_answered(ShowId(7), show_answer(own, seasons));
+        h.episodes_answered(ShowId(7), show_answer(own, seasons), NOW);
         for w in hero
             .iter()
             .filter(|w| w.contains("S01E") || w.contains('.') || *w == DETAILS || *w == LINE)
@@ -206,14 +209,13 @@ fn a_waiting_series_hero_is_greyed_and_says_when_beside_its_buttons() {
 }
 
 #[test]
-fn a_waiting_series_tile_says_the_coming_episode_with_no_mark_on_it() {
+fn a_waiting_series_tile_is_tagged_with_the_coming_episode_with_no_mark_on_it() {
     let f = fonts();
     let mut h = tv_waiting();
     h.key(Key::Down, false, NOW);
     assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
     let words = said(&h, &f);
     assert!(has(&words, "S01E03"), "its tag: {words:?}");
-    assert!(has(&words, "S01E03 \u{b7} Part 3"), "its caption");
     assert!(!words.iter().any(|w| w.starts_with("S01E02")));
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert!(!s.shapes().any(|x| x.kind == Kind::Progress));

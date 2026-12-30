@@ -216,6 +216,8 @@ mod chapters;
 mod explore_hero;
 mod online;
 mod series;
+mod shade;
+mod tiles;
 mod upnext;
 
 /// White fills a bar's part done is drawn with, by width.
@@ -1674,61 +1676,6 @@ fn explore_s_switch_is_centred_on_the_quad_bar_at_rest_and_stays_as_the_bar_open
 }
 
 #[test]
-fn the_hero_s_words_have_a_soft_haze_under_them_that_fades_with_them() {
-    let f = fonts();
-    let h = home(10);
-    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    let page = s
-        .layers
-        .iter()
-        .find(|l| l.hold == HERO_HOLD)
-        .expect("the hero's layer");
-    let hazes: Vec<(usize, &Shape)> = page
-        .shapes
-        .iter()
-        .enumerate()
-        .filter(|(_, x)| x.kind == Kind::Shadow && (x.color[3] - HERO_HAZE).abs() < 1e-4)
-        .collect();
-    assert_eq!(hazes.len(), 1, "one quad");
-    let (at, haze) = hazes[0];
-    assert_eq!(&haze.color[..3], &[0.0, 0.0, 0.0], "black");
-    assert!(haze.a > 40.0, "feathered: {}", haze.a);
-    // under the words (glyphs go over a layer's shapes) and the hero's buttons, which come
-    // after it; it covers the words (its quad reaches past them by its feather)
-    assert!(
-        page.shapes[at + 1..]
-            .iter()
-            .any(|x| x.kind == Kind::Glass && x.y > HERO_BUTTONS - 1.0)
-    );
-    let words: Vec<&GlyphQuad> = page
-        .glyphs
-        .iter()
-        .filter(|g| g.y > haze.y && g.y < haze.y + haze.h)
-        .collect();
-    assert!(words.len() > 10, "the title and facts");
-    for g in words {
-        assert!(g.x >= haze.x + haze.a && g.x + g.w <= haze.x + haze.w - haze.a);
-        assert!(g.y >= haze.y + haze.a - 1.0 && g.y + g.h <= haze.y + haze.h - haze.a + 1.0);
-    }
-    // at the words' opacity (the hero's fade): half-way into a change, half as dark
-    let item = &long(1, 1)[0];
-    let pics = crate::pictures::Pictures::new();
-    let art = Art {
-        pics: &pics,
-        now: NOW,
-    };
-    let mut l = Layer::new();
-    hero_text(&mut l, &f, art, &Words::of(item), 0.5, 0.0, false, 2);
-    let half: Vec<&Shape> = l.shapes.iter().filter(|x| x.kind == Kind::Shadow).collect();
-    assert_eq!(half.len(), 1);
-    assert!((half[0].color[3] - HERO_HAZE * 0.5).abs() < 1e-4);
-    // and none at all once the words are gone
-    let mut l = Layer::new();
-    hero_text(&mut l, &f, art, &Words::of(item), 0.0, 0.0, false, 2);
-    assert!(l.shapes.is_empty());
-}
-
-#[test]
 fn a_title_not_in_the_library_draws_request_its_state_and_its_line_inside_the_frame() {
     use tern_api::library::{ExploreItem, Ratings, RequestError, RequestOutcome};
     let f = fonts();
@@ -2301,7 +2248,7 @@ fn the_film_s_screen_starts_as_the_hero_s_card_and_rests_in_two_halves() {
         "Details' capsule"
     );
     // as it comes, everything else alike, to the pixel: the logo or title, the facts and
-    // ratings, the overview's lines and breaks, the haze, Play's capsule and word
+    // ratings, the overview's lines and breaks, Play's capsule and word
     let ours = |l: &Layer| -> (Vec<Shape>, Vec<GlyphQuad>) {
         let shapes = l
             .shapes
@@ -3305,7 +3252,7 @@ fn a_library_show_s_request_more_sits_at_its_bar_s_right_and_the_bar_makes_room(
     }));
     for e in core.take_ready() {
         if let CoreEvent::Library(LibraryEvent::Episodes { show, episodes, .. }) = e {
-            h.episodes_answered(show, episodes);
+            h.episodes_answered(show, episodes, NOW);
         }
     }
     let has = |h: &Home, want: &str| said(h, &f).iter().any(|w| w == want);
@@ -3417,7 +3364,7 @@ fn cluster(s: &Scene) -> Layer {
 }
 
 /// What moves through a title's screen's morph, in `s`: Play's capsule, the second
-/// button's (Details or Options), the haze under the words, the pane (where it would be
+/// button's (Details or Options), the shade over the backdrop, the pane (where it would be
 /// below the frame, while not drawn).
 fn shared_rects(s: &Scene) -> Vec<[f32; 4]> {
     let l = cluster(s);
@@ -3429,18 +3376,14 @@ fn shared_rects(s: &Scene) -> Vec<[f32; 4]> {
         .collect();
     buttons.sort_by(|a, b| a[0].total_cmp(&b[0]));
     assert_eq!(buttons.len(), 2, "Play and the second button");
-    let haze = l
-        .shapes
-        .iter()
-        .find(|x| x.kind == Kind::Shadow)
-        .map(|x| [x.x, x.y, x.w, x.h])
-        .expect("the haze");
+    assert!(s.shade.shows(), "the shade");
+    let shade = [s.shade.x, s.shade.y, s.shade.right, s.shade.up];
     let below = super::detail::panel_top(0.0);
     let pane = pane(s).map_or(
         [MARGIN, below, VIEW_W - 2.0 * MARGIN, super::detail::PANEL_H],
         |p| p.0,
     );
-    vec![buttons[0], buttons[1], haze, pane]
+    vec![buttons[0], buttons[1], shade, pane]
 }
 
 /// What the cluster draws, to compare two frames: its shapes (kind, place, opacity) and its
@@ -3552,6 +3495,12 @@ fn alike(s: &Scene, card: &Scene) {
     };
     assert_eq!(alphas(s), alphas(card));
     assert_eq!(s.background, card.background);
+    let shade = |s: &Scene| {
+        let h = s.shade;
+        [h.x, h.y, h.right, h.up, h.strength * 10.0, h.bars * 10.0]
+            .map(|v| (v * 100.0).round() as i64)
+    };
+    assert_eq!(shade(s), shade(card));
 }
 
 /// The film's screen opened from the hero at `p` of the way, drawn as it opens.
@@ -3797,29 +3746,8 @@ fn a_long_file_name_shows_whole_and_its_column_still_fits_the_pane() {
     }
 }
 
-#[test]
-fn tv_s_recently_added_opens_as_it_did_with_no_slide() {
-    let f = fonts();
-    let mut h = home(10);
-    // TV's tab, along the bar
-    while !matches!(h.focus, Focus::Bar(_)) {
-        h.key(Key::Up, false, NOW);
-    }
-    h.key(Key::Right, false, NOW);
-    let h = on_recently_added(h);
-    assert_eq!(h.tab, crate::home::Tab::Tv);
-    let mut run = Run::new(h, &f);
-    run.key(Key::Select);
-    // (a series opens its seasons and episodes before any of this; the stand-ins here are
-    // films, and even they don't slide on TV)
-    assert!(run.h.show.is_some() || run.h.detail.as_ref().is_some_and(|d| !d.slides));
-    run.frame(&f);
-    assert_eq!(run.v.morph_way, None, "a cross-fade, as before");
-    assert!(run.v.turn.value < 0.5);
-}
-
-/// Movies' hero's cluster in `s`: the layer with Play and Details (Movies' own, or the
-/// film's screen's coming down in its place).
+/// The tab's hero's cluster in `s`: the layer with Play and Details (the tab's own, or the
+/// title's screen's coming down in its place).
 fn hero_block(s: &Scene) -> &Layer {
     s.layers
         .iter()
@@ -3827,7 +3755,13 @@ fn hero_block(s: &Scene) -> &Layer {
         .expect("the hero's cluster")
 }
 
-/// The posters' tops in `s` (Movies' rows), the highest; none when none is drawn.
+/// The middle of Details in the hero's cluster of `s` (where it is, grown by the focus or not).
+fn details_middle(s: &Scene) -> f32 {
+    let b = second_button(hero_block(s));
+    b.y + b.h * 0.5
+}
+
+/// The posters' tops in `s` (the tab's rows), the highest; none when none is drawn.
 fn rows_top(s: &Scene) -> Option<f32> {
     s.layers
         .iter()
@@ -3847,7 +3781,7 @@ fn bars(s: &Scene) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Frames until nothing moves, each with how far the film's hero has come.
+/// Frames until nothing moves, each with how far the title's hero has come.
 fn slide_frames(run: &mut Run, f: &Fonts) -> Vec<(f32, Scene)> {
     let mut out = Vec::new();
     for _ in 0..3000 {
@@ -3862,47 +3796,55 @@ fn slide_frames(run: &mut Run, f: &Fonts) -> Vec<(f32, Scene)> {
 
 #[test]
 fn ok_on_recently_added_brings_its_hero_down_as_up_does_and_the_rows_out_of_the_frame() {
+    let row = || on_recently_added(home(10));
+    comes_down_and_goes_back_up(row(), Some(row()));
+}
+
+/// OK on the tile the focus of `row` is on, whose title the hero shows, brings that hero down
+/// to its place as Up does from `up` (the same Home; none where Up goes elsewhere first), the
+/// rows out of the frame; Back is the same backwards, to the tile.
+fn comes_down_and_goes_back_up(row: Home, up: Option<Home>) {
     let f = fonts();
-    let row = on_recently_added(home(10));
-    let Focus::Row { row: r, col } = row.focus else {
+    let from = row.focus;
+    let Focus::Row { row: r, col } = from else {
         panic!("on a row");
     };
     let item = row.shown().map(|c| c.rows[r].items[col].id);
     assert_eq!(
         row.hero().map(|h| h.id),
         item,
-        "the hero is the film already"
+        "the hero is the title already"
     );
     // Up from the rows, for the hero's motion
-    let mut up = Run::new(on_recently_added(home(10)), &f);
-    up.frame(&f);
-    up.key(Key::Up);
-    assert!(matches!(up.h.focus, Focus::Hero(_)));
-    let up_frames = up.settle(&f, 3000);
-    // OK on the film
+    let up_frames = up.map(|h| {
+        let mut up = Run::new(h, &f);
+        up.frame(&f);
+        up.key(Key::Up);
+        assert!(matches!(up.h.focus, Focus::Hero(_)));
+        up.settle(&f, 3000)
+    });
+    // OK on the tile
     let mut run = Run::new(row, &f);
     let rest_row = run.frame(&f);
-    let y0 = second_button(hero_block(&rest_row)).y;
+    let y0 = details_middle(&rest_row);
     let rows0 = rows_top(&rest_row).expect("the rows");
     run.key(Key::Select);
-    let d = run.h.detail.as_ref().expect("the film's hero");
+    let d = run.h.detail.as_ref().expect("the title's hero");
     assert!(d.slides && !d.open);
     let opening = slide_frames(&mut run, &f);
     // Up's pace (its spring rests within a pixel, this one closer)
-    assert!(
-        opening.len().abs_diff(up_frames.len()) < 60,
-        "{}",
-        up_frames.len()
-    );
-    let y1 = second_button(hero_block(&run.last)).y;
+    if let Some(up) = &up_frames {
+        assert!(opening.len().abs_diff(up.len()) < 60, "{}", up.len());
+    }
+    let y1 = details_middle(&run.last);
     assert_eq!(
         y1,
-        HERO_BUTTONS + super::detail::DOWN,
+        HERO_BUTTONS + super::detail::DOWN + BUTTON_H * 0.5,
         "today's place at the end"
     );
     // the first frame is the rows as they were, the hero's cluster where it was
     let (_, first) = &opening[0];
-    assert!((second_button(hero_block(first)).y - y0).abs() < 1.0);
+    assert!((details_middle(first) - y0).abs() < 1.0);
     assert!((rows_top(first).expect("the rows") - rows0).abs() < 1.0);
     assert!(bars(first) > 0.99);
     let mut last_rows = rows0;
@@ -3914,11 +3856,11 @@ fn ok_on_recently_added_brings_its_hero_down_as_up_does_and_the_rows_out_of_the_
         assert!(block.shapes.iter().all(|x| x.y < VIEW_H), "at {s}");
         assert_eq!(block.alpha, 1.0, "never faded");
         // its place: Up's at the same frame, only ever down
-        let y = second_button(block).y;
-        let up_y = up_frames
-            .get(i)
-            .map_or(y1, |(_, u)| second_button(hero_block(u)).y);
-        assert!((y - up_y).abs() < 0.01, "frame {i}: {y}, Up's {up_y}");
+        let y = details_middle(frame);
+        if let Some(up) = &up_frames {
+            let up_y = up.get(i).map_or(y1, |(_, u)| details_middle(u));
+            assert!((y - up_y).abs() < 0.01, "frame {i}: {y}, Up's {up_y}");
+        }
         assert!(y >= last_y - 0.01 && y <= y1 + 0.01);
         last_y = y;
         // the rows only go down, out of the frame by the end; the bars only fade
@@ -3928,8 +3870,8 @@ fn ok_on_recently_added_brings_its_hero_down_as_up_does_and_the_rows_out_of_the_
         }
         assert!(bars(frame) <= last_bars + 0.001);
         last_bars = bars(frame);
-        // the backdrop the film's all along: no cross-fade of the whole frame
-        // (Movies' hero's backdrop stays as it was, the film's coming over it)
+        // the backdrop the title's all along: no cross-fade of the whole frame
+        // (the tab's hero's backdrop stays as it was, the title's coming over it)
         assert!(
             rest_row
                 .background
@@ -3943,18 +3885,19 @@ fn ok_on_recently_added_brings_its_hero_down_as_up_does_and_the_rows_out_of_the_
         "the rows out of the frame"
     );
     assert_eq!(bars(&run.last), 0.0);
-    // the end: today's film's hero at rest, exactly
+    // the end: today's title's hero at rest, exactly
     let rest = scene(&run.h, &settled(&run.h), &f, NOW, Transfer::Sdr);
     assert_eq!(places(&run.last), places(&rest));
     // Back: the same motion backwards, to the rows as they were, the focus on the tile
     run.key(Key::Back);
     assert!(run.h.detail.is_none());
+    assert_eq!(run.h.focus, from);
     let back = slide_frames(&mut run, &f);
     let mut last_rows = f32::INFINITY;
     let mut last_y = y1;
     for (s, frame) in &back {
         // up again the way it came, only ever up, as Down from the hero takes it
-        let y = second_button(hero_block(frame)).y;
+        let y = details_middle(frame);
         assert!(y <= last_y + 0.01 && y >= y0 - 0.01, "back at {s}");
         last_y = y;
         if let Some(r) = rows_top(frame) {

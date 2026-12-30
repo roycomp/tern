@@ -418,22 +418,22 @@ fn no_program_is_made_by_a_frame_once_the_painter_was_given_its_rests() {
         for (i, s) in frames.iter().enumerate() {
             out.push(r.offscreen(s, FB).expect("drawn"));
             let late = r.made_late();
-            assert_eq!(late.len(), [0, 7, 14][i / 4], "after frame {i}: {late:?}");
+            assert_eq!(late.len(), [0, 8, 16][i / 4], "after frame {i}: {late:?}");
         }
         let late = r.made_late();
         assert!(
-            late[..7].iter().all(|(n, _)| n.starts_with("pq ")),
+            late[..8].iter().all(|(n, _)| n.starts_with("pq ")),
             "{late:?}"
         );
         assert!(
-            late[7..].iter().all(|(n, _)| n.starts_with("hlg ")),
+            late[8..].iter().all(|(n, _)| n.starts_with("hlg ")),
             "{late:?}"
         );
-        assert!(late[..7].iter().all(|(_, f)| *f == late[0].1), "{late:?}");
-        assert!(late[7..].iter().all(|(_, f)| *f == late[7].1), "{late:?}");
+        assert!(late[..8].iter().all(|(_, f)| *f == late[0].1), "{late:?}");
+        assert!(late[8..].iter().all(|(_, f)| *f == late[8].1), "{late:?}");
         out
     };
-    // one given its rests after the first frame: a program a call, fourteen for the two other
+    // one given its rests after the first frame: a program a call, sixteen for the two other
     // curves, then none; no frame through any curve makes one after that, and none makes a
     // target
     let (mut r, _) = crate::render::Renderer::new(&fonts).expect("a second renderer");
@@ -442,9 +442,9 @@ fn no_program_is_made_by_a_frame_once_the_painter_was_given_its_rests() {
     let mut calls = 1;
     while r.warm_more() {
         calls += 1;
-        assert!(calls <= 14, "more programs than two curves have");
+        assert!(calls <= 16, "more programs than two curves have");
     }
-    assert_eq!(calls, 14);
+    assert_eq!(calls, 16);
     assert!(!r.warm_more(), "none left");
     let held = r.held_bytes();
     for s in &frames[1..] {
