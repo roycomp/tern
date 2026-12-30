@@ -421,7 +421,7 @@ fn an_hdr_output_redraws_through_its_curve() {
 }
 
 #[test]
-fn the_library_fills_the_tabs_ok_plays_an_item_and_back_stops() {
+fn the_library_fills_the_tabs_play_plays_an_item_and_back_stops() {
     let mut r = Rig::new();
     r.stock();
     let rows = &r.front.home.content[0].rows;
@@ -441,14 +441,14 @@ fn the_library_fills_the_tabs_ok_plays_an_item_and_back_stops() {
     assert_eq!(ids(&rows[0]), vec![4, 1, 8, 4, 3, 2, 1]);
     assert!(!r.front.home.content[1].rows.is_empty());
     assert!(r.front.home.hero().is_some());
-    // Down past the hero to Resume, OK: the core plays the item from where it stopped
+    // Down past the hero to Resume, the Play key: the core plays the item from where it stopped
     assert_eq!(
         r.front.home.focus,
         crate::home::Focus::Bar(crate::home::Item::Movies)
     );
     r.key(Key::Down);
     r.key(Key::Down);
-    r.key(Key::Select);
+    r.key(Key::Play);
     r.turn();
     assert!(r.asked_to_play(ItemId(4)));
     assert!(
@@ -498,7 +498,7 @@ fn an_item_played_to_its_end_leaves_resume_and_is_marked_watched() {
     r.key(Key::Down);
     r.key(Key::Down);
     r.key(Key::Right);
-    r.key(Key::Select);
+    r.key(Key::Play);
     r.turn();
     assert!(r.asked_to_play(ItemId(1)));
     r.core.advance(tern_api::fake::OPEN_TIME);
@@ -527,11 +527,11 @@ fn a_refused_play_says_why_and_home_is_back() {
     let mut r = Rig::new();
     r.stock();
     r.frame();
-    // the item vanishes from the library before OK reaches the core
+    // the item vanishes from the library before the play reaches the core
     let session = tern_api::playback::SessionId(1);
     r.key(Key::Down);
     r.key(Key::Down);
-    r.key(Key::Select);
+    r.key(Key::Play);
     let refused = tern_api::library::LibraryEvent::Refused {
         request: LibraryRequest::Play {
             session,
@@ -2407,7 +2407,7 @@ fn a_file_playing_with_the_plane_off_costs_no_turns() {
     assert!(!r.front.busy() && idle >= Duration::from_millis(100));
     r.key(Key::Down);
     r.key(Key::Down);
-    r.key(Key::Select);
+    r.key(Key::Play);
     r.turn();
     let e = r.core.started();
     r.events(e);
@@ -2438,7 +2438,7 @@ fn a_file_started_before_the_programs_are_made_costs_no_turns_and_they_are_made_
     // a file at once: none is made before it, some while its overlay is up at rest
     r.key(Key::Down);
     r.key(Key::Down);
-    r.key(Key::Select);
+    r.key(Key::Play);
     r.turn();
     assert_eq!(r.log.borrow().warmed_after, [], "before the file");
     let e = r.core.started();

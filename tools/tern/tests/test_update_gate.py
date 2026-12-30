@@ -505,6 +505,26 @@ class PiScript(unittest.TestCase):
         # copied under a name the initramfs doesn't take until it was checked
         self.assertIn(".part", open(os.path.join(self.d, "log")).read())
 
+    def test_later_copies_and_checks_but_never_reboots(self):
+        rc, out = self.pi("update", "--later", FX.tar)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.seen("copied") and self.seen("moved"), out)
+        self.assertIn("NOT rebooting", out)
+        log = open(os.path.join(self.d, "log")).read()
+        self.assertNotIn("reboot", log)
+        self.assertIn(" -l ", log)
+
+    def test_later_is_refused_by_the_gate_and_by_a_bad_copy_too(self):
+        rc, out = self.pi("update", "--later", FX.tar, STUB_COPY_SHA="0" * 64)
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(self.seen("removed-part"))
+        self.assertFalse(self.seen("moved") or self.seen("rebooted"))
+        tar = FX.make_tar("pi-later-nosha", sidecar=False)
+        os.remove(os.path.join(self.d, "copied"))
+        rc, out = self.pi("update", "--later", tar)
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(self.seen("copied") or self.seen("rebooted"))
+
     def test_gate_command_changes_nothing(self):
         rc, out = self.pi("gate", FX.tar)
         self.assertEqual(rc, 0, out)

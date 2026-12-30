@@ -808,7 +808,7 @@ fn a_frame_ahead_is_not_shown_once_the_plane_is_taken_off() {
     // a file plays: the overlay over it, drawn ahead as it fades away, then the plane off
     p.r.key(Key::Down);
     p.r.key(Key::Down);
-    p.r.key(Key::Select);
+    p.r.key(Key::Play);
     p.r.turn();
     let e = p.r.core.started();
     p.r.events(e);

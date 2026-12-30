@@ -128,7 +128,7 @@ fn nothing_is_near_off_the_rows_under_a_screen_or_while_a_file_plays() {
         r.frame();
     }
     assert!(!r.front.near.is_empty());
-    r.key(Key::Select);
+    r.key(Key::Play);
     r.turn();
     let e = r.core.started();
     r.events(e);

@@ -12,8 +12,8 @@
 //! unwatched, else its first not watched). Down reaches the row, where Left and Right move
 //! and the hero follows the film the focus rests on (after [`HERO_FOLLOWS_AFTER`], as
 //! Movies' does); Up returns to Play, the hero to the collection. OK on a film is OK on a
-//! film anywhere (its hero; a film in progress resumes); the Play key plays it at once, as
-//! on a tile. Back leaves, to where the view was opened.
+//! film anywhere (its hero); the Play key plays it at once, as on a tile. Back leaves, to
+//! where the view was opened.
 
 use std::time::Duration;
 

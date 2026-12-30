@@ -1140,3 +1140,13 @@ second. same applies to the skip intro popup." Then:
    shows text. the bottom frame has shadow everywhere. the feather should be nice and gradual, and the shadow strength can be a
    little stronger than currently." (The drawing: top, a rounded hill from the left edge at about 56% of the height, falling to the
    bottom edge at about 72% of the width, under logo, ratings, synopsis and bubbles; bottom, the whole screen.)
+
+## 2026-12-30 — /team in every session
+
+"make the `/team` command available to any session in any path. make it global to any claude session"
+
+## 2026-12-30 — Movies' Continue opens the hero too; the update without a reboot
+
+Asked whether OK on a film in Movies' Continue should go to the hero first, as TV's does: "yes.
+then build from main and push to the pi but dont reboot it yet as im using it. i will just
+reboot it later to apply the update."

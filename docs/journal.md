@@ -3850,3 +3850,19 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   Fill a frame is a little less than before; the Pi's GPU time isn't measured.
 - **Up next and Skip intro** take OK only after a second on screen (`OFFER_READY`; the card had half a second).
 - Movies' Continue still plays at OK: offered to the user, not asked for.
+
+## 2026-12-30 — /team in every session
+
+- `~/.claude/skills/team` (outside this repository) lists the agents of the project the session
+  is in, then the user's own global ones. It wins over this repository's `.claude/skills/team`,
+  which stays for other checkouts; in Tern both print the same table.
+
+## 2026-12-30 — OK on a film in progress opens its hero; an update without the reboot
+
+- `Home::open_item` no longer plays a film in progress on OK: its hero comes down with Resume
+  lit, from Movies' Continue and Recently added by the slide, from Top rated, the full list, a
+  collection and Explore as those open any film. The user was asked about Continue only; the
+  rest follow so that OK on a film is the same everywhere. The Play key still plays at once.
+- `pi.sh update --later`: the gate and the checked copy, no reboot, the copy held to 5 MB/s
+  (`docs/workflows/build.md`).
+- Checks: `tern-home-ui` 678 passed, the gate's 38, clippy and fmt clean, target-check.

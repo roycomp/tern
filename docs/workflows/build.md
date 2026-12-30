@@ -771,6 +771,11 @@ pre-install gate** ([ADR-0019](../decisions/0019-update-gate.md)):
   is renamed and the box rebooted. Then `pi.sh` waits (15 min, `TERN_UPDATE_TIMEOUT`) for the
   new `VERSION` on SSH and `tern-shell` active, prints `OK` and records the image as
   known-good; else exit 3 (no SSH), 4 (old version answers), 5 (tern-shell not active), 6 (no reboot).
+- `pi.sh update --later <file.tar>` (2026-12-30) does the same up to the rename and stops there:
+  no reboot, for a box in use; it installs at the user's next restart. The copy is held to
+  5 MB/s, since a film may be playing. Nothing waits for that restart or records the image as
+  known-good: check the box after it. Until then the gate refuses another update (`.update/`
+  isn't empty).
 - Tests: `python3 -I -B tools/tern/tests/test_update_gate.py` (about a minute; crafted bad
   images from the newest `.tar` in `target/`: umask 077, no sshd, no connman unit, damaged
   package, changed kernel; and `pi.sh` against a fake `ssh`/`scp`).

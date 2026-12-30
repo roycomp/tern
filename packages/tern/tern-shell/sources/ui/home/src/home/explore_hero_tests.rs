@@ -391,7 +391,7 @@ fn ok_on_a_poster_slides_its_hero_down_from_both_rows_and_halves_once_the_hero_s
             assert_eq!(b.h.focus, tile(row, 2));
         }
     }
-    // a film the library has: its own hero, the same; in progress it plays
+    // a film the library has: its own hero, the same, in progress too
     let own = vec![
         explored(Kind::Films, 100, Some(501)),
         explored(Kind::Films, 101, Some(502)),
@@ -416,5 +416,6 @@ fn ok_on_a_poster_slides_its_hero_down_from_both_rows_and_halves_once_the_hero_s
     b.key(Key::Back);
     b.h.item_answered(&started(films(502, 1), 30).remove(0), b.now);
     b.key(Key::Select);
-    assert!(b.h.playing.is_some() && b.h.detail.is_none());
+    assert!(b.h.playing.is_none());
+    assert!(b.h.detail.as_ref().is_some_and(|d| d.slides && !d.open));
 }

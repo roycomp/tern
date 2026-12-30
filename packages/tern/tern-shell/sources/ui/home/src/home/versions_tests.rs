@@ -89,10 +89,10 @@ fn one_version_plays_at_once_and_two_unfold_from_the_hero_s_play() {
 
 #[test]
 fn a_film_s_screen_unfolds_its_play_and_its_tile_plays_as_before() {
-    // a tile in progress resumes the version played last at once, as it always did
+    // the Play key on a tile in progress resumes the version played last at once
     let mut h = with_film(two_versions());
     assert_eq!(
-        played(&press(&mut h, &[Key::Down, Key::Select])),
+        played(&press(&mut h, &[Key::Down, Key::Play])),
         Some(ItemId(41))
     );
     assert!(h.versions.is_none());

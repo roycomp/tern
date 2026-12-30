@@ -16,6 +16,11 @@
 #                                                          /storage/.update/ and reboot,
 #                                                          which installs it; then wait for
 #                                                          SSH and tern-shell and report
+#   TERN_HOST=<address> tools/tern/pi.sh update --later <file.tar>
+#                                                          the same gate and checked copy, but
+#                                                          no reboot: the box installs it when
+#                                                          the user next restarts it. Copied
+#                                                          slowly: a film may be playing
 #   TERN_HOST=<address> tools/tern/pi.sh forget            forget the Pi's host key (after
 #                                                          a fresh flash changed it)
 #
@@ -65,6 +70,7 @@ poll="${TERN_UPDATE_POLL:-5}"            # seconds between looks at the box
 boot_timeout="${TERN_UPDATE_TIMEOUT:-900}" # seconds to wait for SSH after the reboot
 shell_timeout="${TERN_UPDATE_SHELL_TIMEOUT:-120}" # then for tern-shell to be active
 down_timeout="${TERN_UPDATE_DOWN_TIMEOUT:-180}" # seconds for the box to go down for the reboot
+later_kbits=40000 # --later's copy, in kbit/s: 5 MB/s, so the card's writes don't pile up
 
 # the box's facts, read-only: what the gate compares the update with
 box_facts() {
@@ -129,7 +135,8 @@ gate_run() {
   name="$(basename "${tar}")"
   sha="$(sha256sum "${tar}" | cut -d' ' -f1)"
   # a hidden, not-.tar name until the copy is checked: the initramfs only looks at *.tar
-  scp "${opts[@]}" "${tar}" "root@${TERN_HOST}:/storage/.update/.${name}.part" || {
+  scp "${opts[@]}" ${later:+-l "${later_kbits}"} "${tar}" \
+    "root@${TERN_HOST}:/storage/.update/.${name}.part" || {
     ssh "${opts[@]}" "root@${TERN_HOST}" "rm -f '/storage/.update/.${name}.part'" || true
     echo "pi.sh: the copy failed; the box is as it was" >&2
     exit 1
@@ -145,6 +152,10 @@ gate_run() {
     echo "pi.sh: couldn't put the update in place; not rebooting" >&2
     exit 1
   }
+  if [ -n "${later}" ]; then
+    echo "pi.sh: ${name} copied and checked; NOT rebooting: the Pi installs it at its next restart"
+    return 0
+  fi
   ssh "${opts[@]}" "root@${TERN_HOST}" 'sync; (sleep 2; reboot) >/dev/null 2>&1 </dev/null &'
   echo "pi.sh: ${name} copied and checked; the Pi is rebooting to install it"
   wait_for_box "${work}/candidate" "${facts}" "${name}"
@@ -234,10 +245,15 @@ case "$1" in
   update)
     shift
     force=""
-    if [ "$1" = "--force" ]; then
-      force=1
+    later=""
+    while :; do
+      case "$1" in
+        --force) force=1 ;;
+        --later) later=1 ;;
+        *) break ;;
+      esac
       shift
-    fi
+    done
     gate_run "$1" update
     ;;
   forget)
@@ -245,7 +261,7 @@ case "$1" in
     echo "pi.sh: host key for ${TERN_HOST} forgotten"
     ;;
   *)
-    sed -n '9,14p' "$0" >&2
+    sed -n '9,25p' "$0" >&2
     exit 1
     ;;
 esac

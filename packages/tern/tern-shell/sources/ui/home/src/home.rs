@@ -3347,7 +3347,7 @@ impl Home {
                     // the hero already the title's (it follows the tile the focus rests on)
                     let shown = self.shown().and_then(|c| c.hero) == Some(i.id);
                     // OK on a series of any of TV's rows: its hero, as a film's from Movies'
-                    // Recently added (the user, 2026-12-30); Play plays
+                    // Continue and Recently added (the user, 2026-12-30); Play plays
                     let series = !films && cmd == Cmd::Ok && i.show.is_some();
                     let out = if series {
                         self.open_series_hero(i, now)
@@ -3360,8 +3360,8 @@ impl Home {
                     // frame (the user, 2026-12-19); a title chosen before the hero has
                     // followed it cross-fades, and so does a collection's view (the user,
                     // 2026-12-28)
-                    let recent = films && r.which == lib::Row::RecentlyAdded && col >= r.lead;
-                    if (series || recent)
+                    let first = films && r.which == lib::Row::RecentlyAdded;
+                    if (series || first)
                         && shown
                         && let Some(d) = self.detail.as_mut()
                     {
@@ -3644,9 +3644,8 @@ impl Home {
         }
     }
 
-    /// A library item chosen from Explore: OK on a film's poster as on Movies (its screen,
-    /// or it plays when in progress), on a show's its episodes; the hero's Details, its own
-    /// screen.
+    /// A library item chosen from Explore: OK on a film's poster as on Movies (its
+    /// screen), on a show's its episodes; the hero's Details, its own screen.
     fn open_library(&mut self, item: &lib::Item, open: Open, now: Duration) -> Vec<Action> {
         match (item.kind(), open) {
             (lib::ItemKind::Film, Open::Poster) => self.open_item(item, false, now),
@@ -4044,16 +4043,15 @@ impl Home {
         }
     }
 
-    /// An item chosen: a film opens its own screen, unless it is in progress or `play` (the
-    /// Play key), which play it; anything else plays (a series waiting for its next episode
-    /// says when that comes).
+    /// An item chosen: a film opens its own screen, one in progress too (the user, 2026-12-30;
+    /// it played until then), unless `play` (the Play key), which plays it; anything else plays
+    /// (a series waiting for its next episode says when that comes).
     fn open_item(&mut self, item: &lib::Item, play: bool, now: Duration) -> Vec<Action> {
         // a collection opens its own view; its Play is the core's pick
         if !play && item.collection().is_some() {
             return self.open_collection(item);
         }
-        let in_progress = item.state.resume.is_some() && !item.state.watched;
-        if play || in_progress || item.kind() != lib::ItemKind::Film {
+        if play || item.kind() != lib::ItemKind::Film {
             if self.says_waits(item, now) {
                 return Vec::new();
             }

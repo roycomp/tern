@@ -574,7 +574,7 @@ fn titles_in_the_library_are_not_asked_and_the_answers_kept_are_the_last_ones() 
 
 #[test]
 fn ok_and_play_on_posters_open_and_play_as_on_movies() {
-    // a library film in progress: OK plays it at once, as on Movies; one not: its screen
+    // a library film: OK opens its screen, in progress or not, as on Movies; Play plays it
     let mut h = on_explore(0);
     h.explore_answered(
         ExploreList::Popular,
@@ -590,7 +590,13 @@ fn ok_and_play_on_posters_open_and_play_as_on_movies() {
     h.item_answered(&films[1], NOW);
     press(&mut h, &[Key::Down, Key::Down, Key::Down]);
     assert_eq!(h.focus, tile(0, 0));
-    assert_eq!(played(&press(&mut h, &[Key::Select])), Some(ItemId(2)));
+    assert!(crate::home::tests::only_its_file(&press(
+        &mut h,
+        &[Key::Select]
+    )));
+    assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(2)));
+    press(&mut h, &[Key::Back]);
+    assert_eq!(played(&press(&mut h, &[Key::Play])), Some(ItemId(2)));
     h.playing = None;
     press(&mut h, &[Key::Right]);
     assert!(crate::home::tests::only_its_file(&press(

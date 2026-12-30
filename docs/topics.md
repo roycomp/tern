@@ -119,6 +119,8 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Up next and Skip intro: where credits and intros are, what follows, no mode change between episodes | `journal.md:3790` 2026-12-30 — Up next and Skip intro | [ADR-0022](decisions/0022-up-next-and-skip-intro.md), [design](ui/design.md) | `docs/logs/2026-12-30-image-build.log` |
 | A series in progress in Continue alone; the setup wizard on one pane; shelves at rest under a file | `journal.md:3825` 2026-12-30 — A series once on TV | [design](ui/design.md) | |
 | TV's OK opens the series' hero; a whole series' words and Play; posters without captions; the hero's shade; the popups' second | `journal.md:3839` 2026-12-30 — The TV view as the films' view | [design](ui/design.md), [ADR-0022](decisions/0022-up-next-and-skip-intro.md) | |
+| /team in every session: the global copy | `journal.md:3854` 2026-12-30 — /team in every session | — | — |
+| OK on a film in progress opens its hero; `pi.sh update --later` | `journal.md:3860` 2026-12-30 — OK on a film in progress | — | — |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

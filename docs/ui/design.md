@@ -1510,7 +1510,8 @@ Movies' for a film of the library and, with Request in Play's place, for a title
 
 - Selecting a film opens its own screen, not playback: the hero's look (logo, facts,
   overview) at the top over its fanart, with Play and Options, its information under
-  it. A film in progress plays at once when selected, as before.
+  it. One in progress too, with Resume lit (the user, 2026-12-30, of Movies' Continue, as
+  TV's; it played at once until then), wherever its tile is; the Play key on a tile plays.
 - Options: mark watched/unwatched; choose the poster and fanart; remove from Tern's
   library. Removing is Tern-side only (nothing on the source is ever written or deleted)
   and does not outlast a library update: a title still on the source comes back.
@@ -1667,7 +1668,7 @@ replacing a slide up from below the frame the same day: "when a movie is selecte
 poster row off the bottom of the screen, and in sync, slide the hero view down ... it should
 be identical to the up press, except the poster row should slide down off screen, and the
 top menu bars/bubble should fade out"): with the focus on a film of Movies' Recently added
-(one of its own, not what is in progress, which resumes) the hero is already that film's (it
+(or, since 2026-12-30, of Continue beside it, which resumed until then) the hero is already that film's (it
 follows the tile the focus rests on). OK opens the film's hero by moving what is on screen:
 the hero's cluster comes down to the hero's place on Up's own springs (`View::peek` to
 `ROWS_PEEK`, `View::page` to the top, held there while the film's hero shows), the rows go
@@ -1740,8 +1741,8 @@ in place of (`tern-api`'s "Versions and collections"); the UI shows them. As bui
     function of how far open it is, so the fold is the unfolding's frames in reverse order
     (a test: `layout::versions`, the close mirroring the opening to a thousandth, the glass
     where the opening had it at the same openness). Nothing else takes a key while it shows.
-  - One version: Play plays at once, as before. **A tile** (OK on a film in progress, or
-    the Play key on any film's tile) still plays at once: the version played last, from its
+  - One version: Play plays at once, as before. **A tile** (the Play
+    key on it) still plays at once: the version played last, from its
     place; the list is only ever unfolded from a Play button (the brief's choice, kept).
   - A film of several versions is the film, not a version: its tile and hero say its name
     without the edition of the version standing for it. A film's screen keeps the version

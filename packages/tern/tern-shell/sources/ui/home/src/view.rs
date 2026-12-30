@@ -558,9 +558,9 @@ impl TitleScreen {
         }
     }
 
-    /// Whether its hero slides in and out: a film's opened from Movies' Recently added, a
-    /// series' from a tile of TV's, a film's or a title's not in the library from an Explore
-    /// poster.
+    /// Whether its hero slides in and out: a film's opened from Movies' Continue or Recently
+    /// added, a series' from a tile of TV's, a film's or a title's not in the library from an
+    /// Explore poster.
     pub fn slides(&self) -> bool {
         match self {
             TitleScreen::Film(d) => d.slides,

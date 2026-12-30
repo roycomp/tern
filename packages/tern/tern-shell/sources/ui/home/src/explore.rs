@@ -156,7 +156,7 @@ impl Half {
 /// What OK asked of a title the library has, before the core said what it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
-    /// OK on its poster: a film's screen (or it plays, in progress), a show's episodes.
+    /// OK on its poster: a film's screen, a show's episodes.
     Poster,
     /// The hero's Details: a film's screen, a show's own.
     Details,

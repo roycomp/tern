@@ -359,22 +359,6 @@ fn ok_on_a_tile_opens_its_screen_which_plays_it_and_back_stops_and_returns() {
         vec![Action::Library(LibraryRequest::Remove { item: ItemId(2) })]
     );
     assert!(h.detail.is_none() && h.toast.is_some());
-    // OK on a film in progress plays at once
-    let mut h = Home::new();
-    stock(
-        &mut h,
-        Kind::Films,
-        started(films(3, 1), 40),
-        films(1, 10),
-        None,
-    );
-    press(&mut h, &[Key::Down]);
-    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
-    let a = press(&mut h, &[Key::Select]);
-    assert_eq!(
-        (played(&a).map(|p| p.1), h.detail.is_none()),
-        (Some(ItemId(3)), true)
-    );
     let mut h = home_with(10, 0);
     press(&mut h, &[Key::Down, Key::Right]);
     let focus = h.focus;
@@ -1647,6 +1631,53 @@ fn the_hero_s_play_says_resume_for_a_film_in_progress_and_plays_it() {
     let mut h = home_with(1, 0);
     h.focus = Focus::Hero(HeroButton::Play);
     assert_eq!(h.hero_play().map(|(w, _)| w), Some(PLAY));
+}
+
+/// OK on a film in progress, in Continue or among the recently added, brings its hero down
+/// with Resume lit (the user, 2026-12-30); the Play key on its tile resumes it at once.
+#[test]
+fn ok_on_a_film_in_progress_brings_its_hero_down_and_play_resumes_it() {
+    let movies = || {
+        let mut h = Home::new();
+        let mut recent = films(1, 10);
+        recent[4] = started(films(5, 1), 40).remove(0);
+        stock(&mut h, Kind::Films, vec![recent[4].clone()], recent, None);
+        h
+    };
+    let lead = movies().content[0].rows[0].lead;
+    assert_eq!(lead, 1);
+    for col in [0, lead + 4] {
+        for followed in [true, false] {
+            let mut h = movies();
+            let at = Focus::Row { row: 0, col };
+            h.focus = at;
+            if followed {
+                h.tick(NOW);
+                h.tick(NOW + HERO_FOLLOWS_AFTER);
+            } else {
+                // the hero still another's
+                h.content[0].hero = Some(ItemId(1));
+            }
+            assert!(only_its_file(&press(&mut h, &[Key::Select])), "{at:?}");
+            assert!(h.playing.is_none());
+            let d = h.detail.as_ref().expect("the film's hero");
+            assert_eq!((d.item.id, d.open), (ItemId(5), false));
+            assert_eq!(d.slides, followed, "{at:?}");
+            assert_eq!(h.play_of(&d.item).0, RESUME);
+            assert_eq!(h.lit_button(), Some(HeroButton::Play));
+            // Back: the tile it was opened from
+            assert!(press(&mut h, &[Key::Back]).is_empty());
+            assert!(h.detail.is_none());
+            assert_eq!(h.focus, at);
+            // OK twice resumes it
+            let out = press(&mut h, &[Key::Select, Key::Select]);
+            assert_eq!(played_item(&out), Some(ItemId(5)));
+        }
+        let mut h = movies();
+        h.focus = Focus::Row { row: 0, col };
+        assert_eq!(played_item(&press(&mut h, &[Key::Play])), Some(ItemId(5)));
+        assert!(h.detail.is_none());
+    }
 }
 
 #[test]
