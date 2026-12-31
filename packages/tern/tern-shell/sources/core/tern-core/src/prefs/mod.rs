@@ -1177,6 +1177,12 @@ pub struct Prefs {
     ui_outcome: Option<UiModeOutcome>,
 }
 
+/// Whether the store's `key` is what the box is or what it learnt, not what the user set:
+/// [`SETUP_DONE`], and what is kept of the TV's detection.
+pub fn of_the_box(key: &str) -> bool {
+    key == SETUP_DONE || key.starts_with("cache.")
+}
+
 /// Every variable a setting can be fixed by.
 pub fn variables() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = DEFS.iter().filter_map(|d| d.env).collect();
@@ -1549,6 +1555,28 @@ impl Prefs {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// What a backup keeps of the store (docs/decisions/0023-weekly-backup.md): all but what
+    /// the box is or learnt of the TV ([`of_the_box`]).
+    pub fn store_to_back_up(&self) -> Store {
+        let mut kept = self.store.clone();
+        for (key, _) in self.store.entries().filter(|(k, _)| of_the_box(k)) {
+            kept.remove(key);
+        }
+        kept
+    }
+
+    /// These settings with a backup's store in place of theirs: one it doesn't name is back at
+    /// its default. What the box is or learnt stays as it is, whatever the backup says.
+    pub fn restored(&self, backup: Store) -> Prefs {
+        let mut next = self.clone();
+        next.store = backup;
+        next.store = next.store_to_back_up();
+        for (key, value) in self.store.entries().filter(|(k, _)| of_the_box(k)) {
+            next.store.set(key, value);
+        }
+        next
     }
 
     // --- values ---

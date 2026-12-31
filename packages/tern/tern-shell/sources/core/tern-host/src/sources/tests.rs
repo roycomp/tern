@@ -29,15 +29,22 @@ impl Files {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
         std::fs::write(dir.join("sources.conf"), conf).expect("written");
-        let keeper = SourcesKeeper::new(SourcesConfig {
+        let files = Files(dir);
+        let keeper = SourcesKeeper::new(files.config(root));
+        (files, keeper)
+    }
+
+    /// Where they are, the sources' folders under `root`.
+    pub(crate) fn config(&self, root: &str) -> SourcesConfig {
+        let dir = &self.0;
+        SourcesConfig {
             conf: dir.join("sources.conf"),
             seed: dir.join("seed.conf"),
             secrets: dir.join("sources.secrets"),
             errors: dir.join("errors"),
             mountinfo: dir.join("mountinfo"),
             root: PathBuf::from(root),
-        });
-        (Files(dir), keeper)
+        }
     }
 
     /// The box's list now.
@@ -740,4 +747,42 @@ fn the_sources_folders_are_the_effective_list_s() {
     );
     s.put("config/tern-sources.conf", "[a]\ntype=nfs\0\n");
     assert!(s.keeper.cfg.folders().is_err());
+}
+
+/// A backup's list and passwords come back byte for byte, the folders of the sources gone with
+/// it said; when one can't be written the other is as it was; no password is said.
+#[test]
+fn a_backup_s_sources_replace_today_s_or_change_nothing() {
+    let mut s = Scratch::new(line!());
+    assert_eq!(s.keeper.cfg.own(), Ok(None), "none of the box's own yet");
+    let old = OwnSources {
+        list: "# mine\n[films]\nurl = smb://nas.example/films\nusername = v\n".into(),
+        secrets: format!("[films]\npassword = {PASSWORD}\n"),
+    };
+    let now = "[tv]\nurl = nfs://nas.example/tv\n";
+    s.put("config/tern-sources.conf", now);
+    let gone = s.keeper.restore(&old).expect("restored");
+    assert_eq!(gone, [PathBuf::from("/storage/network/tv")]);
+    assert_eq!(s.keeper.cfg.own(), Ok(Some(old.clone())));
+    let mode = |file: &str| {
+        let meta = std::fs::metadata(s.dir.join(file)).expect("there");
+        meta.permissions().mode() & 0o777
+    };
+    assert_eq!(mode("config/tern-sources.secrets"), 0o600);
+    assert_eq!(s.keeper.restore(&old), Ok(Vec::new()), "the same again");
+    // the list can't be written: a folder where it is written first
+    s.put("config/tern-sources.conf", now);
+    s.put("config/tern-sources.secrets", "");
+    std::fs::create_dir_all(s.dir.join("config/tern-sources.conf.tmp/deep")).expect("a folder");
+    assert!(matches!(
+        s.keeper.restore(&old),
+        Err(SourcesError::Failed(_))
+    ));
+    assert_eq!(s.read("config/tern-sources.conf").as_deref(), Some(now));
+    assert_eq!(
+        s.read("config/tern-sources.secrets").unwrap_or_default(),
+        ""
+    );
+    let said = SAID.with(|said| said.borrow().join("\n"));
+    assert!(!said.contains("Invented") && !format!("{old:?}").contains("Invented"));
 }

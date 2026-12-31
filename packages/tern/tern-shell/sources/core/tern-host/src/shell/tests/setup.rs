@@ -377,7 +377,7 @@ fn a_kept_arr_key_is_cleared_when_the_phone_or_settings_moves_the_address() {
 }
 
 #[test]
-fn finish_and_again_switch_setup_done_in_the_store() {
+fn finish_switches_setup_done_on_in_the_store() {
     let mut r = Rig::new(Options::default());
     r.ask(SetupRequest::Finish { id: SetupId(1) });
     r.until("setup.done kept", |r| {
@@ -398,14 +398,6 @@ fn finish_and_again_switch_setup_done_in_the_store() {
         r.ui_settings().get("setup.done").map(|s| s.value.clone()),
         Some(Value::Switch(true))
     );
-    r.ask(SetupRequest::Again { id: SetupId(2) });
-    r.until("setup.done off", |r| {
-        r.saved
-            .lock()
-            .expect("saved")
-            .last()
-            .is_some_and(|t| t.lines().any(|l| l == "setup.done=off"))
-    });
 }
 
 #[test]

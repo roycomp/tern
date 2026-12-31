@@ -2532,3 +2532,44 @@ fn the_first_start_of_this_version_says_whether_the_box_is_set_up() {
     assert!(!image.first_start(false));
     assert!(image.describe().find("setup.done").is_none());
 }
+
+/// A backup's store in place of today's: what it names as it was, what it doesn't at its
+/// default, what the box is and learnt as it is now.
+#[test]
+fn a_restored_store_is_the_backup_s_but_for_the_box_s_own() {
+    let store = |text: &str| Store::parse(text.as_bytes()).0;
+    let prefs =
+        |text: &str| Prefs::new(Settings::default(), &|_| None, Store::new(), store(text)).0;
+    let then = prefs(
+        "# by hand\naudio.dts=on\nsetup.done=on\ncache.sink=old\nsome.future=1\nlibrary.tmdb_key=k\n",
+    );
+    let kept = then.store_to_back_up();
+    assert_eq!(
+        kept.to_text(),
+        "# by hand\naudio.dts=on\nsome.future=1\nlibrary.tmdb_key=k\n"
+    );
+    let now = prefs("audio.dts=off\naudio.ac3=off\nsetup.done=off\ncache.sink=new\ncache.hdr=pq\n");
+    // one written by hand can't say what the box is either
+    let mut backup = kept.clone();
+    backup.set("setup.done", "on");
+    backup.set("cache.audio", "ac3");
+    let after = now.restored(backup);
+    assert_eq!(
+        after.store_text(),
+        format!(
+            "{}setup.done=off\ncache.sink=new\ncache.hdr=pq\n",
+            kept.to_text()
+        )
+    );
+    assert_eq!(after.store_to_back_up(), kept);
+    assert_eq!(after.store().get("audio.dts"), Some("on"));
+    assert!(!after.setup_done());
+    assert_eq!(after.store().get("audio.ac3"), None, "its default");
+    // detect.rs's names are all of the box
+    assert!(
+        ["cache.modes", "cache.channels", SETUP_DONE]
+            .into_iter()
+            .all(of_the_box)
+    );
+    assert!(!of_the_box("video.auto"));
+}

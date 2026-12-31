@@ -236,6 +236,10 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                 | RowId::ArrState(_)
                 | RowId::Hook(_)
                 | RowId::SetupWizard
+                | RowId::Backup(_)
+                | RowId::NoBackup
+                | RowId::BackupPart(_)
+                | RowId::BackupRestore
                 | RowId::Ssh
                 | RowId::SshPassword
                 | RowId::WireGuard

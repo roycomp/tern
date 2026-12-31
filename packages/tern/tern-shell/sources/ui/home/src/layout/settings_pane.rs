@@ -972,6 +972,7 @@ pub fn contents(
     let chosen_at = scope.map_or(s.section, |sc| sc.part.index());
     if let Some(name) = scope
         .map(|sc| sc.part.name().to_string())
+        .or_else(|| s.backup.title())
         .or_else(|| sections.get(s.section).map(|sec| sec.name.clone()))
     {
         fitted(

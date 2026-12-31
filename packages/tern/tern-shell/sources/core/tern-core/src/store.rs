@@ -42,6 +42,10 @@
 //! sources' list and their passwords, ADR-0014): the temporary file made with them and set
 //! to them (`fchmod`) before the rename.
 //!
+//! [`save_checked`] is `save_with_mode` for the weekly backup (ADR-0023): the temporary file is
+//! read back from the card, past the kernel's cache, and renamed only once it holds what was
+//! to be written. [`make_private_dir`] makes its folder, [`read_whole`] reads it.
+//!
 //! The write guard (`tests/no_writes.rs`) allows these calls here and nowhere else.
 
 use std::collections::HashMap;
@@ -279,13 +283,7 @@ pub fn load(path: &Path) -> (Store, Option<String>) {
             Some(format!("{}: {why}; the defaults apply", path.display())),
         )
     };
-    // read-only; O_NOFOLLOW: a link is not followed (ELOOP); O_NONBLOCK: a FIFO doesn't
-    // hold the open (a regular file's reads ignore it)
-    let file = std::fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path);
-    let file = match file {
+    let file = match open_to_read(path, 0) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (Store::new(), None),
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
@@ -310,6 +308,38 @@ pub fn load(path: &Path) -> (Store, Option<String>) {
     }
     let (store, warning) = Store::parse(&bytes);
     (store, warning.map(|w| format!("{}: {w}", path.display())))
+}
+
+/// `path` opened to be read, with `flags` too: O_NOFOLLOW, a link is not followed (ELOOP);
+/// O_NONBLOCK, a FIFO doesn't hold the open (a regular file's reads ignore it).
+fn open_to_read(path: &Path, flags: libc::c_int) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | flags)
+        .open(path)
+}
+
+/// The whole of the file `path` on the box's own storage, of `max` bytes at most: a regular
+/// file only, not through a symbolic link. For a file larger than the settings may be (a
+/// backup). A file that is larger, or no regular one, is `InvalidData`.
+pub fn read_whole(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    let file = open_to_read(path, 0)?;
+    let refused = |why| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+    let about = file.metadata()?;
+    if !about.is_file() {
+        return refused("not a regular file");
+    }
+    let Ok(len) = usize::try_from(about.len()) else {
+        return refused("too large");
+    };
+    if len > max {
+        return refused("too large");
+    }
+    // room for all of it at once: what is read may be a secret, and a buffer that grows
+    // leaves copies of it behind
+    let mut bytes = Vec::with_capacity(len + 1);
+    file.take(len as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Whether [`save`] may write `path`: absolute, no `..`, and not under
@@ -344,7 +374,7 @@ pub fn save(path: &Path, text: &str) -> io::Result<()> {
 /// Writes `bytes` to `path` as [`save`] writes a store, with the same checks: for the
 /// library's picture cache (`tern-library`'s `pictures`), on the box's own card.
 pub fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    save_in(path, bytes, None)
+    save_in(path, bytes, None, false)
 }
 
 /// Writes `bytes` to `path` as [`save_bytes`] does, the file's permission bits `mode`
@@ -353,10 +383,19 @@ pub fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// media sources' list (0644: the root helper reads it) and their passwords (0600), on the
 /// box's own storage (docs/decisions/0014-media-sources-in-settings.md).
 pub fn save_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    save_in(path, bytes, Some(mode & 0o777))
+    save_in(path, bytes, Some(mode & 0o777), false)
 }
 
-fn save_in(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+/// Writes `bytes` to `path` as [`save_with_mode`] does, and before the rename reads the
+/// temporary file back and compares it: a file that reads back otherwise is removed, and
+/// `path` stays as it was (`InvalidData`). It is read past the kernel's cache (`O_DIRECT`),
+/// so from the card, where the file system can; the card's own cache can't be passed. For
+/// the weekly backup, on a card known to give wrong data (ADR-0023).
+pub fn save_checked(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    save_in(path, bytes, Some(mode & 0o777), true)
+}
+
+fn save_in(path: &Path, bytes: &[u8], mode: Option<u32>, check: bool) -> io::Result<()> {
     if !writable_path(path) {
         return Err(refuse(path, "a relative path or one under the shares"));
     }
@@ -367,7 +406,7 @@ fn save_in(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
         io::ErrorKind::PermissionDenied => e,
         _ => io::Error::new(e.kind(), format!("{}: {e}", dir.display())),
     })?;
-    write_in(&held, name, bytes, mode).map_err(|e| match e.kind() {
+    write_in(&held, name, bytes, mode, check).map_err(|e| match e.kind() {
         io::ErrorKind::PermissionDenied => e,
         _ => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
     })
@@ -381,6 +420,15 @@ pub fn make_dir(dir: &Path) -> io::Result<()> {
         return Err(refuse(dir, "a relative path or one under the shares"));
     }
     hold_dir(dir).map(drop)
+}
+
+/// [`make_dir`], and only the program's own user may look into it (0700, whatever it was): for
+/// the backups, which hold keys and passwords.
+pub fn make_private_dir(dir: &Path) -> io::Result<()> {
+    if !writable_path(dir) {
+        return Err(refuse(dir, "a relative path or one under the shares"));
+    }
+    hold_dir(dir)?.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
 }
 
 /// Removes the file `path` on the box's own storage (a picture the cache drops), with
@@ -515,9 +563,54 @@ fn hold_dir(dir: &Path) -> io::Result<File> {
     Ok(held)
 }
 
-/// The store `name` written inside the directory `held`: the temporary file, its flush, the
-/// rename, the directory's flush.
-fn write_in(held: &File, name: &OsStr, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+/// Whether the file `path` holds exactly `bytes`, read past the kernel's cache where the file
+/// system can (`O_DIRECT`, which wants the buffer, the place in the file and the length to be
+/// whole blocks).
+fn holds(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    const BLOCK: usize = 4096;
+    let direct = match open_to_read(path, libc::O_DIRECT) {
+        Ok(file) => file,
+        // the file system has no such reads
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+            return Ok(read_whole(path, bytes.len())? == bytes);
+        }
+        Err(e) => return Err(e),
+    };
+    if direct.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let whole = bytes.len().next_multiple_of(BLOCK);
+    let mut room = vec![0u8; whole + BLOCK];
+    let from = room.as_ptr().align_offset(BLOCK);
+    let Some(room) = room.get_mut(from..from.saturating_add(whole)) else {
+        return Ok(read_whole(path, bytes.len())? == bytes);
+    };
+    let mut read = 0;
+    // the last read is of a part of a block, which only the file's end gives
+    while read < bytes.len() && read % BLOCK == 0 {
+        match (&direct).read(&mut room[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let same = read == bytes.len() && room[..read] == *bytes;
+    // it may be a secret's copy
+    room.fill(0);
+    std::hint::black_box(&room);
+    Ok(same)
+}
+
+/// The store `name` written inside the directory `held`: the temporary file, its flush, with
+/// `check` its reading back, the rename, the directory's flush.
+fn write_in(
+    held: &File,
+    name: &OsStr,
+    bytes: &[u8],
+    mode: Option<u32>,
+    check: bool,
+) -> io::Result<()> {
     let target = inside(held, name);
     let mut tmp_name = name.to_os_string();
     tmp_name.push(".tmp");
@@ -553,6 +646,13 @@ fn write_in(held: &File, name: &OsStr, bytes: &[u8], mode: Option<u32>) -> io::R
         }
         file.write_all(bytes)?;
         file.sync_all()?;
+    }
+    if check && !matches!(holds(&tmp, bytes), Ok(true)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file doesn't read back as it was written",
+        ));
     }
     std::fs::rename(&tmp, &target)?;
     // the rename itself reaches the card with the directory
@@ -809,7 +909,7 @@ mod tests {
         let moved = dir.join("moved");
         std::fs::rename(&store_dir, &moved).expect("moved");
         symlink(&elsewhere, &store_dir).expect("link");
-        write_in(&held, OsStr::new("settings.conf"), b"a=1\n", None).expect("written");
+        write_in(&held, OsStr::new("settings.conf"), b"a=1\n", None, false).expect("written");
         assert_eq!(std::fs::read_dir(&elsewhere).expect("list").count(), 0);
         assert_eq!(
             std::fs::read_to_string(moved.join("settings.conf")).expect("store"),
@@ -945,5 +1045,42 @@ mod tests {
         assert!(remove(&dir.join("link").join("keep")).is_err());
         assert!(real.join("keep").exists());
         std::fs::remove_dir_all(&dir).expect("cleaned up");
+    }
+
+    #[test]
+    fn a_checked_save_reads_back_and_a_whole_read_has_a_cap() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch(line!()).join("private");
+        make_private_dir(&dir).expect("made");
+        let mode = |p: &Path| std::fs::metadata(p).expect("there").permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).expect("widened");
+        make_private_dir(&dir).expect("narrowed again");
+        assert_eq!(mode(&dir), 0o700);
+        let path = dir.join("backup.txt");
+        for len in [0, 1, 4095, 4096, 4097, 8192, 700_001] {
+            let bytes: Vec<u8> = (0..len as u32).map(|i| (i * 31 % 251) as u8).collect();
+            save_checked(&path, &bytes, 0o600).expect("saved");
+            assert_eq!(mode(&path), 0o600);
+            assert!(read_whole(&path, len).expect("read") == bytes, "{len}");
+            assert!(holds(&path, &bytes).expect("compared"));
+            if len > 0 {
+                let e = read_whole(&path, len - 1).expect_err("over the cap");
+                assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+                let mut other = bytes.clone();
+                other[len - 1] ^= 1;
+                assert!(!holds(&path, &other).expect("compared"), "{len}");
+                assert!(!holds(&path, &bytes[..len - 1]).expect("compared"), "{len}");
+            }
+        }
+        let names: Vec<_> = std::fs::read_dir(&dir).expect("listed").flatten().collect();
+        assert_eq!(names.len(), 1, "no temporary file left");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&path, &link).expect("a link");
+        assert!(read_whole(&link, usize::MAX).is_err(), "not through a link");
+        assert!(read_whole(&dir, usize::MAX).is_err(), "a folder is no file");
+        assert!(save_checked(&link, b"x", 0o600).is_err());
+        assert!(make_private_dir(Path::new("/storage/network/x")).is_err());
+        let _ = std::fs::remove_dir_all(dir.parent().expect("the scratch dir"));
     }
 }

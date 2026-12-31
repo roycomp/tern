@@ -75,7 +75,7 @@ mod pictures;
 pub(crate) mod probe;
 pub(crate) mod recorder;
 pub(crate) mod region;
-mod requested;
+pub(crate) mod requested;
 mod runtimes;
 mod scanner;
 mod search;
@@ -290,8 +290,11 @@ enum Job {
         item: ItemId,
     },
     /// A media source removed (ADR-0014): its place's titles go at once, Tern-side only
-    /// ([`LibraryHost::forget_place`]).
-    ForgetPlace(PathBuf),
+    /// ([`LibraryHost::forget_place`]); `keep`: what the user left there waits for it.
+    ForgetPlace {
+        root: PathBuf,
+        keep: bool,
+    },
 }
 
 /// What the loop and the scanner share: a scan asked for, a file playing, the end.
@@ -301,6 +304,8 @@ struct Wish {
     requested: bool,
     /// A round of every place runs (a `Scan` meanwhile is that round).
     full_round: bool,
+    /// A round runs, of every place or of those due.
+    scanning: bool,
     playing: bool,
     stop: bool,
     /// The places the last scan of each couldn't list (a share offline), for the media
@@ -362,6 +367,86 @@ impl Shared {
     }
 }
 
+/// The backups' way to the library (`crate::backup`), on their own thread.
+pub(crate) struct Hold {
+    path: PathBuf,
+    /// Says once that the worker has opened the store (repaired it first, if asked), and
+    /// whether it could.
+    pub(crate) ready: mpsc::Receiver<bool>,
+    /// The titles asked for.
+    pub(crate) asked: Arc<requested::Requested>,
+    shared: Arc<Shared>,
+    fetch: Arc<fetcher::FetchShared>,
+    notify: Notify,
+}
+
+impl Hold {
+    /// Whether neither a file plays nor a scan runs.
+    pub(crate) fn quiet(&self) -> bool {
+        let wish = self.shared.lock();
+        !(wish.playing || wish.scanning || wish.requested)
+    }
+
+    /// The store, once [`Hold::ready`] has said it is open.
+    pub(crate) fn open(&self) -> tern_library::store::Result<tern_library::store::Library> {
+        tern_library::store::Library::open(&self.path)
+    }
+
+    /// The marks or the choices were restored: every row and list said to have changed, and
+    /// what is to be fetched fetched.
+    pub(crate) fn restored(&self, rescan: bool) {
+        for kind in [
+            tern_api::library::Kind::Films,
+            tern_api::library::Kind::Shows,
+        ] {
+            let rows = tern_api::library::Row::ALL
+                .into_iter()
+                .map(|row| LibraryEvent::RowChanged { row, kind });
+            for event in rows.chain([LibraryEvent::ListChanged { kind }]) {
+                (self.notify)(LibraryNote::Event(event, Vec::new()));
+            }
+        }
+        self.fetch.kick();
+        if rescan {
+            self.shared.set(|w| w.requested = true);
+        }
+    }
+}
+
+#[cfg(test)]
+impl Hold {
+    /// One over the store at `path` with no library's threads, the titles asked for beside it:
+    /// for the backups' tests.
+    pub(crate) fn alone(path: &Path, notify: Notify) -> Hold {
+        let shared = Shared {
+            wish: Mutex::default(),
+            changed: Condvar::new(),
+        };
+        Hold {
+            path: path.to_path_buf(),
+            ready: mpsc::channel().1,
+            asked: Arc::new(requested::Requested::new(
+                path.with_file_name(requested::REQUESTED_NAME),
+            )),
+            shared: Arc::new(shared),
+            fetch: Arc::default(),
+            notify,
+        }
+    }
+
+    pub(crate) fn set_busy(&self, playing: bool, scanning: bool) {
+        self.shared.set(|w| {
+            w.playing = playing;
+            w.scanning = scanning;
+        });
+    }
+
+    /// Whether a scan was asked for.
+    pub(crate) fn scan_asked(&self) -> bool {
+        self.shared.lock().requested
+    }
+}
+
 /// The library's threads, and the loop's way to them. Dropped: the worker carries out
 /// what waits (the last records among it) and ends, joined; the scanner stops between two
 /// folders, joined; either is left after a while if a share holds it in the kernel.
@@ -383,6 +468,7 @@ pub(crate) struct LibraryHost {
     arr: Arc<arr::ArrShared>,
     /// Explore's country worked out from these when it is automatic.
     zone: region::ZoneFiles,
+    hold: Option<Hold>,
 }
 
 impl LibraryHost {
@@ -397,6 +483,7 @@ impl LibraryHost {
         let (search_ready_tx, search_ready_rx) = mpsc::channel::<bool>();
         let (told_ready_tx, told_ready_rx) = mpsc::channel::<bool>();
         let (arr_ready_tx, arr_ready_rx) = mpsc::channel::<bool>();
+        let (hold_ready_tx, hold_ready_rx) = mpsc::channel::<bool>();
         let shared = Arc::new(Shared::default());
         let fetch = Arc::new(fetcher::FetchShared::default());
         let introdb = tern_library::introdb::Kept::new(cfg.introdb.clone());
@@ -422,6 +509,7 @@ impl LibraryHost {
                     search_ready_tx,
                     arr_ready_tx,
                     told_ready_tx,
+                    hold_ready_tx,
                 ],
             )
         })?;
@@ -441,11 +529,20 @@ impl LibraryHost {
             search: Arc::new(search::SearchShared::default()),
             arr: Arc::new(arr::ArrShared::default()),
             zone: cfg.zone.clone(),
+            hold: None,
         };
         let cache = Cache::new(cfg.pictures.clone());
         let asked = Arc::new(requested::Requested::new(
             cfg.hook.state.with_file_name(requested::REQUESTED_NAME),
         ));
+        host.hold = Some(Hold {
+            path: cfg.path.clone(),
+            ready: hold_ready_rx,
+            asked: asked.clone(),
+            shared: shared.clone(),
+            fetch: fetch.clone(),
+            notify: notify.clone(),
+        });
         let arrivals = Arc::new(arrivals::Arrivals::new(
             asked.clone(),
             cfg.wall.clone(),
@@ -551,6 +648,11 @@ impl LibraryHost {
         Ok(host)
     }
 
+    /// The backups' way to it, given once.
+    pub(crate) fn hold(&mut self) -> Option<Hold> {
+        self.hold.take()
+    }
+
     /// A UI's library request for the worker (not `Scan`, which is the scanner's:
     /// [`LibraryHost::scan`]; nor `Picture`, `Search` and the requests to Radarr and Sonarr
     /// (`RequestTitle`, `RequestSeasons`, `ArrStatus`, `ArrHook…`, `ArrTitleState`,
@@ -644,14 +746,15 @@ impl LibraryHost {
     /// UI's request: the sources keeper asks it after the list was written. A scan of the
     /// place in progress is told first, so it stops and writes nothing more (its writes check
     /// in their transaction, so none lands after the worker's removal). `Busy` when the
-    /// worker's queue is full.
-    pub(crate) fn forget_place(&self, root: PathBuf) -> Result<(), LibraryError> {
+    /// worker's queue is full. `keep`: the user's state and choices of its files wait for them
+    /// (`Library::forget_place_keeping`), as a restore of the sources only changes the sources.
+    pub(crate) fn forget_place(&self, root: PathBuf, keep: bool) -> Result<(), LibraryError> {
         self.shared.set(|w| {
             w.offline.retain(|p| !p.starts_with(&root));
             w.forgotten.insert(root.clone());
             w.forgets += 1;
         });
-        self.send(Job::ForgetPlace(root))
+        self.send(Job::ForgetPlace { root, keep })
     }
 
     /// The places whose last scan found them offline.

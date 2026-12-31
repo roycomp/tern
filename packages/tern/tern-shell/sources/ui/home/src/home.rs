@@ -659,6 +659,8 @@ pub enum Action {
     /// A setup request, as it goes to the core (the wizard's, Settings' SSH, WireGuard and
     /// "Setup wizard"); never logged with its password.
     Setup(tern_api::setup::SetupRequest),
+    /// A backups' request, as it goes to the core (Settings' Backup).
+    Backup(tern_api::backup::BackupRequest),
 }
 
 /// What was asked removed from the library: items (a film, a show's item, an episode), or a
@@ -1340,6 +1342,7 @@ impl Home {
     /// enough to be read.
     pub fn store_repaired(&mut self, repair: Option<lib::StoreRepair>, now: Duration) {
         self.settings.store = StoreCheck::default();
+        self.settings.backup.after_repair(store::restorable(repair));
         self.toast_for(&store::repaired(repair), REPAIRED_FOR, now);
     }
 
@@ -2223,6 +2226,7 @@ impl Home {
             out.push(Action::Sources(r));
         }
         out.extend(self.setup_tick(now, &mut changed));
+        out.extend(self.backup_tick(now, &mut changed));
         // Radarr's and Sonarr's states the same, while Requests shows
         let open = self.overlay == Some(Overlay::Settings) && self.settings.on_requests();
         let setup = crate::requests::setup(&self.settings.snap);
@@ -2819,7 +2823,9 @@ impl Home {
             self.focus = Focus::Bar(Item::Settings);
         }
         if out.wizard {
-            return self.wizard_again();
+            // (`setup.done` stays as it is: left early, it doesn't come back at the next start)
+            self.open_wizard(true);
+            return Vec::new();
         }
         if let Some(ask) = out.setup {
             return vec![self.ssh_ask(ask)];
@@ -2842,6 +2848,9 @@ impl Home {
         }
         if let Some(r) = out.store {
             return vec![Action::Library(r)];
+        }
+        if let Some(r) = out.backup {
+            return vec![Action::Backup(r)];
         }
         if let Some((arr, ask)) = out.hook {
             return vec![Action::Hook(arr, ask)];
@@ -4454,6 +4463,7 @@ impl Home {
     }
 }
 
+mod backup;
 mod bars;
 mod setup;
 pub use setup::wants_wizard;

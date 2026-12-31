@@ -19,11 +19,12 @@
 //! wake-up pipe; `power` the reboot and the power-off a UI asks for (`systemctl`); `lister`
 //! the threads that list folders (`tern_core::browse`) with a deadline; `settings` the
 //! settings' keeper (the core holds the settings: a UI asks for changes and is
-//! told of them); `persist` the settings store's writer thread; `panic_guard` what a panic
-//! does to the display. The front end is the binary's choice (`tern_api::ui::Ui`): this crate
+//! told of them); `persist` the settings store's writer thread; `backup` the weekly backup and
+//! its restore in parts; `panic_guard` what a panic does to the display. The front end is the binary's choice (`tern_api::ui::Ui`): this crate
 //! depends on none.
 
 mod api;
+mod backup;
 mod front;
 mod helper;
 mod host_header;
@@ -236,6 +237,7 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         tv: session::TvPolicy::default(),
         front: front::FrontConfig::default(),
         power: Some(power::systemctl()),
+        backups: Some(backup::BackupsConfig::on_the_box(sources_cfg.clone())),
         time_zone: Some(time_zone),
         network_wait: Some(network_wait),
         sources: Some(sources::SourcesKeeper::new(sources_cfg)),

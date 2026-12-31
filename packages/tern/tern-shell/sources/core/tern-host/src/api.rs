@@ -1613,6 +1613,7 @@ mod tests {
             | CoreEvent::Library(_)
             | CoreEvent::Sources(_)
             | CoreEvent::Setup(_)
+            | CoreEvent::Backup(_)
             | CoreEvent::Subtitles(_) => None,
         };
         assert_eq!(strip(first), strip(second));

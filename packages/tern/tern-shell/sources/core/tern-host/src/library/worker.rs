@@ -98,9 +98,9 @@ impl Worker {
                         .unwrap_or_default();
                     (self.notify)(LibraryNote::Follows { open, facts });
                 }
-                Job::ForgetPlace(root) => {
+                Job::ForgetPlace { root, keep } => {
                     if let Some(lib) = lib.as_mut() {
-                        self.forget_place(lib, &root);
+                        self.forget_place(lib, &root, keep);
                     }
                 }
             }
@@ -879,8 +879,12 @@ impl Worker {
 
     /// A media source removed: its place's files' rows dropped in one go (the files are
     /// never touched), then every kind's rows and lists said to have changed.
-    fn forget_place(&self, lib: &mut Library, root: &std::path::Path) {
-        match lib.forget_place(root) {
+    fn forget_place(&self, lib: &mut Library, root: &std::path::Path, keep: bool) {
+        let gone = match keep {
+            true => lib.forget_place_keeping(root),
+            false => lib.forget_place(root),
+        };
+        match gone {
             Ok(n) => {
                 log!(
                     "library: {} removed as a source: {n} file(s) out of the library (the files stay where they are)",

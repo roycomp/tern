@@ -241,10 +241,7 @@ fn a_config_comes_from_the_phone_on_its_screen_alone_and_the_rows_follow() {
     assert_eq!(row(&r, &RowId::WireGuard).value, "On, connected");
     assert_eq!(done(&r), set_up, "the box's setup isn't touched");
     assert_eq!(
-        setup_asked(&r, |s| matches!(
-            s,
-            SetupRequest::Again { .. } | SetupRequest::Finish { .. }
-        )),
+        setup_asked(&r, |s| matches!(s, SetupRequest::Finish { .. })),
         0
     );
     // and once there is a config, to replace it

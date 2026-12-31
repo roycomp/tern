@@ -124,6 +124,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | The library database damaged by the card, repaired on the box | `journal.md:3875` 2026-12-30 — The library database repaired | — | — |
 | Settings: check and repair the library database (`store::repair`, exit 6, `MarksLost`) | `journal.md:3889` 2026-12-30 — Check and repair | — | — |
 | A collection's view as Movies' home (`Tab::Collection`); a film in progress only in Continue | `journal.md:3907` 2026-12-31 — A collection as Movies' home | — | — |
+| The weekly backup, two kept, restored in parts (`tern-host/src/backup.rs`, Settings, System, Backup); the setup wizard only on a first boot; TV's tag under the poster; the whole summary on a title opened | `journal.md:3925` 2026-12-31 — A weekly backup restored in parts | `0023-weekly-backup.md` | — |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

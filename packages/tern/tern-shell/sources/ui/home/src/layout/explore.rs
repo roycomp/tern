@@ -150,8 +150,6 @@ fn title_words<'a>(
         return w;
     }
     let details = details.or_else(|| home.explore.told.of(e.kind, e.tmdb_id));
-    let some = |o: &&str| !o.trim().is_empty();
-    let listed = e.overview.as_deref().filter(some);
     Words {
         logo: details.and_then(|d| d.logo),
         title: e.title.clone(),
@@ -160,15 +158,42 @@ fn title_words<'a>(
             .map(|d| &d.ratings)
             .filter(|r| !r.is_empty())
             .or(Some(&e.ratings)),
-        overview: listed.or(details.and_then(|d| d.overview.as_deref()).filter(some)),
+        overview: listed(e).or(some(details.and_then(|d| d.overview.as_deref()))),
         card: None,
         before: details.map(|_| super::Before {
             facts: words::explore_facts(e.kind, e.year, None),
             ratings: Some(&e.ratings),
-            overview: listed.is_some(),
+            overview: listed(e).is_some(),
             told,
         }),
     }
+}
+
+/// An overview, if it says anything.
+fn some(overview: Option<&str>) -> Option<&str> {
+    overview.filter(|o| !o.trim().is_empty())
+}
+
+/// The overview the list carried.
+fn listed(e: &ExploreItem) -> Option<&str> {
+    some(e.overview.as_deref())
+}
+
+/// What the title's screen `v` says of its story, its hero and its details alike: the overview
+/// of [`title_words`].
+pub(super) fn title_said<'a>(
+    home: &'a Home,
+    v: &'a crate::explore::ExploreDetail,
+) -> super::overview::Said<'a> {
+    let e = &v.item;
+    let says = match home.explore.library_item(e) {
+        Some(item) => words::overview(item),
+        None => listed(e).or_else(|| {
+            let known = home.explore.told.of(e.kind, e.tmdb_id);
+            some(v.details.as_deref().or(known)?.overview.as_deref())
+        }),
+    };
+    (says, says)
 }
 
 /// A hero title's backdrop: its half's and TMDB id's.
@@ -776,7 +801,13 @@ pub fn title_screen(
     };
     let dy = DOWN + (REST_DY - DOWN) * p + drop;
     let w = title_words(home, &v.item, v.details.as_deref(), view.told.value);
-    let lower = super::grown_text(&mut l, fonts, art, &w, 1.0, dy, home.ratings_mono, 2, p);
+    let o = super::Opened {
+        summary: super::summary(view, v.from_hero, v.slides),
+        details: p,
+        own: true,
+    };
+    let mono = home.ratings_mono;
+    let lower = super::hero_text(&mut l, fonts, view, art, &w, 1.0, dy, mono, o);
     let y = HERO_BUTTONS + dy + lower;
     let row = TitleRow::of(home, &v.item);
     title_row(&mut l, fonts, view, &row, y, p);

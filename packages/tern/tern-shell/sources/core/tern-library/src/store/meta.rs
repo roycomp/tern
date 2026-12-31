@@ -698,7 +698,8 @@ impl Library {
     }
 
     /// The group is matched to the title `title`, at `now`. The files of every group of a show
-    /// so matched become the lowest one's (the module's comment): that one, if any moved.
+    /// so matched become the lowest one's (the module's comment): that one, if any moved. The
+    /// marks that wait for the title are put on its files.
     pub fn set_matched(&mut self, group: GroupId, title: i64, now: i64) -> Result<Option<GroupId>> {
         self.transaction(|lib| {
             lib.stmt("UPDATE groups SET state = 1, title = ?2, tried = ?3 WHERE id = ?1")?
@@ -708,6 +709,7 @@ impl Library {
                 .query_one(&[Value::Int(title)], |r| r.opt_int(0))?
                 .flatten()
             else {
+                lib.settle_group(group.0)?;
                 return Ok(None);
             };
             let moved = lib
@@ -716,6 +718,7 @@ impl Library {
                      (SELECT id FROM groups WHERE kind = 2 AND title = ?2 AND id != ?1)",
                 )?
                 .execute(&[Value::Int(one), Value::Int(title)])?;
+            lib.settle_group(one)?;
             Ok((moved > 0).then_some(GroupId(one)))
         })
     }
@@ -909,6 +912,7 @@ impl Library {
                 ])?;
                 *n += 1;
             }
+            lib.settle_picked(id, kind, t.tmdb)?;
             Ok(id)
         })
     }
@@ -1229,14 +1233,18 @@ impl Library {
 
     /// The row of a picture TMDB names, made if new; none for none.
     pub(crate) fn picture_ref(&mut self, p: Option<&PictureRef>) -> Result<Option<PictureId>> {
-        let Some(p) = p else {
-            return Ok(None);
-        };
+        match p {
+            Some(p) => self.picture_at(&p.path, p.size),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn picture_at(&mut self, path: &str, size: &str) -> Result<Option<PictureId>> {
         self.stmt("INSERT INTO pictures (path, size) VALUES (?1, ?2) ON CONFLICT DO NOTHING")?
-            .execute(&[Value::Text(&p.path), Value::Text(p.size)])?;
+            .execute(&[Value::Text(path), Value::Text(size)])?;
         Ok(self
             .stmt("SELECT id FROM pictures WHERE path = ?1 AND size = ?2")?
-            .query_one(&[Value::Text(&p.path), Value::Text(p.size)], |r| r.int(0))?
+            .query_one(&[Value::Text(path), Value::Text(size)], |r| r.int(0))?
             .map(PictureId))
     }
 

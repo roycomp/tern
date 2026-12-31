@@ -119,6 +119,27 @@ impl SourcesConfig {
         Ok(out)
     }
 
+    /// The box's own list and passwords, for a backup; none when it goes by the image's. Read
+    /// off the loop, whose keeper may write meanwhile: again until the two go together.
+    pub(crate) fn own(&self) -> Result<Option<OwnSources>, String> {
+        let read = || -> Result<Option<OwnSources>, String> {
+            let Some(list) = read_text(&self.conf)? else {
+                return Ok(None);
+            };
+            let secrets = read_text(&self.secrets)?.unwrap_or_default();
+            Ok(Some(OwnSources { list, secrets }))
+        };
+        let mut had = read()?;
+        for _ in 0..3 {
+            let now = read()?;
+            if now == had {
+                return Ok(had);
+            }
+            had = now;
+        }
+        Err("the media sources change all the time".into())
+    }
+
     pub(crate) fn on_the_box() -> SourcesConfig {
         SourcesConfig {
             conf: PathBuf::from(CONF),
@@ -329,6 +350,39 @@ impl Ini {
     }
 }
 
+/// The box's own list and passwords as they are written, wiped when dropped. Its `Debug` has
+/// neither.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct OwnSources {
+    pub(crate) list: String,
+    pub(crate) secrets: String,
+}
+
+impl std::fmt::Debug for OwnSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnSources").finish_non_exhaustive()
+    }
+}
+
+impl Drop for OwnSources {
+    fn drop(&mut self) {
+        wipe(&mut self.list);
+        wipe(&mut self.secrets);
+    }
+}
+
+impl OwnSources {
+    /// How many sources are in the list.
+    pub(crate) fn len(&self) -> usize {
+        let names: std::collections::BTreeSet<String> = Ini::parse(&self.list, true)
+            .blocks
+            .iter()
+            .filter_map(|b| b.name.clone())
+            .collect();
+        names.len()
+    }
+}
+
 /// The passwords file, read for one request and wiped when dropped.
 struct Secrets(Ini);
 
@@ -339,6 +393,16 @@ impl Secrets {
             .first(name)
             .and_then(|b| b.get("password"))
             .filter(|p| !p.is_empty())
+    }
+}
+
+impl Secrets {
+    /// The file's text as written, wiped after `f`.
+    fn text<T>(&self, f: impl FnOnce(&str) -> T) -> T {
+        let mut text = self.0.to_text();
+        let out = f(&text);
+        wipe(&mut text);
+        out
     }
 }
 
@@ -605,9 +669,9 @@ impl SourcesKeeper {
         let secrets_changed = set_password(&mut secrets.0, name, password);
         list.put(name, entry(draft));
         if secrets_changed {
-            self.write_secrets(&secrets)?;
+            secrets.text(|t| self.write_secrets(t))?;
         }
-        self.write_list(&list)?;
+        self.write_list(&list.to_text())?;
         log!("sources: {name} added ({})", draft.kind.as_str());
         Ok(())
     }
@@ -644,9 +708,9 @@ impl SourcesKeeper {
         }
         list.put(name, entry(draft));
         if secrets_changed {
-            self.write_secrets(&secrets)?;
+            secrets.text(|t| self.write_secrets(t))?;
         }
-        self.write_list(&list)?;
+        self.write_list(&list.to_text())?;
         log!("sources: {name} changed ({})", draft.kind.as_str());
         Ok(())
     }
@@ -657,11 +721,11 @@ impl SourcesKeeper {
         if !list.drop_named(name.as_str()) {
             return Err(SourcesError::NoSuchSource);
         }
-        self.write_list(&list)?;
+        self.write_list(&list.to_text())?;
         let mut secrets = self.secrets()?;
         if secrets.0.drop_named(name.as_str()) {
             // the source is gone already: a password left behind is logged, not refused
-            if let Err(e) = self.write_secrets(&secrets) {
+            if let Err(e) = secrets.text(|t| self.write_secrets(t)) {
                 log!("sources: {name:?}'s password left in the passwords file ({e:?})");
             }
         }
@@ -669,19 +733,50 @@ impl SourcesKeeper {
         Ok(self.cfg.root.join(name.as_str()))
     }
 
-    fn write_list(&self, list: &Ini) -> Result<(), SourcesError> {
-        let text = list.to_text();
+    /// A backup's list and passwords in place of today's (docs/decisions/0023-weekly-backup.md),
+    /// both or neither, told as a change; the folders of the sources that are gone with it.
+    pub(crate) fn restore(&mut self, to: &OwnSources) -> Result<Vec<PathBuf>, SourcesError> {
+        let before = self.cfg.folders().map_err(fail)?;
+        let list = read_text(&self.cfg.conf).map_err(fail)?;
+        let was = OwnSources {
+            list: list.clone().unwrap_or_default(),
+            secrets: read_text(&self.cfg.secrets)
+                .map_err(fail)?
+                .unwrap_or_default(),
+        };
+        if was.secrets != to.secrets {
+            self.write_secrets(&to.secrets)?;
+        }
+        if list.as_ref() != Some(&to.list)
+            && let Err(e) = self.write_list(&to.list)
+        {
+            let _ = match was.secrets.is_empty() {
+                true => store::remove(&self.cfg.secrets).map_err(|e| fail(e.to_string())),
+                false => self.write_secrets(&was.secrets),
+            };
+            return Err(e);
+        }
+        // written: one that can't be read again is no reason to say it wasn't
+        let after = self.cfg.folders().unwrap_or_else(|why| {
+            log!("sources: {why}");
+            before.clone()
+        });
+        log!(
+            "sources: the list of a backup restored ({} source(s))",
+            after.len()
+        );
+        Ok(before.into_iter().filter(|f| !after.contains(f)).collect())
+    }
+
+    fn write_list(&self, text: &str) -> Result<(), SourcesError> {
         store::save_with_mode(&self.cfg.conf, text.as_bytes(), CONF_MODE).map_err(|e| {
             log!("sources: writing the list failed: {e}");
             SourcesError::Failed(e.to_string())
         })
     }
 
-    fn write_secrets(&self, secrets: &Secrets) -> Result<(), SourcesError> {
-        let mut text = secrets.0.to_text();
-        let done = store::save_with_mode(&self.cfg.secrets, text.as_bytes(), SECRETS_MODE);
-        wipe(&mut text);
-        done.map_err(|e| {
+    fn write_secrets(&self, text: &str) -> Result<(), SourcesError> {
+        store::save_with_mode(&self.cfg.secrets, text.as_bytes(), SECRETS_MODE).map_err(|e| {
             log!("sources: writing the passwords failed: {e}");
             SourcesError::Failed(e.to_string())
         })

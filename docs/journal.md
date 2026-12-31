@@ -3915,3 +3915,27 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   stays while one of its films is in Continue (the core gives the film there, not the card).
 - Checks: `tern-home-ui` 699 passed (a test runs Movies and a collection side by side, frame by
   frame), the other crates', clippy, fmt, target-check.
+
+## 2026-12-31 — `dd59bee` on the box
+
+- Installed at the user's word: gate 17 of 17, `tern-shell` up, WireGuard connected and the way
+  round it blocked, `/flash/SYSTEM` as built, the library's database sound after the restart
+  (a copy from just before it in `.work/`); one "Card stuck" a minute after the start.
+
+## 2026-12-31 — A weekly backup restored in parts, the wizard only on a first boot, the tag, the whole summary
+
+- **Backup** (ADR-0023): five parts with a checksum each in
+  `/storage/.config/tern-shell/backups` (a file 0600, the folder 0700), two kept, made in the
+  background once a week, each part restored alone from Settings, System, Backup. Marks and
+  picked artwork of titles not there wait in the database (step 20). On a copy of a real
+  library: about 0.5 MB, 0.3 s on the PC, every mark back after three ways of spoiling them.
+- **Setup wizard**: `SetupRequest::Again` went, so nothing switches `setup.done` off. Run from
+  Settings and left early, it doesn't come back at the next start.
+- **TV's Continue**: the episode tag is under the poster, flush left, growing with it; nothing
+  else moved (its foot is 27 px above the frame's). **A title opened by OK** has its whole
+  summary, up to 13 lines, the cluster growing upwards; the hero over the rows keeps two.
+- Three tests failed at random and are mended: a pause that came late on a busy machine
+  (`tern-media`), a scan that ended before the repair was told (9 of 400 runs, now 0), and a
+  port that held a number the log was searched for (`tern-host`).
+- To see on the Pi: `backup: made in N ms` about 5 minutes after the start, the modes, the
+  WireGuard part there.

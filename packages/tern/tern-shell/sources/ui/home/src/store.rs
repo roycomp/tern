@@ -178,6 +178,23 @@ pub fn repaired(repair: Option<StoreRepair>) -> String {
     }
 }
 
+/// The same message with where the marks lost can be had from, said in its place once a
+/// backup kept is known to have marks; none when the repair lost none.
+pub fn restorable(repair: Option<StoreRepair>) -> Option<String> {
+    let what = match repair?.marks_lost {
+        MarksLost::Files(0) => return None,
+        MarksLost::Files(1) => "it",
+        // the sentence before is on the files
+        MarksLost::Anew => "your watched marks",
+        MarksLost::Files(_) | MarksLost::Some | MarksLost::All => "them",
+    };
+    let said = repaired(repair);
+    Some(format!(
+        "{}. You can restore {what} from a backup in Settings, System.",
+        said.trim_end_matches('.')
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

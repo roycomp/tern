@@ -367,15 +367,15 @@ fn refused(request: Request, shares: Option<&Path>) -> CoreEvent {
                 id,
                 status: Err(WireGuardError::Backlog),
             },
-            SetupRequest::Start { id }
-            | SetupRequest::End { id }
-            | SetupRequest::Finish { id }
-            | SetupRequest::Again { id } => SetupEvent::Refused {
-                id,
-                error: SetupError::Backlog,
-            },
+            SetupRequest::Start { id } | SetupRequest::End { id } | SetupRequest::Finish { id } => {
+                SetupEvent::Refused {
+                    id,
+                    error: SetupError::Backlog,
+                }
+            }
         }
         .into(),
+        Request::Backup(r) => r.refused(crate::backup::BackupError::Backlog).into(),
         Request::Subtitles(request) => SubtitlesEvent::Refused {
             request,
             refusal: subtitles::Refusal::Backlog,

@@ -1147,8 +1147,11 @@ fn a_store_that_doesn_t_open_is_said_damaged_and_starts_anew() {
             marks_lost: MarksLost::Anew,
         }),
     }));
-    // the scan fills it again
-    r.scanned();
+    // the scan fills it again (its own thread: it may have ended before the repair was told)
+    let ended = |n: &LibraryNote| matches!(n, LibraryNote::Event(LibraryEvent::Scanned { .. }, _));
+    if !r.heard.iter().any(ended) {
+        r.scanned();
+    }
     let films = r.all(Kind::Films, Sort::Title).expect("a list");
     assert!(!films.items.is_empty());
     beside(&scratch)
@@ -1397,7 +1400,7 @@ fn a_source_removed_takes_its_place_s_titles_out_at_once() {
     );
     r.heard.clear();
     r.host
-        .forget_place(PathBuf::from("/media/network/tv"))
+        .forget_place(PathBuf::from("/media/network/tv"), false)
         .expect("asked");
     for kind in [Kind::Films, Kind::Shows] {
         assert!(r.told(&LibraryEvent::ListChanged { kind }), "{kind:?}");
@@ -1417,7 +1420,7 @@ fn a_source_removed_takes_its_place_s_titles_out_at_once() {
     // nothing on the disk touched
     assert_eq!(fs.lock().files.len(), 6);
     r.host
-        .forget_place(PathBuf::from("/media/network/gone"))
+        .forget_place(PathBuf::from("/media/network/gone"), false)
         .expect("asked");
     assert!(r.host.offline_places().is_empty());
 }
@@ -1438,7 +1441,7 @@ fn a_source_removed_while_its_place_is_scanned_is_not_scanned_back_in() {
     gate.reached();
     fs.lock().sources = Some(vec!["films"]);
     r.host
-        .forget_place(PathBuf::from("/media/network/tv"))
+        .forget_place(PathBuf::from("/media/network/tv"), false)
         .expect("asked");
     gate.open();
     let counts = r.scanned();

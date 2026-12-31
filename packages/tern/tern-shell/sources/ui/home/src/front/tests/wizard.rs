@@ -297,27 +297,25 @@ pub(super) fn focus_row(r: &mut Rig, id: &RowId) {
 }
 
 #[test]
-fn settings_runs_the_wizard_again_and_back_from_welcome_returns_there() {
+fn settings_runs_the_wizard_again_and_left_early_it_doesn_t_come_back_at_the_next_start() {
     let mut r = Rig::new();
+    let id = tern_api::setup::SetupId(9000);
+    r.core.send(SetupRequest::Finish { id }.into());
+    r.turn();
     settings_on(&mut r, "System");
     let live = r.front.home.frost_now();
     let rows = r.front.home.settings.rows(live);
     assert_eq!(rows[1].label, "Setup", "first in System");
     focus_row(&mut r, &RowId::SetupWizard);
     press(&mut r, Key::Select);
-    assert_eq!(
-        setup_asked(&r, |s| matches!(s, SetupRequest::Again { .. })),
-        1
-    );
     assert_eq!(step(&r), Some(Step::Welcome));
-    assert_eq!(
-        r.core
-            .settings()
-            .get(tern_api::setup::SETUP_DONE)
-            .map(|s| s.value.clone()),
-        Some(Value::Switch(false))
-    );
+    assert!(!crate::home::wants_wizard(&r.core.settings()));
+    // a step in, then left: the box is still set up, so the next start shows Home
+    press(&mut r, Key::Select);
+    assert_ne!(step(&r), Some(Step::Welcome));
     press(&mut r, Key::Back);
+    press(&mut r, Key::Back);
+    assert!(!crate::home::wants_wizard(&r.core.settings()));
     assert_eq!(step(&r), None);
     assert_eq!(r.front.home.overlay, Some(Overlay::Settings));
 }

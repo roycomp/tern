@@ -37,6 +37,9 @@
 //! in the line under the rows). After it, the last: the check and the repair of the library's
 //! database ([`crate::store`]).
 //!
+//! System, Backup, after the wizard's button, has the weekly backups ([`crate::backup`]): a row
+//! each; OK on one puts its parts and "Restore" in the rows' place, Left or Back return.
+//!
 //! A change asked shows at once while its answer is on its way (so a held key steps on), and
 //! the snapshot governs again once the core has answered; a refusal goes back and says why.
 //!
@@ -67,6 +70,7 @@ pub mod words;
 use std::borrow::Cow;
 use std::time::Duration;
 
+use tern_api::backup::{BackupAt, BackupEvent, BackupRequest, Part};
 use tern_api::library::LibraryRequest;
 use tern_api::settings::{
     AutoGroup, Kind, Lock, Refusal, Setting, SettingKey, SettingsId, Snapshot, TextRule, Value,
@@ -77,6 +81,7 @@ use tern_api::setup::{
 };
 use tern_api::sources::{SourceName, SourcesEvent, SourcesRequest};
 
+use crate::backup::{self, BackupView};
 use crate::frost::{self, Frost};
 use crate::keyboard::{self, Keyboard, Press, Step};
 use crate::requests::{self, Arr, ArrPoll, HookAsk, HookDialog, Pick, PickItem, PickOf};
@@ -161,6 +166,14 @@ pub enum RowId {
     Hook(Arr),
     /// Settings › System's "Setup wizard": the wizard again.
     SetupWizard,
+    /// A backup kept (System › Backup): OK opens its parts.
+    Backup(BackupAt),
+    /// No backup to choose: why.
+    NoBackup,
+    /// A part of the backup opened, chosen or not.
+    BackupPart(Part),
+    /// The chosen parts restored (OK twice).
+    BackupRestore,
     /// SSH on or off (Network › SSH).
     Ssh,
     /// "Change SSH password".
@@ -205,7 +218,7 @@ impl Row {
         }
     }
 
-    fn heading(kind: RowKind, label: &str, detail: String) -> Row {
+    pub fn heading(kind: RowKind, label: &str, detail: String) -> Row {
         Row {
             id: RowId::Heading(label.to_string()),
             kind,
@@ -330,13 +343,15 @@ pub struct Outcome {
     /// The library's database checked, or repaired (OK twice): the request, as it goes to the
     /// core.
     pub store: Option<LibraryRequest>,
+    /// Parts of a backup restored (OK twice): the request, as it goes to the core.
+    pub backup: Option<BackupRequest>,
     /// Tern's entry on an instance: its preview, or the user's Add, Update or Remove.
     pub hook: Option<(Arr, HookAsk)>,
     /// An SSH request (`crate::ssh`): its id is Home's to mint.
     pub setup: Option<SshAsk>,
     /// A WireGuard row's request, or the phone's screen for a config (`crate::wireguard`).
     pub wireguard: Option<wireguard::Ask>,
-    /// "Setup wizard": the wizard again (`SetupRequest::Again`).
+    /// "Setup wizard": the wizard again.
     pub wizard: bool,
     /// A wizard's part on the TV ended by its Skip or Next.
     pub next: bool,
@@ -385,6 +400,8 @@ pub struct SettingsView {
     pub reset: Reset,
     /// The check and the repair of the library's database, as their row shows them.
     pub store: StoreCheck,
+    /// The backups, the one opened, a restore under way (System › Backup).
+    pub backup: BackupView,
     /// Radarr's and Sonarr's states, as their status rows show them, asked while the section
     /// shows.
     pub arr: ArrPoll,
@@ -624,6 +641,7 @@ impl SettingsView {
             sources: SourcesView::new(),
             reset: Reset::Idle,
             store: StoreCheck::default(),
+            backup: BackupView::default(),
             arr: ArrPoll::default(),
             hook: None,
             pick: None,
@@ -645,12 +663,20 @@ impl SettingsView {
         self.hook = None;
         self.pick = None;
         self.ssh_entry = None;
+        self.backup.close();
         self.let_be();
     }
 
-    /// Closed, Home behind it: what the check of the library's database found is forgotten.
+    /// Closed, Home behind it: what the check of the library's database found is forgotten,
+    /// and what was chosen of a backup.
     pub fn closed(&mut self) {
         self.store.closed();
+        self.backup.close();
+    }
+
+    /// Whether the section shown is the backups' (System), not a wizard's part.
+    pub fn on_backups(&self) -> bool {
+        self.scope.is_none() && self.section_name() == Some(backup::PLACE.0)
     }
 
     /// Whether the section shown is Media sources.
@@ -1067,23 +1093,24 @@ impl SettingsView {
     }
 
     /// Rows of Home's own in `section`, not the core's settings, by category, before the
-    /// core's: System's "Setup wizard"; WireGuard's and SSH's in Network.
+    /// core's: System's "Setup wizard" and backups; WireGuard's and SSH's in Network.
     fn own_rows(&self, section: &str) -> Vec<(&'static str, Vec<Row>)> {
         if section == SETUP_PLACE.0 {
-            return vec![(
-                SETUP_PLACE.1,
-                vec![Row {
-                    id: RowId::SetupWizard,
-                    kind: RowKind::Setting,
-                    label: SETUP_LABEL.to_string(),
-                    value: String::new(),
-                    detail: String::new(),
-                    control: Control::Opens,
-                    dim: false,
-                    indent: false,
-                    note: SETUP_NOTE.to_string(),
-                }],
-            )];
+            let wizard = Row {
+                id: RowId::SetupWizard,
+                kind: RowKind::Setting,
+                label: SETUP_LABEL.to_string(),
+                value: String::new(),
+                detail: String::new(),
+                control: Control::Opens,
+                dim: false,
+                indent: false,
+                note: SETUP_NOTE.to_string(),
+            };
+            return vec![
+                (SETUP_PLACE.1, vec![wizard]),
+                (backup::PLACE.1, self.backup.rows()),
+            ];
         }
         if section == words::NETWORK {
             return vec![
@@ -1191,6 +1218,34 @@ impl SettingsView {
         };
         let changed = self.keep_focus(&before, &RowId::WireGuard, live);
         (changed || said.is_some(), said)
+    }
+
+    /// The core's news of the backups, at `now`: whether what shows changed, and a message to
+    /// say. Rows that came or went leave the focus on its row, or on the newest backup when its
+    /// own went (the backup opened no longer kept).
+    pub fn backup_answered(
+        &mut self,
+        e: &BackupEvent,
+        now: Duration,
+        live: Frost,
+    ) -> (bool, Option<String>) {
+        let before = self.on_backups().then(|| self.rows(live));
+        let said = self.backup.answered(e, now);
+        let changed = before.is_some_and(|b| self.keep_focus(&b, &self.backup.first(), live));
+        (changed || said.is_some(), said)
+    }
+
+    /// The parts of the backup opened closed: the section's rows, the focus on that backup.
+    fn close_backup(&mut self, live: Frost) {
+        let Some(at) = self.backup.opened() else {
+            return;
+        };
+        self.backup.close();
+        let rows = self.rows(live);
+        self.row = rows
+            .iter()
+            .position(|r| r.id == RowId::Backup(at))
+            .unwrap_or_else(|| Self::first_row(&rows));
     }
 
     /// The core's answer to an SSH request (the wizard's too): a line to say. The warning
@@ -1354,9 +1409,15 @@ impl SettingsView {
         if section == media::SECTION {
             return self.source_rows();
         }
+        if section == backup::PLACE.0
+            && let Some(rows) = self.backup.part_rows()
+        {
+            return rows;
+        }
         let c = Catalogue::builtin();
         let mut out = Vec::new();
-        // Home's own first: the wizard's button in System, WireGuard and SSH in Network
+        // Home's own first: the wizard's button and the backups in System, WireGuard and SSH
+        // in Network
         let mut active: Vec<(&str, Vec<Row>)> = self.own_rows(section);
         active.extend(
             places(&self.snap)
@@ -1576,6 +1637,9 @@ impl SettingsView {
         if self.ssh_entry.is_some() && (self.pane != Pane::Rows || !self.on_ssh()) {
             self.ssh_entry = None;
         }
+        if self.pane != Pane::Rows || !self.on_backups() {
+            self.backup.close();
+        }
         if self.pane != Pane::Rows
             || self
                 .keyboard
@@ -1618,12 +1682,13 @@ impl SettingsView {
     }
 
     /// What a row asked about once (the reset of the artwork, the database's repair,
-    /// WireGuard's Remove) let be: the focus went elsewhere.
+    /// a backup's Restore, WireGuard's Remove) let be: the focus went elsewhere.
     pub fn let_be(&mut self) {
         if self.reset == Reset::Sure {
             self.reset = Reset::Idle;
         }
         self.store.let_be();
+        self.backup.let_be();
         self.wireguard.sure = false;
     }
 
@@ -1704,8 +1769,9 @@ impl SettingsView {
                 if sure {
                     self.reset = Reset::Idle;
                 }
-                // and the database's repair and WireGuard's Remove the same
+                // and the database's repair, a backup's Restore and WireGuard's Remove the same
                 let repair = self.store.let_be();
+                let restore = self.backup.let_be();
                 let remove = std::mem::take(&mut self.wireguard.sure);
                 match nav {
                     Nav::Up => {
@@ -1725,6 +1791,10 @@ impl SettingsView {
                     // a wizard's part: Back is the wizard's, Left goes nowhere
                     Nav::Back if self.scope.is_some() => out.leave = true,
                     Nav::Left if self.scope.is_some() => {}
+                    // a backup's parts: back to the section's rows, on it
+                    Nav::Left | Nav::Back if self.backup.opened().is_some() => {
+                        self.close_backup(live);
+                    }
                     Nav::Left | Nav::Back => self.pane = Pane::Sections,
                     Nav::Right | Nav::Char(_) => {}
                     Nav::Ok if self.is_number(row) => match self.number_locked(row, live) {
@@ -1733,6 +1803,9 @@ impl SettingsView {
                     },
                     Nav::Ok if row.id == RowId::ResetArtwork => out = self.act_reset(sure),
                     Nav::Ok if row.id == RowId::Store => out.store = self.store.ok(repair),
+                    Nav::Ok if row.id == RowId::BackupRestore => {
+                        out.backup = self.backup.restore(restore);
+                    }
                     Nav::Ok if row.id == RowId::WireGuardRemove => {
                         if remove {
                             out.wireguard = Some(wireguard::Ask::Remove);
@@ -1741,7 +1814,7 @@ impl SettingsView {
                             self.wireguard.sure = self.wireguard.pending.is_none();
                         }
                     }
-                    Nav::Ok => out = self.act(row),
+                    Nav::Ok => out = self.act(row, live),
                 }
             }
         }
@@ -1782,6 +1855,10 @@ impl SettingsView {
             | RowId::ArrState(_)
             | RowId::Hook(_)
             | RowId::SetupWizard
+            | RowId::Backup(_)
+            | RowId::NoBackup
+            | RowId::BackupPart(_)
+            | RowId::BackupRestore
             | RowId::Ssh
             | RowId::SshPassword
             | RowId::WireGuard
@@ -1842,7 +1919,7 @@ impl SettingsView {
     }
 
     /// OK on a row that isn't a number: a switch toggles, a list opens.
-    fn act(&mut self, row: &Row) -> Outcome {
+    fn act(&mut self, row: &Row, live: Frost) -> Outcome {
         let mut out = Outcome::default();
         match &row.id {
             RowId::Auto(g) => {
@@ -1952,6 +2029,11 @@ impl SettingsView {
             RowId::AddSource => self.sources.edit(None),
             RowId::Hook(arr) => return self.open_hook(*arr, row),
             RowId::SetupWizard => out.wizard = true,
+            RowId::Backup(at) => {
+                self.backup.open(*at);
+                self.row = Self::first_row(&self.rows(live));
+            }
+            RowId::BackupPart(part) => self.backup.toggle(*part),
             RowId::WizardNext => out.next = true,
             RowId::Ssh => match (self.ssh.pending, self.ssh.status) {
                 (Some(_), _) => {}
@@ -1983,11 +2065,14 @@ impl SettingsView {
                 }
             }
             // the old settings, the headings, a status and a server: nothing to change; the
-            // reset is `act_reset`'s, the database's and WireGuard's Remove `key_at`'s
+            // reset is `act_reset`'s, the database's, a backup's Restore and WireGuard's Remove
+            // `key_at`'s
             RowId::Old(_)
             | RowId::Heading(_)
             | RowId::ResetArtwork
             | RowId::Store
+            | RowId::NoBackup
+            | RowId::BackupRestore
             | RowId::ArrState(_)
             | RowId::WireGuardServer
             | RowId::WireGuardRemove => {}

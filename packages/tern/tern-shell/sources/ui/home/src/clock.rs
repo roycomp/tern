@@ -186,6 +186,13 @@ impl Today {
     pub fn day_of(&self, t: u64) -> Day {
         self.zone.day(i64::try_from(t).unwrap_or(LAST).min(LAST))
     }
+
+    /// The second of that day there.
+    pub fn second_of(&self, t: u64) -> u32 {
+        let t = i64::try_from(t).unwrap_or(LAST).min(LAST);
+        let local = t + i64::from(self.zone.offset(t));
+        u32::try_from(local.rem_euclid(86_400)).unwrap_or(0)
+    }
 }
 
 /// The day (from 1970-01-01) of an `Mm.w.d` date in `year`: weekday `d` (0 Sunday) of week

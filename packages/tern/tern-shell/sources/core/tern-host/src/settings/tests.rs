@@ -1342,3 +1342,52 @@ fn the_network_wait_is_applied_before_it_changes_and_a_refusal_keeps_it() {
     assert_eq!(asked.len(), n);
     assert!(matches!(out.event, Some(SettingsEvent::Refused { .. })));
 }
+
+/// A backup's settings in place of today's: what is kept on the box applied first, one that is
+/// refused undoing the other and changing nothing; saved and told once, as the core's change;
+/// what is taken only at the next start said.
+#[test]
+fn a_backup_s_settings_replace_today_s_or_change_nothing() {
+    use tern_core::store::Store;
+    let zones = || Prefs::defaults().with_time_zones(vec!["Europe/Paris".into(), "UTC".into()]);
+    let mut k = Keeper::new(zones());
+    k.request(&set(1, "ui.glass_frost", Value::Number(40)));
+    k.request(&set(2, "interface.time_zone", Value::Text("UTC".into())));
+    let mut old = Store::new();
+    old.set("interface.time_zone", "Europe/Paris");
+    old.set("network.wait_at_boot", "off");
+    let before = k.snapshot();
+    let mut applied = Vec::new();
+    let restore = |k: &mut Keeper, refuse: bool, applied: &mut Vec<String>| {
+        k.restore(old.clone(), &mut |change| {
+            applied.push(format!("{change:?}"));
+            match change {
+                OnTheBox::NetworkWait(_) if refuse => Err(tern_core::prefs::Refusal::Invalid),
+                _ => Ok(()),
+            }
+        })
+    };
+    assert!(restore(&mut k, true, &mut applied).is_err());
+    assert_eq!(k.snapshot(), before);
+    assert_eq!(applied.len(), 3);
+    assert!(
+        applied[0].contains("Paris") && applied[2].contains("UTC"),
+        "{applied:?}"
+    );
+    applied.clear();
+    let (out, later) = restore(&mut k, false, &mut applied).expect("restored");
+    assert_eq!(applied.len(), 2);
+    assert!(later, "the wait is the next start's");
+    let text = out.save.expect("saved");
+    assert!(
+        text.contains("Europe/Paris") && !text.contains("glass_frost"),
+        "{text}"
+    );
+    assert!(matches!(
+        out.event,
+        Some(SettingsEvent::Changed { by: None, .. })
+    ));
+    // the same again: nothing to save, nothing left for the next start
+    let (out, later) = restore(&mut k, false, &mut applied).expect("restored");
+    assert!(out.save.is_none() && out.event.is_none() && !later);
+}

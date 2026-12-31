@@ -5,7 +5,7 @@
 //! one row and no bars, held to Movies itself frame by frame; and how it comes and goes.
 
 use tern_api::library::fake::loft_item;
-use tern_api::library::{Artwork, Item, PictureId};
+use tern_api::library::{Artwork, Details, Item, PictureId};
 
 use super::*;
 use crate::home::{HERO_FOLLOWS_AFTER, HeroButton, PAGES, Tab};
@@ -26,13 +26,24 @@ fn nine() -> Vec<Item> {
             still: None,
         }));
     }
+    // overviews of one line and of many
+    for (i, f) in all.iter_mut().enumerate() {
+        f.details = Some(Box::new(Details {
+            overview: Some("What the film is about, in some more words. ".repeat(3 * i + 1)),
+            ..Details::default()
+        }));
+    }
     all[0].state.watched = true;
     all[2].state.resume = Some(Duration::from_secs(600));
     all[2].state.duration = Some(Duration::from_secs(7200));
     let two = two_versions();
     all[4].id = two.id;
     all[4].state = two.state;
+    let story = all[4].details.take().and_then(|d| d.overview);
     all[4].details = two.details;
+    if let Some(d) = all[4].details.as_mut() {
+        d.overview = story;
+    }
     all
 }
 

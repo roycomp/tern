@@ -467,6 +467,7 @@ impl Probe {
             // the probe asks nothing of the media sources, the setup nor subtitles online
             | CoreEvent::Sources(_)
             | CoreEvent::Setup(_)
+ | CoreEvent::Backup(_)
             | CoreEvent::Subtitles(_) => {}
             CoreEvent::Tv(tv) => self.say(&format!("tv: {tv:?}")),
             CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {

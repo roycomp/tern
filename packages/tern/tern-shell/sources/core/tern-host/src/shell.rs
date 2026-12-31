@@ -47,6 +47,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use tern_api::backup::{BackupError, BackupEvent, BackupRequest, PartDone};
 use tern_api::browse::BrowseRequest;
 use tern_api::library::{ItemId, LibraryError, LibraryEvent, LibraryRequest, start_at};
 use tern_api::plane::PlaneEvent;
@@ -81,6 +82,7 @@ use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
 
 use crate::api;
+use crate::backup::{self, BackupNote, Backups, BackupsConfig};
 use crate::front::{Ended, Front, FrontConfig, Health, Stopped, UI_ENDED, UI_HUNG};
 use crate::library::marks::{Facts, Gathering};
 use crate::library::recorder::{Recorder, Save};
@@ -95,7 +97,7 @@ use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, OnTheBox, Outcome};
 use crate::setup::{Call, Reply, Session, SetupConfig, SetupNote};
 use crate::signals::SignalFd;
-use crate::sources::SourcesKeeper;
+use crate::sources::{OwnSources, SourcesKeeper};
 use crate::ssh::{SshGate, SshJob, SshWorker, Wiped};
 use crate::subtitles::{Ask, Online, OnlineConfig, OnlineNote};
 use crate::threads;
@@ -191,6 +193,8 @@ pub(crate) enum Note {
     Setup(SetupNote),
     /// The search for subtitles online (`subtitles`): a step, or its end.
     Subtitles(OnlineNote),
+    /// The backups' thread (`backup`): an answer, or what it needs of the loop.
+    Backup(BackupNote),
 }
 
 /// What other threads use to give the loop news: the channel, then a wake-up.
@@ -249,6 +253,9 @@ pub(crate) struct ShellConfig {
     /// How a change of the network wait at start is kept (`netwait::NetworkWait` on the
     /// box's marker); none: it changes the store only.
     pub(crate) network_wait: Option<NetworkWait>,
+    /// The weekly backups (`backup::BackupsConfig::on_the_box`); none: none is made, and their
+    /// requests are answered `Unavailable`.
+    pub(crate) backups: Option<BackupsConfig>,
     /// The media sources' keeper (`sources::SourcesKeeper` on the box's paths); none: every
     /// sources request is refused `Failed`.
     pub(crate) sources: Option<SourcesKeeper>,
@@ -607,6 +614,18 @@ fn settings_refused_text(r: &SettingsRequest, refusal: &SettingsRefusal) -> Stri
     }
 }
 
+/// A change of the settings kept on the box itself, carried out by whoever keeps it.
+fn on_the_box(
+    time_zone: Option<&mut TimeZone>,
+    network_wait: Option<&NetworkWait>,
+    change: OnTheBox<'_>,
+) -> Result<(), tern_core::prefs::Refusal> {
+    match change {
+        OnTheBox::TimeZone(zone) => time_zone.map_or(Ok(()), |tz| tz.apply(zone)),
+        OnTheBox::NetworkWait(on) => network_wait.map_or(Ok(()), |nw| nw.apply(on)),
+    }
+}
+
 /// Whether an event may mean a TV is there now to open the display on.
 fn wakes_the_display(e: &Event) -> bool {
     match e {
@@ -642,6 +661,9 @@ pub(crate) struct Shell<S: EventSource> {
     pub(crate) powering: Option<Powering>,
     /// The library's threads, if it runs.
     library: Option<LibraryHost>,
+    /// The backups' thread, if it runs, and whether a restore is under way.
+    backups: Option<Backups>,
+    restoring: bool,
     /// How a change of the time zone is carried out, if it is.
     time_zone: Option<TimeZone>,
     /// How a change of the network wait at start is kept, if it is.
@@ -857,7 +879,7 @@ impl<S: EventSource> Shell<S> {
             log!("no way to reboot or shut down: a UI's power request is refused");
         }
         // the library: a part the program does without when it can't start (logged)
-        let library = match cfg.library {
+        let mut library = match cfg.library {
             Some(lib) => match LibraryHost::start(
                 lib,
                 Arc::new(move |n| library_notifier.send(Note::Library(n))),
@@ -905,6 +927,17 @@ impl<S: EventSource> Shell<S> {
             })
             .ok()
         });
+        let backups = cfg.backups.and_then(|backups| {
+            let tell = setup_notifier.clone();
+            Backups::start(
+                backups,
+                library.as_mut().and_then(LibraryHost::hold),
+                cfg.wireguard.clone(),
+                Arc::new(move |n| tell.send(Note::Backup(n))),
+            )
+            .inspect_err(|e| log!("backup: no thread for it ({e}): none is made in this run"))
+            .ok()
+        });
         let online = cfg.online.and_then(|online| {
             let tell = setup_notifier.clone();
             Online::start(online, Arc::new(move |n| tell.send(Note::Subtitles(n))))
@@ -927,6 +960,8 @@ impl<S: EventSource> Shell<S> {
             power: cfg.power,
             powering: None,
             library,
+            backups,
+            restoring: false,
             time_zone: cfg.time_zone,
             network_wait: cfg.network_wait,
             sources: cfg.sources,
@@ -1310,6 +1345,7 @@ impl<S: EventSource> Shell<S> {
             }
             Note::Library(n) => self.library_note(n),
             Note::Setup(n) => self.setup_note(n),
+            Note::Backup(n) => self.backup_note(n),
             Note::Subtitles(n) => {
                 let event = self.online.as_mut().and_then(|o| o.note(n));
                 self.subtitles_events(event);
@@ -2094,9 +2130,8 @@ impl<S: EventSource> Shell<S> {
     /// A settings request to the keeper, with what is kept on the box applied: what follows.
     fn settings_apply(&mut self, r: &SettingsRequest) -> Outcome {
         let (time_zone, network_wait) = (&mut self.time_zone, &self.network_wait);
-        let out = self.settings.request_with(r, &mut |change| match change {
-            OnTheBox::TimeZone(zone) => time_zone.as_mut().map_or(Ok(()), |tz| tz.apply(zone)),
-            OnTheBox::NetworkWait(on) => network_wait.as_ref().map_or(Ok(()), |nw| nw.apply(on)),
+        let out = self.settings.request_with(r, &mut |change| {
+            on_the_box(time_zone.as_mut(), network_wait.as_ref(), change)
         });
         if let Some(SettingsEvent::Refused { refusal, .. }) = &out.event {
             log!("{}", settings_refused_text(r, refusal));
@@ -2251,8 +2286,99 @@ impl<S: EventSource> Shell<S> {
             Request::Library(r) => self.library_request(r, now),
             Request::Sources(r) => self.sources_request(&r, now),
             Request::Setup(r) => self.setup_request(r, now),
+            Request::Backup(r) => self.backup_request(r),
             Request::Subtitles(r) => self.subtitles_request(r),
         }
+    }
+
+    /// A UI's request about the backups, to their thread; a restore refused `Busy` while a file
+    /// is open or opening, another runs, or the program is ending.
+    fn backup_request(&mut self, r: BackupRequest) {
+        let restore = matches!(r, BackupRequest::Restore { .. });
+        let busy = self.sessions.current_open().is_some()
+            || self.looking_up.is_some()
+            || self.restoring
+            || self.repairing.is_some()
+            || self.restart.is_some()
+            || self.powering.is_some();
+        let asked = match &self.backups {
+            None => Err(r.refused(BackupError::Unavailable)),
+            Some(_) if restore && busy => Err(r.refused(BackupError::Busy)),
+            Some(b) => b.ask(r),
+        };
+        match asked {
+            Ok(()) => self.restoring |= restore,
+            Err(refused) => self.send(refused.into()),
+        }
+    }
+
+    /// The backups' thread: an answer for the UI, or a part whose keeper is the loop.
+    fn backup_note(&mut self, n: BackupNote) {
+        match n {
+            BackupNote::Event(event) => {
+                if matches!(event, BackupEvent::Restored { .. }) {
+                    self.restoring = false;
+                }
+                self.send(event.into());
+            }
+            BackupNote::Call { call, reply } => {
+                let answer = match call {
+                    backup::Call::Settings => {
+                        backup::Reply::Settings(self.settings.prefs().store_to_back_up())
+                    }
+                    backup::Call::RestoreSettings(store) => {
+                        backup::Reply::Done(self.settings_restore(store))
+                    }
+                    backup::Call::RestoreSources(sources) => {
+                        backup::Reply::Done(self.sources_restore(&sources))
+                    }
+                };
+                // room for one: never waits
+                let _ = reply.try_send(answer);
+            }
+        }
+    }
+
+    /// A backup's settings in place of today's, carried out as a UI's change is.
+    fn settings_restore(&mut self, store: tern_core::store::Store) -> PartDone {
+        let (time_zone, network_wait) = (&mut self.time_zone, &self.network_wait);
+        let done = self.settings.restore(store, &mut |change| {
+            on_the_box(time_zone.as_mut(), network_wait.as_ref(), change)
+        });
+        match done {
+            Ok((out, later)) => {
+                self.settings_outcome(out);
+                match later {
+                    true => PartDone::AtNextStart,
+                    false => PartDone::Restored,
+                }
+            }
+            Err(refusal) => {
+                log!("backup: the settings' restore refused: {refusal:?}");
+                PartDone::Failed
+            }
+        }
+    }
+
+    /// A backup's sources in place of today's: a scan soon, as for one added, and the places of
+    /// those gone out of the library, what the user left there kept for them.
+    fn sources_restore(&mut self, sources: &OwnSources) -> PartDone {
+        let Some(Ok(gone)) = self.sources.as_mut().map(|keeper| keeper.restore(sources)) else {
+            return PartDone::Failed;
+        };
+        self.sources_scan = Some(self.clock + SCAN_AFTER);
+        if let Some(lib) = &self.library {
+            for folder in gone {
+                if let Err(e) = lib.forget_place(folder.clone(), true) {
+                    log!(
+                        "library: {}'s titles stay until they have been missing long enough ({e:?})",
+                        folder.display()
+                    );
+                }
+            }
+        }
+        self.send(SourcesEvent::Changed.into());
+        PartDone::Restored
     }
 
     /// A UI's request about subtitles online (`tern_api::subtitles`).
@@ -2420,12 +2546,11 @@ impl<S: EventSource> Shell<S> {
                 }
                 self.end_setup(Some(id), EndReason::Asked);
             }
-            SetupRequest::Finish { .. } | SetupRequest::Again { .. } => {
-                let done = matches!(r, SetupRequest::Finish { .. });
-                match self.settings_by_the_core(tern_api::setup::SETUP_DONE, Value::Switch(done)) {
+            SetupRequest::Finish { .. } => {
+                match self.settings_by_the_core(tern_api::setup::SETUP_DONE, Value::Switch(true)) {
                     Ok(()) => {
-                        log!("setup: setup.done {}", if done { "on" } else { "off" });
-                        self.send(SetupEvent::Done { id, done }.into());
+                        log!("setup: setup.done on");
+                        self.send(SetupEvent::Done { id, done: true }.into());
                     }
                     Err(_) => refuse(self, SetupError::Failed),
                 }
@@ -2614,7 +2739,7 @@ impl<S: EventSource> Shell<S> {
             self.sources_scan = Some(now + SCAN_AFTER);
         }
         if let (Some(folder), Some(lib)) = (answer.removed, &self.library)
-            && let Err(e) = lib.forget_place(folder.clone())
+            && let Err(e) = lib.forget_place(folder.clone(), false)
         {
             log!(
                 "library: {}'s titles stay until they have been missing long enough ({e:?})",
@@ -2684,6 +2809,7 @@ impl<S: EventSource> Shell<S> {
                 // with a file open or opening, or the program ending already, not now
                 let busy = self.sessions.current_open().is_some()
                     || self.looking_up.is_some()
+                    || self.restoring
                     || self.repairing.is_some()
                     || self.restart.is_some()
                     || self.powering.is_some();
@@ -3231,6 +3357,8 @@ impl<S: EventSource> Shell<S> {
         self.setup_ending.clear();
         drop(self.ssh.take());
         drop(self.wireguard.take());
+        // a part being restored is whole or as it was
+        drop(self.backups.take());
         if let Some(t) = self.forwarder.take() {
             // it ends once every player is gone, unless a thread a player left behind still
             // holds the events' channel: then it is left to end with the process

@@ -1169,3 +1169,19 @@ movies home view. after that build it and update the pi"
 "before you build it, fix the movies home view in the same way that tv was done to not show
 in-progress titles both in continue and in recently added. if a movie is in the continue area,
 it should not show in the recently added area too."
+
+## 2026-12-31 — A weekly backup, restored in parts; the wizard only on a first boot
+
+"backup once a week only, keeping only 2 backups. make the backup restorable in parts, like if i
+only want to restore my watch statuses. this should also account for any missing titles post
+restore compared to pre-restore. or say if i want to only restore my settings, but not the watch
+status. idk what other parts there could be, but i think we can ignore the media artwork from
+the backup as we can re-download it. only include things in the backup which are non recoverable
+from the internet. the setup wizard should not come back after a restart if it was left early
+from settings. it should only popup on first boot, and once its been completed/exited should not
+come back on boot."
+
+Added while it was under way: "also in the tv home view, move the SNNENN tag to be just
+underneath the poster instead of on it. also, for all hero views, when a title is clicked and
+the hero view slides down into focus, show the full summary. leave the truncated one in the
+normal hero view though."

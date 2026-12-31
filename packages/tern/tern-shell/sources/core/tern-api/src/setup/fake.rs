@@ -149,7 +149,7 @@ impl FakeSetup {
                 }],
                 None => refused(SetupError::NoSession),
             },
-            SetupRequest::Finish { .. } | SetupRequest::Again { .. } => Vec::new(),
+            SetupRequest::Finish { .. } => Vec::new(),
             SetupRequest::SshStatus { .. } => vec![self.ssh_answer(id, |_| Ok(()))],
             SetupRequest::SshSwitch { on, .. } => {
                 let on = *on;

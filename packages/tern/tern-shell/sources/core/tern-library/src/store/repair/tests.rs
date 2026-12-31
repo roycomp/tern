@@ -109,6 +109,12 @@ const ROWS: &str = "
         WHERE collection IS NOT NULL;
     INSERT INTO runtimes (file, size, mtime, runtime_ms) SELECT i, i, i, i FROM n;
     INSERT INTO air_times (tmdb, season, episode, at) SELECT i, 1, i, i FROM n;
+    INSERT INTO waiting_marks (path, path_only, size, kind, which, name, position_ms, watched,
+        play_count)
+        SELECT CAST('/media/c/Gone ' || i || '.mkv' AS BLOB), 0, i, 1, '', 'Gone ' || i, i, 0, 0
+        FROM n;
+    INSERT INTO waiting_choices (what, key, value)
+        SELECT 1, CAST('/media/c/Gone ' || i || '.mkv' AS BLOB), printf('%d', i) FROM n;
     DELETE FROM pictures WHERE id = 600;
     DROP TABLE n;";
 
@@ -275,7 +281,7 @@ fn one_bad_page_costs_its_own_rows_only() {
         .keys()
         .filter(|t| !t.starts_with('(') && !t.starts_with("sqlite_"))
         .collect();
-    assert_eq!(tables.len(), 19, "{tables:?}");
+    assert_eq!(tables.len(), 21, "{tables:?}");
     for table in tables {
         std::fs::write(dir.db(), &whole).expect("written");
         let pages = leaves(&dir.db(), table);
@@ -294,10 +300,12 @@ fn one_bad_page_costs_its_own_rows_only() {
         // the user's part: whole unless its own page is the bad one
         if table != "user_state" {
             assert_eq!(after["user_state"], before["user_state"], "{table}");
+        }
+        if !MARKS.contains(&table.as_str()) {
             assert_eq!(did.marks_lost, MarksLost::Files(0), "{table}");
         }
         match table.as_str() {
-            "user_state" => {
+            "user_state" | "waiting_marks" => {
                 assert_eq!(did.marks_lost, MarksLost::Files(lost.len() as u32));
                 assert!(lost.len() < 300 && did.refetched == 0, "{did:?}");
             }
@@ -520,9 +528,19 @@ fn whatever_is_spoilt_the_repair_is_done_and_says_the_marks_it_lost() {
     }
     let dir = filled("chance");
     let good = std::fs::read(dir.db()).expect("read");
-    let marks = dump(&dir.db()).remove("user_state").expect("marks");
-    // in part never one of the marks': one that still reads as a mark can't be told from one
-    let of_marks = leaves(&dir.db(), "user_state");
+    let all_marks = |dump: &mut Dump| MARKS.map(|t| dump.remove(t).expect("marks"));
+    let marks = all_marks(&mut dump(&dir.db()));
+    // in part never one of the marks' or of their indexes': one that still reads as a mark
+    // can't be told from one
+    let of_marks = [
+        "user_state",
+        "user_state_by_last_played",
+        "waiting_marks",
+        "waiting_marks_by_which",
+        "sqlite_autoindex_waiting_marks_1",
+    ]
+    .map(|t| leaves(&dir.db(), t))
+    .concat();
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut chance = move |below: usize| {
         x ^= x << 13;
@@ -547,9 +565,14 @@ fn whatever_is_spoilt_the_repair_is_done_and_says_the_marks_it_lost() {
         let done = at_start(&dir.db(), &dir.cache()).expect("a repair");
         let done = done.unwrap_or_else(|e| panic!("run {run}: {e}"));
         assert_eq!(check(&dir.db()), Health::Sound, "run {run}");
-        let kept = dump(&dir.db()).remove("user_state").expect("marks");
-        assert!(kept.iter().all(|(id, m)| marks.get(id) == Some(m)), "{run}");
-        let lost = marks.len() - kept.len();
+        let kept_all = all_marks(&mut dump(&dir.db()));
+        let mut lost = 0;
+        for (marks, kept) in marks.iter().zip(&kept_all) {
+            assert!(kept.iter().all(|(id, m)| marks.get(id) == Some(m)), "{run}");
+            lost += marks.len() - kept.len();
+        }
+        // of the library's files, not those that wait
+        let kept = &kept_all[0];
         match done.marks_lost {
             MarksLost::Files(n) => assert_eq!(n as usize, lost, "run {run}"),
             MarksLost::Some => assert!(lost > 0 && !kept.is_empty(), "run {run}"),

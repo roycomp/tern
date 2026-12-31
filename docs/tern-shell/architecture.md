@@ -854,6 +854,7 @@ UI needs is made first, as its own commit. Its rules:
 | Library | `Request::Library(LibraryRequest::Row { id, row: Row (Resume / RecentlyAdded / TopOfYear / Continue / TopRated(Window), Row::ALL), kind, limit }, All { id, kind, sort }, Play { session, item }, SetWatched { item, watched }, ClearResume { item }, Scan, Places { id }, SetPlace { place, setting }, Picture { id, picture, max_width, max_height }, Episodes { id, show }, Details { id, item })`; `CoreEvent::Library(LibraryEvent::Row { id, row, kind, items }, All { id, kind, sort, list }, Places { id, places }, Place { place }, Item { item }, RowChanged { row, kind }, ListChanged { kind }, Scanning { counts }, Scanned { counts }, Refused { request, refusal }, Picture { id, picture, image: Result<Image, LibraryError> }, PictureReady { picture }, Episodes { id, show, episodes: Result<Box<ShowEpisodes { item (the show's own, which its whole-show requests take), seasons }>, LibraryError> }, Details { id, item, details }, ItemChanged { item }, Matching { progress: MatchProgress })`; `MatchProgress { activity: MatchActivity (Running / Done / NoKey / KeyRefused / Offline { retry_in }), films, shows: MatchCounts { total, matched, unmatched, to_do }, pictures, pictures_to_fetch }`; `Item { id, title: Title::Film / Episode / Show { name, episodes, seasons } / Unknown, year, state: UserState { resume, duration, watched }, artwork: Option<Box<Artwork { poster, backdrop, logo, still }>>, show: Option<ShowId>, matched: MatchState (Pending / Matched / Unmatched / NotAsked), details: Option<Box<Details>>, show_details: Option<Box<Details>> }`; `Details { title, original_title, year, overview, runtime, genres, certification, cast: Vec<CastMember { name, character, profile: Option<PictureId> }> (MAX_CAST 20), directors, writers, creators (MAX_CREW 10 each), date, tmdb_id, imdb_id, versions: Vec<Version { item, label, edition, tags, runtime, state }>, collection: Option<Box<Collection { tmdb_id, name, overview, films, parts, members }>>, in_collection: Option<ItemId> }` (a film's versions and its collection's entry in its films' place, `Item::versions()`, `Item::collection()`: [ADR-0018](../decisions/0018-versions-and-collections.md)); a file's information: `LibraryRequest::FileInfo { id, item }` → `LibraryEvent::FileInfo { id, item, info: Result<Box<FileInfo { name, container, size, duration, video: Option<VideoInfo { codec, profile, width, height, frame_rate, bit_depth, dynamic, dolby_vision: Option<DolbyVisionInfo { profile, level, compatibility, base }>, hdr10_plus, max_luminance, max_cll, max_fall }>, audio: Vec<AudioInfo { id, codec, format, atmos, dts_x, channels, layout, rate, language, language_code, title, flags }>, subtitles: Vec<SubtitleInfo> }>, LibraryError> }` (`LibraryError::Probe(ProbeError: NotFound / Unreadable / NotMedia / TimedOut / NoProbe)`, `PROBE_WITHIN`); arrivals: `LibraryEvent::Arrived { arrival: Arrival { kind, tmdb_id, title, year, episode, count, item, requested } }` (`REQUESTED_FOR`, ADR-0016, 9); `Season { number, name, poster, episodes }`; `Image { width, height, rgba: Arc<Vec<u8>> }` (RGBA, premultiplied, rows packed); `TMDB_NOTICE`; ratings: `Details::ratings: Ratings { imdb, rt_critics, rt_audience: Option<Score { value: u8 (of 100), votes }> }`, `Item::ratings()`, `RatingSource`, `FRESH` (60), `MDBLIST_NOTICE`, `LibraryEvent::RatingsChanged { kind }`; Explore: `LibraryRequest::Explore { id, list: ExploreList (Popular / TopRated(Window)) }`, `ExploreDetails { id, tmdb_id }`, `LibraryEvent::Explore { id, list, explore: Result<Explore { items: Vec<ExploreItem { tmdb_id, title, year, overview, poster, backdrop, ratings, rank, in_library }>, by, refreshing }, ExploreError (Loading / NoKey / KeyRefused / Unreachable / Library(_))> }`, `ExploreChanged { list, error }`, `ExploreDetails { id, tmdb_id, details }`; `LibraryError` (`NotYet(Ratings / Details / Episodes / Picture)`, `NoLibrary`, `Store { code }`, `Busy`, `NoSuchItem`, `Missing`, `Playback(Refusal)`, `Backlog`, `NoPicture`); requests to Radarr and Sonarr (ADR-0015, ADR-0016): `LibraryRequest::RequestTitle { id, kind, tmdb_id }` (`LibraryEvent::TitleRequested`), `RequestSeasons { id, tmdb_id, seasons: SeasonPick (All / Only(Vec<u16>)) }` (`TitleRequested`, kind `Shows`; seasons monitored, never unmonitored), `ArrTitleState { id, kind, tmdb_id }` (`LibraryEvent::ArrTitleState { id, kind, tmdb_id, state: Result<TitleState, RequestError>, seasons: Vec<ArrSeason { number, special, episodes, total, files, monitored, downloading, complete }> }`, `MAX_SEASONS`), `ArrStatus { id }` (`LibraryEvent::ArrStatus`, an `ArrState` for each `ArrApp` and the `HookState` of Tern's notification entry), and the entry's own requests `ArrHookPreview { id, app }`, `ArrHookInstall { id, app }`, `ArrHookRemove { id, app }` (`LibraryEvent::ArrHookPreview`, `ArrHookDone`, a failure a `HookFailure`): nothing is written to an instance unless the user confirms the preview; a `Play` opens the item's file as a session at its resume point less 5 s (a UI never sees a library path; a show's item plays its next episode); the recording rules (`Recording::of`) and their constants; `tern_api::library`'s top comment is the contract (steps 1b, 2 and 3 of [ADR-0013](../decisions/0013-the-library.md)) | `TopOfYear` and `Continue` rows, the `Rating` sort (`NotYet`) |
 | Setup | `Request::Setup(SetupRequest::Start { id }, End { id }, Finish { id }, Again { id }, SshStatus { id }, SshSwitch { id, on }, SshPassword { id, password: SecretText })`; `CoreEvent::Setup(SetupEvent::Started { id, session: SetupSession }, Ended { by, reason }, Section { section, result }, Done { id, done }, Ssh { id, status: Result<SshStatus, SshError> }, Refused { id, error: SetupError })`, `id` a `SetupId` the UI minted (ADR-0017): a `Start` opens one setup session (the page's address with its code, the code, a QR matrix, the time left; `Busy` while one is open) that ends on `End`, its time (`SESSION_FOR`), `WRONG_CODES` wrong codes or a server failure; each section the phone saves is told with no value; `setup.done` (`SETUP_DONE`) is the wizard's setting, `Finish` and `Again` switch it; `check_ssh_password` | |
 | Subtitles online | ([ADR-0021](../decisions/0021-subtitles-found-online.md); `tern_api::subtitles`' top comment is the contract) `Request::Subtitles(SubtitlesRequest::Offer { id }, Find { id, session, language: Language { code, region }, content: Content (Full / ForcedOnly) }, Cancel { id })`; `CoreEvent::Subtitles(SubtitlesEvent::Offer { id, offer: Offer { key: KeyState (Missing / Set / Refused), account: AccountState (None / Set / Refused), languages, preferred } }, Step { id, step (Searching / Downloading / Checking) }, Found { id, session, result: Result<Shown { track, matched: Match (Likely / SameRelease / ThisFile), timing: Timing (NotCompared / InTime / Corrected { shift_millis, rate }), left_today }, FindError (NoKey, KeyRefused, AccountNeeded, NoNetwork, NothingFound, AllTried, DailyLimit { resets_in }, Service, NoneFits, Unreadable, Failed, Cancelled, SessionOver)> }, Refused { request, refusal })`; `LANGUAGES`, `languages(preferred)`; the track got joins the session's list (`PlaybackEvent::SubtitleTracks { session, tracks }`, in place of `Media::subtitles`) and shows; `SubtitleTrack::origin` (`Stream`, `Beside`, `Online`) | |
+| Backups | ([ADR-0023](../decisions/0023-weekly-backup.md); `tern_api::backup`'s top comment is the contract) `Request::Backup(BackupRequest::List { id }, Look { id, backup: BackupAt }, Restore { id, backup, parts: Vec<Part> (Watched / Settings / Sources / WireGuard / Library) })`; `CoreEvent::Backup(BackupEvent::Listed { id, backups: Result<Backups { kept: Vec<Backup { at, parts: Vec<(Part, PartState (Ready { entries } / Empty / Damaged))> }>, held: Option<Held (StoreDamaged / NoMarks / Failed)> }, BackupError (Busy, NotThere, Store, Unavailable, Backlog)> }, Looked { id, marks: Result<Marks { changed, gone, since }, _> }, Restored { id, done: Result<Restored { parts: Vec<(Part, PartDone (Restored / AtNextStart / Failed))>, marks }, _> }, Changed)` | |
 | Lifecycle | `ui::Ui` (`name`, `run(start, core, plane)`), `ui::Start { roots, settings }`, `ui::Next` (`Event`, `Plane`, `Stop`), `ui::channel` (`Link`, the core's end; `Core`, the UI's: `next`, `ask`, `catch_up`, `now`), the bounds `EVENTS`, `REQUESTS`, `STOPS_BEYOND`, `STOP_WITHIN`, `HANG_AFTER` (step 8) | a UI's tie-offs at start (ADR-0011, point 2): when a UI pins something |
 
 The settings' surface (`tern_api::settings`, step 6). The core sends what a UI needs to show
@@ -1072,6 +1073,7 @@ the display (its lock is held through the player's modesets). A still list wakes
 | `library-probe`, `library-ffprobe` | a file's information, for a UI or for the versions' lengths: the queue and the cache; FFmpeg's probe, one file at a time | a job, or the end (told on the same channels); while a file is probed, its answer, the request's wait or the end |
 | `library-hook` | Radarr's and Sonarr's calls, one at a time; runs only while an entry is installed or being installed | poll: the socket, its end (a wake pipe), and only with refusals counted, the minute until they are said |
 | `subtitles-online` | one search for subtitles online at a time (below, "Subtitles found online") | the next search or the end; the provider's answer, 15 s at most |
+| `backups` | the weekly backup, and a UI's requests about them (below, "Backups") | a request, or the next look (5 minutes after the start, then every 10); the loop's answer; `tern-wireguard` |
 | the rest of the library's, the saver and the helpers' | steps 1 to 3 below; the settings' file; the setup page, SSH, WireGuard, the time zone | their queues and what is due next; `setup-page` looks at its socket every 50 ms while the page is open, `ssh-helper`, `wireguard-helper` and `time-zone` at their tool every 10, 10 and 50 ms while it runs |
 
 `library-probe`, `library-hook` and the wait for a version's length don't wake with nothing
@@ -1086,7 +1088,7 @@ takes only the CPU time they leave. A thread without a line in the table stops a
 |---|---|---|
 | 0 (the program's) | main, `ui`, `screen`, `player-events`, and the player's threads (they start from `screen`) | drawing, keys, the display, playback: never lowered |
 | 5 | `library` (the worker), `library-pictures`, `lister` | the screen has a gap until they answer; the `ui` draws on meanwhile |
-| 10 | `library-tmdb` (the versions' lengths asked on it too), `library-search`, `library-search-tmdb`, `library-arr`, `library-probe`, `setup-page`, `ssh-helper`, `wireguard-helper`, `time-zone` | the user asked and is told when it is done, mostly the network's or a helper's time |
+| 10 | `library-tmdb` (the versions' lengths asked on it too), `library-search`, `library-search-tmdb`, `library-arr`, `library-probe`, `setup-page`, `ssh-helper`, `wireguard-helper`, `time-zone`, `backups` | the user asked and is told when it is done, mostly the network's or a helper's time |
 | 15 | `library-hook`, `settings-saver` | nobody waits |
 | 19 | `library-scan`, `library-told`, `library-ffprobe`, `subtitles-online` | long work through many files; a search for subtitles, always beside a film playing |
 
@@ -1983,6 +1985,54 @@ crate added, no `unsafe`.
   come before `Found`.
 - **The account** is logged into only before a download, its token kept in memory; refused, the
   search goes on without it and `Offer` says so until it changes.
+
+## Backups
+
+ADR-0023; the UI's side is `tern_api::backup`, whose top comment is the contract. No crate
+added, no `unsafe`.
+
+- **Where:** `/storage/.config/tern-shell/backups/tern-backup-<when made, in seconds since
+  1970>.txt`, the folder `0700` and the files `0600`: they hold keys, passwords and WireGuard's
+  private key. Text, tab-separated (`tern-host`'s `backup/format.rs` describes it): a format
+  version, then five parts, each between two marks of its own with its own CRC-32, so that wrong
+  data from the card costs the part it is in. About 0.5 MB for 1500 files.
+- **What is in one:** the marks of every file, those not watched too, with what tells the title
+  (path, size, TMDB's id, season and episode or date, name and year), and the marks that wait;
+  the settings but `setup.done` and `cache.*`; `tern-sources.conf` and `tern-sources.secrets` as
+  they are; WireGuard's config (read from the file `tern-wireguard` keeps: the helper shows it to
+  nobody) and whether it was on; the artwork picked, the dates added, the folders' kinds and the
+  titles asked for. Nothing that is fetched again, nothing of SSH's.
+- **When:** the newest is 7 days old or there is none, no file plays, no scan runs and the clock
+  is set: not before 2026, and not before the last thing the library did or the newest backup
+  (a clock behind them is believed once timesyncd says it is set, or after an hour). The
+  database's check comes first. Written, read back from the card past the page cache and only then
+  named (`tern_core::store::save_checked`); then the oldest go, down to two. One that can't be
+  made (`Held`) changes nothing and is tried again an hour later.
+- **Which is the newest** goes by the names; one from the future was made while the clock was
+  wrong and is placed by the number each file has inside.
+- **A restore** goes part by part, each whole or as it was: the marks in one transaction, the
+  library's choices in one, the settings and the sources by their keepers on the loop, WireGuard by
+  `tern-wireguard`. `tern-library`'s `store/backup.rs` has one plan of the marks that both
+  `Look` and `Restore` go by. A title is found by its file's path, else by TMDB's id, else by its
+  name and year; several versions of a film each keep their own.
+- **What waits:** marks and choices of files that aren't there stay in the tables `waiting_marks`
+  and `waiting_choices` (step 20), and are put on a file when a scan finds it, or when its group
+  is matched, unless it has marks of its own by then. A source removed by a restore leaves what
+  its files had there too.
+
+**Copying them off the box** (they are on its own card, no help when that fails whole): switch SSH
+on in Settings, then from a PC
+
+```
+scp -r root@<the box>:/storage/.config/tern-shell/backups .
+```
+
+and keep the copy as you would a password. **Onto a new box:** set it up, copy the files into the
+same folder (made if it isn't there), and restore from Settings, System, Backup, with no restart: the
+folder is read at each look. All of them are listed until the box makes a backup of its own,
+which leaves the newest two; it makes none while nothing is marked in its library. Restore the
+sources first or together with the rest: marks whose files the box doesn't have yet wait for
+the scan that finds them, also when the shares' folders have other names (then by title).
 
 ## Rules
 

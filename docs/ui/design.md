@@ -160,8 +160,10 @@ This replaces what the two sections below say where they differ; it is not built
   still. Recently added lists a series once (by its newest episode), and not at all while it
   is in Continue (above; its episodes are at Details, Episodes). **Continue** is in
   recently-watched order, one tile per series: the episode in progress (with its progress
-  bar), or the next episode after the last one watched; a small `S01E02` tag sits at the
-  foot of the poster.
+  bar), or the next episode after the last one watched; a small `S01E02` tag sits just under
+  the poster (the user, 2026-12-31: "just underneath the poster instead of on it"), flush with
+  its left edge as the row's title is, 8 px below it (`layout::tag_under`); for a series that
+  waits for its next episode, that one's number.
 - **OK on any TV tile brings its series' hero down** (the user, 2026-12-30: "clicking a poster
   should do the same thing as it does in the movies view"; until then it played Continue's
   episode and opened the episodes of the others), from Continue, Recently added and Top rated
@@ -234,24 +236,26 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   the same distance field as the glass) and fades in over 150 ms over the generated
   pattern, which stays as the placeholder (seeded by the item's id, so a title keeps its
   look). Where there is no poster (not matched, none on TMDB, not fetched yet) the pattern
-  carries the item's name in two lines, as before; under TV Continue's tag only the series'
-  name, above the tag, which says the episode (2026-12-30). **Nothing is written under a poster** of
-  Movies' or TV's rows, the focused one included (the user, 2026-12-30: "its already shown in
+  carries the item's name in two lines, as before; on TV's Continue only the
+  series' name, where the others have theirs: the tag says the episode (2026-12-31). **Nothing
+  but that tag is written under a poster** of Movies' or TV's rows, the focused one included (the user, 2026-12-30: "its already shown in
   the hero view so its redundant") and of a collection's view (2026-12-30); the full list's
   focused poster keeps its caption (its title and its year or episode). A resume point with a
   known length: a thin white progress bar along the tile's foot; watched: a green tick at its
   top right.
 - **A focused poster grows as one thing** (the user, 2026-12-30: "make it grow with the poster
   in unison"): by 8 % about its middle, and all that stands on it by the same factor in every
-  frame: TV's `S01E02` tag, the progress bar, the tick, the name on a poster not there yet, the
+  frame: TV's `S01E02` tag under it, the progress bar, the tick, the name on a poster not there yet, the
   fade over Continue's third (`layout::row_tile`, `Growing`; its small letters are drawn from
   letters of the grown size, `text::Face::SmallGrown`, so they are sharp grown too).
 - **The posters sit 18 px lower than their row's title band** (`TILE_DROP`, on both tabs), in
   the room the caption had, so a focused one, grown, is clear of "Continue" or "Recently added":
   11 px from the letters' lowest point to its outline (the user, 2026-12-30: "only move the
   poster row down, keep everything else where it is"; it lay over the title by 7 px). The row
-  titles, the rows' pitch, the page's scroll and the hero are where they were. The 18 px come in
-  as the rows rise: while they peek as much of the posters shows as before
+  titles, the rows' pitch, the page's scroll and the hero are where they were, with TV's tag under
+  the posters too (2026-12-31): under a focused one, grown, it ends 27 px above the frame's foot,
+  in the half room (24 px) that the captions of the full list, Search and Explore keep. The
+  18 px come in as the rows rise: while they peek as much of the posters shows as before
   (`layout::tile_drop`).
 - **TV's Resume** shows **wide tiles** (16:9, two columns wide, 474 x 267): the episode's
   still, else the show's backdrop, darkened toward the foot under the show's name, the
@@ -278,7 +282,8 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   a 640 x 160 box at its bottom left) or, without one, the title in large type; then year ·
   runtime · certification · up to three genres (an episode's number and title first, the
   state last: "Resumes at 40:00 of 2:12:00", "Watched"), the rating's place left empty
-  until ratings come; then two lines of the overview. Under all of the cluster, over the
+  until ratings come; then two lines of the overview, cut with "…" (all of it on the title's own
+  hero: "The whole overview", below). Under all of the cluster, over the
   backdrop, lies one **shade** (the user, 2026-12-30, of the soft-edged rectangle there
   before: "a pretty ugly hard cornered rectangle"; "a single shape that shifts right and up
   to cover the whole screen in the details page"; "the feather should be nice and gradual"):
@@ -289,7 +294,8 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   that at 0.44 of its reach, half at 0.71, nothing at the end, on a curve with no edge. The
   longest logo, overview and bubbles lie in nearly all of it; only the longest facts and
   titles reach into the feather. It is the same whatever the words, so a change of hero
-  leaves it as it is. It rises and lowers with the cluster on the same springs, whole beneath
+  leaves it as it is (a title's own hero, its words higher for its whole overview, has it as much
+  higher). It rises and lowers with the cluster on the same springs, whole beneath
   it to the frame's foot, and goes as the cluster goes up under the bars. As the details
   open its middle goes to the frame's top right corner on their spring, which leaves the
   whole frame evenly dark; Back is the same backwards; a cross-fade of two screens moves the
@@ -1064,9 +1070,21 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   1080p, 33 MB at 2160p); the overlay's "kept still" counts the draws laid from it.
 
 - **Setup wizard** (System, its own category Setup, first in the section; ADR-0017): a
-  button, "Runs the first-start setup again: from your phone or on the TV". OK asks the core
-  for `SetupRequest::Again` (`setup.done` off: the wizard shows again after a restart too,
-  until finished) and opens the wizard; Back from its Welcome returns to Settings.
+  button, "Runs the first-start setup again: from your phone or on the TV". OK opens
+  the wizard; Back from its Welcome returns to Settings. The box stays set up meanwhile
+  (`setup.done`), so left early it doesn't come back at the next start (the user, 2026-12-31).
+- **Backup** (System, category Backup, after Setup; ADR-0023, `crate::backup`; 2026-12-31): a
+  row per weekly backup kept, the newest first, "Restore from 28 December" (its day where the
+  box is; the year when it isn't this one's, the time when both are of one day), or an inactive
+  "No backup yet"; under them in the warm red why no new one was made, when the core holds it
+  back. OK on one puts its parts in the rows' place under its name as the pane's title, Back or
+  Left return: a switch a part, all off at first ("Not in this backup" and "Can't be read" are
+  dimmed), then **Restore**, dimmed until one is on, which needs OK twice. The line under the
+  watched marks says what restoring them does now (how many titles go back, how many added since
+  keep theirs, how many are no longer in the library). How it went is said as a message wherever
+  Home is by then, for 8 s or longer by its length; a message too long for one line takes up to
+  four, growing up from its place (down, over the video). After a repair of the library's
+  database that lost marks its message also says that a backup has them, when one does.
 - **SSH** (Network, category SSH, after WireGuard; LibreELEC's "Enable SSH" and "SSH
   Password" rows, which it replaces, left the catalogue, its "Disable SSH Password" stays
   among LibreELEC: Services' inactive rows): **SSH**, a switch (`SetupRequest::SshSwitch`;
@@ -1581,15 +1599,16 @@ details should slide up from below and take up half the screen."). As built:
   room (eleven lines).
 - **From the hero's Details**, on the hero's morph spring while Details becomes Options:
   the cluster slides up from the hero's place to the top half; its facts line, cut to the
-  hero's width, cross-fades into the whole line; the overview opens from its two lines to
-  the whole (a line the whole begins with cross-fades in place, the rest of it coming in;
-  a line whose breaks differ goes out over the first half and the whole's comes in over
-  the second, so no two lines are ever drawn over each other; the lines past the hero's
-  come in one after another); the buttons ride under it. At the same time the pane
+  hero's width, cross-fades into the whole line; the overview opens from its two lines (from a
+  title's own hero: from all its lines) to the details' wider ones (what a line begins with alike
+  stays, the rest of it coming in; one whose breaks differ goes before the wider one comes, so no
+  two lines are ever drawn over each other; several change one after another from the top down;
+  the lines past the hero's come in, and those past the details' go, as the buttons make or take
+  their room); the buttons ride under it. At the same time the pane
   **comes up from below the frame** into the bottom half: it moves, it doesn't fade
   (`Layer::rises`).
 - **Back** runs it backwards: the pane goes down out of the frame, the cluster slides back
-  down to the hero's place, the overview closes to its two lines, Options becomes Details
+  down to the hero's place, the overview closes to what the hero had, Options becomes Details
   again; frame for frame the opening's frames in reverse order (below, "Back is the
   opening run backwards").
 - **Up and Down do nothing** on the screen (nothing is above or below the buttons; the
@@ -1615,8 +1634,8 @@ described earlier. the two buttons should be play and options."
 - **Selecting a title** does what it did: a film in progress resumes, an episode plays, a
   show opens its seasons and episodes; any other film opens **the title's hero**: its
   backdrop over the frame (cross-fading in, as a change of screen does), its cluster where
-  Home's hero has it with the rows peeking (logo or title, facts and ratings, two lines of
-  overview), **Play** (Resume) and **Details**, the focus on Play. Rows, the full list,
+  Home's hero has it with the rows peeking (logo or title, facts and ratings, the whole
+  overview: below), **Play** (Resume) and **Details**, the focus on Play. Rows, the full list,
   Search's results and Explore's posters alike. An Explore poster or a TMDB result not in
   the library opens its own hero the same way: **Request** (the instance's state, as
   before), Request more for a show with seasons not all there, **Details**, the "Not in
@@ -1649,6 +1668,30 @@ described earlier. the two buttons should be play and options."
   and its line. The seasons' list for a show opens under the buttons, over the pane. The
   hero and the screen say the same details (`ExploreView::told`), so opening it and going
   back change no word.
+
+### The whole overview (the user, 2026-12-31)
+
+"for all hero views, when a title is clicked and the hero view slides down into focus, show the
+full summary. leave the truncated one in the normal hero view though." As built
+(`layout/overview.rs`):
+
+- **A title's own hero** (by OK from a row, a collection, the full lists, Search, Explore; a
+  film's, a series', a title's not in the library) shows its overview whole, at the tab's hero's
+  width (1040 px). **The tab's hero**, over a row or brought down by Up, keeps two lines and "…",
+  and so does the details' turn from there.
+- **The words grow upwards:** the buttons are where the tab's hero has them; the logo, the facts
+  and the overview's first line stand 34 px higher for each line past the second. Two lines or
+  fewer look as before.
+- **13 lines at most** (`SUMMARY_LINES`), then "…": as many as leave the logo no higher than over
+  the rows. TMDB's longest, 1000 characters, take about 12. (The details hold 4 wider ones, as
+  before.)
+- **It opens with the slide,** on its spring: the first two lines come down with the hero, less far
+  than the buttons, and the rest comes in line by line in the room between, "…" giving way to the
+  second line's end. Back is the same backwards, and part way either turns round where it is; Back
+  twice from the details closes them and goes up in one motion.
+- **Words that come late** or change language while the title is open: what was there goes, the
+  words above move to their new place on the hero's spring, what is there now comes
+  (`Overviews`).
 
 ### A series' screen (the user, 2026-12-29)
 

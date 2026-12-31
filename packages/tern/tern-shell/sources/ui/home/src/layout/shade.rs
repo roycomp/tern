@@ -13,15 +13,19 @@
 //! frame's foot, and goes as the cluster goes up under the bars.
 //!
 //! What it is depends on where the cluster is and how far open the details are, never on the
-//! words: a change of title leaves it as it is, and a change of screen by the cross-fade moves
-//! the one shade from the old screen's to the new one's (`crate::view::View::blend`). The
+//! words of a tab's hero: a change of title leaves it as it is. On a title's own hero, whose
+//! words stand higher for its whole overview, it is as much higher (`super::overview`). A change
+//! of screen by the cross-fade moves the one shade from the old screen's to the new one's
+//! (`crate::view::View::blend`). The
 //! renderer darkens the backdrop by it in the draw that lays the backdrop
 //! (`crate::scene::Shade`, `crate::shaders::GROUND_FS`).
 
 use crate::home::{Home, Tab};
 use crate::scene::{Shade, VIEW_W};
-use crate::view::View;
+use crate::text::Fonts;
+use crate::view::{TitleScreen, View};
 
+use super::overview::{Opened, Overview, Said};
 use super::{BUTTON_H, HERO_BUTTONS, LOGO, ROWS_PEEK, page_fade, smooth};
 
 /// How much of the backdrop's light it takes where it is whole, at the hero: a little more than
@@ -72,22 +76,35 @@ fn with_bars(s: Shade, there: f32) -> Shade {
     }
 }
 
-/// How much of the cluster `dy` below its place still shows under a page's fade (`fade`, its
-/// two heights): 1 until its top reaches the fade, 0 once its bubbles' foot is through it.
-fn shows(dy: f32, fade: (f32, f32)) -> f32 {
-    let (top, foot) = (LOGO[1] + dy, HERO_BUTTONS + BUTTON_H + dy);
+/// How much of the cluster `dy` below its place, its words `up` higher ([`higher`]), still shows
+/// under a page's fade (`fade`, its two heights): 1 until its top reaches the fade, 0 once its
+/// bubbles' foot is through it.
+fn shows(dy: f32, up: f32, fade: (f32, f32)) -> f32 {
+    let (top, foot) = (LOGO[1] + dy - up, HERO_BUTTONS + BUTTON_H + dy);
     let gone = (fade.1 - top) / (foot - top + fade.1 - fade.0);
     1.0 - smooth(0.0, 1.0, gone)
 }
 
+/// How much higher over its buttons a title's hero has its words than the tab's hero has them,
+/// for the rest of its overview ([`Overview::higher`]), `summary` of it: the shade is as much
+/// higher.
+fn higher(fonts: &Fonts, view: &View, said: Said, summary: f32) -> f32 {
+    let o = Opened {
+        summary,
+        details: 0.0,
+        own: true,
+    };
+    Overview::of(fonts, view, said, o).higher()
+}
+
 /// The shade of the frame for Home and its view now, before any cross-fade.
-pub(crate) fn shade(home: &Home, view: &View) -> Shade {
+pub(crate) fn shade(fonts: &Fonts, home: &Home, view: &View) -> Shade {
     // the tab's hero's cluster, on its springs (a title's hero that slides is on them too, and
     // so is one its Details opened)
     let dy = view.peek.value - view.page.value;
-    let sprung = |p: f32| {
-        let s = hill(dy, p);
-        let there = shows(dy, page_fade(home));
+    let sprung = |up: f32, p: f32| {
+        let s = hill(dy - up, p);
+        let there = shows(dy, up, page_fade(home));
         Shade {
             strength: s.strength * (there + (1.0 - there) * p.clamp(0.0, 1.0)),
             ..s
@@ -102,16 +119,20 @@ pub(crate) fn shade(home: &Home, view: &View) -> Shade {
     // a title's screen: its hero, its details, or between (its artwork to choose from comes over
     // its details)
     let title = match (&home.detail, &home.explore_detail) {
-        (Some(d), _) => Some((d.open, d.slides, d.from_hero)),
-        (None, Some(e)) => Some((e.open, e.slides, e.from_hero)),
+        (Some(d), _) => Some((d.open, d.slides, d.from_hero, super::film_said(home, d))),
+        (None, Some(e)) => {
+            let said = super::explore::title_said(home, e);
+            Some((e.open, e.slides, e.from_hero, said))
+        }
         (None, None) => None,
     };
-    if let Some((open, slides, by_hero)) = title {
+    if let Some((open, slides, by_hero, said)) = title {
         let p = view.openness(open);
+        let up = higher(fonts, view, said, super::summary(view, by_hero, slides));
         return match (slides, by_hero) {
-            (true, _) => with_bars(sprung(p), bars * (1.0 - view.slid())),
-            (false, true) => with_bars(sprung(p), bars),
-            (false, false) => hill(ROWS_PEEK, p),
+            (true, _) => with_bars(sprung(up, p), bars * (1.0 - view.slid())),
+            (false, true) => with_bars(sprung(up, p), bars),
+            (false, false) => hill(ROWS_PEEK - up, p),
         };
     }
     if home.show.is_some() {
@@ -131,6 +152,12 @@ pub(crate) fn shade(home: &Home, view: &View) -> Shade {
     }
     // (a title's screen going back into the tab's hero)
     let p = super::held_closing(view).map_or(0.0, |(_, p)| p);
-    let away = view.sliding_out().map_or(0.0, |(_, s)| s);
-    with_bars(sprung(p), bars * (1.0 - away))
+    let (away, up) = view.sliding_out().map_or((0.0, 0.0), |(t, s)| {
+        let said = match t {
+            TitleScreen::Film(v) => super::film_said(home, v),
+            TitleScreen::Title(v) => super::explore::title_said(home, v),
+        };
+        (s, higher(fonts, view, said, s))
+    });
+    with_bars(sprung(up, p), bars * (1.0 - away))
 }

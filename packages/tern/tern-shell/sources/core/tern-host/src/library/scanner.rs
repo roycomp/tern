@@ -326,8 +326,11 @@ impl Scanner {
                 todo = quiet;
             }
             if !todo.is_empty() || requested {
+                self.shared.set(|w| w.scanning = true);
+                let listed = self.round(&mut lib, &todo, &mut due, &mut start);
+                self.shared.set(|w| w.scanning = false);
                 // a share listed: the network is up, TMDB may be tried at once
-                if self.round(&mut lib, &todo, &mut due, &mut start) {
+                if listed {
                     self.fetch.network_up();
                 } else {
                     self.fetch.kick();

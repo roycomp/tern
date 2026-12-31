@@ -451,6 +451,9 @@ fn without_chapters_a_step_is_the_setting_s() {
     assert_eq!(t.p.status().step_without_chapters, Duration::from_secs(120));
     t.p.pause();
     assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    // from the start, however far a busy machine let it play before the pause
+    t.p.seek(0.0, false);
+    assert!(wait_for(&t.p, |s| near(s.position, 0)));
     for (step, to) in [
         (ChapterStep::Next, 120),
         (ChapterStep::Next, 240),

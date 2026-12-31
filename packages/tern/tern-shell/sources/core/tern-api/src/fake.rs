@@ -52,6 +52,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use crate::backup::fake::{FAKE_BACKUP, FakeBackups};
 use crate::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListErrorKind, ListId, Listing, Place,
     Root, RootKind,
@@ -103,6 +104,7 @@ pub struct FakeCore {
     sources: FakeSources,
     setup: FakeSetup,
     subtitles: FakeSubtitles,
+    backups: FakeBackups,
 }
 
 impl FakeCore {
@@ -205,6 +207,10 @@ impl FakeCore {
                 self.ready.extend(answers.into_iter().map(CoreEvent::from));
             }
             Request::Setup(r) => self.setup_request(r),
+            Request::Backup(r) => {
+                let playing = self.sessions.current().is_some();
+                self.ready.push(self.backups.request(r, playing).into());
+            }
             Request::Subtitles(r) => {
                 let settings = self.settings.snapshot();
                 let answers = self
@@ -244,18 +250,15 @@ impl FakeCore {
         self.ready.push(answer.into());
     }
 
-    /// A setup request, as the core answers it: `Finish` and `Again` switch `setup.done` (the
-    /// settings' change first, then the answer); the rest are the setup's ([`FakeSetup`]).
+    /// A setup request, as the core answers it: `Finish` switches `setup.done` on
+    /// (the settings' change first, then the answer); the rest are the setup's ([`FakeSetup`]).
     fn setup_request(&mut self, r: &SetupRequest) {
-        let done = match r {
-            SetupRequest::Finish { .. } => true,
-            SetupRequest::Again { .. } => false,
-            _ => {
-                let answers = self.setup.request(r);
-                self.ready.extend(answers.into_iter().map(CoreEvent::from));
-                return;
-            }
-        };
+        if !matches!(r, SetupRequest::Finish { .. }) {
+            let answers = self.setup.request(r);
+            self.ready.extend(answers.into_iter().map(CoreEvent::from));
+            return;
+        }
+        let done = true;
         let changed = self
             .settings
             .set_by_the_core(SETUP_DONE, crate::settings::Value::Switch(done));
@@ -465,6 +468,11 @@ impl FakeCore {
         &mut self.library
     }
 
+    /// The backups, for a test to change what they hold and how a restore goes.
+    pub fn backups_mut(&mut self) -> &mut FakeBackups {
+        &mut self.backups
+    }
+
     /// The media sources, as the core has them now.
     pub fn sources(&self) -> &FakeSources {
         &self.sources
@@ -568,6 +576,7 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
         | CoreEvent::Library(_)
         | CoreEvent::Sources(_)
         | CoreEvent::Setup(_)
+        | CoreEvent::Backup(_)
         | CoreEvent::Subtitles(_) => None,
     }
 }
@@ -584,6 +593,7 @@ pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
         | CoreEvent::Library(_)
         | CoreEvent::Sources(_)
         | CoreEvent::Setup(_)
+        | CoreEvent::Backup(_)
         | CoreEvent::Subtitles(_) => None,
     }
 }
@@ -622,6 +632,7 @@ mod tests {
                 | CoreEvent::Library(_)
                 | CoreEvent::Sources(_)
                 | CoreEvent::Setup(_)
+                | CoreEvent::Backup(_)
                 | CoreEvent::Subtitles(_) => panic!("not a listing: {e:?}"),
             })
             .collect()
@@ -1021,7 +1032,7 @@ mod setup_tests {
     }
 
     #[test]
-    fn setup_done_is_a_setting_finish_and_again_switch() {
+    fn setup_done_is_a_setting_finish_switches_on() {
         let mut core = FakeCore::new();
         assert_eq!(done(&core), Some(Value::Switch(false)));
         assert!(
@@ -1045,8 +1056,6 @@ mod setup_tests {
             ]
         ));
         assert_eq!(done(&core), Some(Value::Switch(true)));
-        core.send(SetupRequest::Again { id: SetupId(2) }.into());
-        assert_eq!(done(&core), Some(Value::Switch(false)));
     }
 
     #[test]

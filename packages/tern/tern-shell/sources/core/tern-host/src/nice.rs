@@ -10,7 +10,8 @@
 //! - **Inherited:** Linux starts a thread, and a child process, with the priority of the
 //!   thread that starts it. `library-arr` starts `library-hook`, `library-search` starts
 //!   `library-search-tmdb`; `time-zone` runs `tern-timezone`, `ssh-helper`,
-//!   `wireguard-helper` and `setup-page` run `tern-ssh` and `tern-wireguard`: short work of
+//!   `wireguard-helper`, `backups` and `setup-page` run `tern-ssh` and `tern-wireguard`: short
+//!   work of
 //!   the same kind, rightly at its starter's priority (the services these start are
 //!   systemd's children, not ours). Nothing of playback or the
 //!   display starts from a lowered thread but the panic hook's `panic-sdr`, when a lowered
@@ -45,7 +46,7 @@ pub(crate) fn tier(name: &str) -> Option<libc::c_int> {
         // searches; Explore's lists and the rounds of matching, the versions' lengths asked
         // among them; the requests to Radarr and Sonarr; a file's information (the probe
         // itself is library-ffprobe); the phone's page, SSH, WireGuard and the
-        // time zone
+        // time zone; the backups' list and restores (and the week's backup)
         "library-search"
         | "library-search-tmdb"
         | "library-tmdb"
@@ -54,6 +55,7 @@ pub(crate) fn tier(name: &str) -> Option<libc::c_int> {
         | "setup-page"
         | "ssh-helper"
         | "wireguard-helper"
+        | "backups"
         | "time-zone" => Some(ASKED),
         // an instance's calls; the settings' file
         "library-hook" | "settings-saver" => Some(UNSEEN),
@@ -112,7 +114,7 @@ mod tests {
     use crate::threads;
 
     /// Every thread's priority, as the module's comment gives it.
-    const THREADS: [(&str, libc::c_int); 21] = [
+    const THREADS: [(&str, libc::c_int); 22] = [
         ("ui", 0),
         ("screen", 0),
         ("player-events", 0),
@@ -128,6 +130,7 @@ mod tests {
         ("ssh-helper", 10),
         ("wireguard-helper", 10),
         ("time-zone", 10),
+        ("backups", 10),
         ("library-hook", 15),
         ("settings-saver", 15),
         ("library-scan", 19),

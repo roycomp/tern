@@ -18,8 +18,11 @@
 
 use tern_api::settings::{SettingsEvent, SettingsId, SettingsRequest, Snapshot, changes};
 use tern_core::mode::{ModeKey, UiModeOutcome};
-use tern_core::prefs::{Detected, INTERFACE_TIME_ZONE, NETWORK_WAIT_AT_BOOT, Prefs, Refusal};
+use tern_core::prefs::{
+    Applies, Detected, INTERFACE_TIME_ZONE, NETWORK_WAIT_AT_BOOT, Prefs, Refusal,
+};
 use tern_core::settings::Settings;
+use tern_core::store::Store;
 
 use crate::api;
 
@@ -145,6 +148,37 @@ impl Keeper {
                 out
             }
         }
+    }
+
+    /// A backup's settings in place of today's (docs/decisions/0023-weekly-backup.md;
+    /// `Prefs::restored`), all of them or none: `apply` is given the time zone and the network
+    /// wait they leave, first, and its refusal is the restore's. Told as a change of the
+    /// core's; and whether some of it is taken at the next start only.
+    pub(crate) fn restore(
+        &mut self,
+        backup: Store,
+        apply: &mut dyn FnMut(OnTheBox<'_>) -> Result<(), Refusal>,
+    ) -> Result<(Outcome, bool), Refusal> {
+        let next = self.prefs.restored(backup);
+        apply(OnTheBox::TimeZone(&next.time_zone()))?;
+        if let Err(refusal) = apply(OnTheBox::NetworkWait(next.network_wait_at_boot())) {
+            // as it was; one that can't be put back shows at the next look at the zone
+            let _ = apply(OnTheBox::TimeZone(&self.prefs.time_zone()));
+            return Err(refusal);
+        }
+        let later = next
+            .all()
+            .iter()
+            .filter(|s| s.applies == Some(Applies::NextStart))
+            .any(|s| {
+                self.prefs
+                    .setting(s.key)
+                    .is_none_or(|was| was.value != s.value)
+            });
+        let stored = next.store() != self.prefs.store();
+        self.prefs = next;
+        let ui_mode = self.ui_mode_changed();
+        Ok((self.changed(stored, ui_mode, None), later))
     }
 
     /// A TV was found (at each connection): the Auto groups follow it, the store's cache of

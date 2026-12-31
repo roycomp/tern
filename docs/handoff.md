@@ -29,7 +29,7 @@ the debrid service fails the plan's limits. Nothing goes into Tern before the re
 
 - **Streaming:** the service's key in the gitignored `.work/streaming.conf`, their downloader paused, and their word to run.
 
-- **To try on the TV** (the box runs `371af96-home`, 2026-12-30. New in it: the TV view's OK, posters without
+- **To try on the TV** (the box runs `dd59bee-home`, 2026-12-31. New in it: a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
   captions, the hero's shade, the popups' second): the shade above all: bands in a dark
   slope in SDR and HDR, the Details turn's and the row move's smoothness (GPU time not measured). Also a series marked
   watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the bigger bubbles;

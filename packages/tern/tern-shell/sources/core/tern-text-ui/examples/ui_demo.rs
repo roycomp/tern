@@ -326,6 +326,7 @@ impl Demo {
                 | Request::Library(_)
                 | Request::Sources(_)
                 | Request::Setup(_)
+                | Request::Backup(_)
                 | Request::Subtitles(_) => None,
             };
             self.fake.send(r);

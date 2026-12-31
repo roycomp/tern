@@ -493,6 +493,7 @@ mod tests {
                     | Request::Power(_)
                     | Request::Sources(_)
                     | Request::Setup(_)
+                    | Request::Backup(_)
                     | Request::Subtitles(_) => None,
                 })
                 .collect(),

@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 18, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 20, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -69,6 +69,11 @@
 //!   user's Sonarr has it ([`Library::put_air_times`]); the logos TMDB has as `.svg`, which
 //!   were given up as unreadable, due again (asked as `.png` now: `tmdb::api::picture`).
 //! - Step 19: the episodes of a show that was in two groups are in one ([`meta`]'s comment).
+//! - Step 20 (ADR-0023, [`backup`]): what a restored backup has for files, folders and titles
+//!   that aren't in the library: `waiting_marks` (a file's marks, and all that says which title
+//!   it is; `path_only`: they wait for that path only) and `waiting_choices` (`what` 1: when a
+//!   file was added, by its path; 2: what a folder was said to hold, by its path; 3: a title's
+//!   artwork picked, by its kind and TMDB id).
 //!
 //! `state` also has `introdb` ([`Library::introdb`]): where IntroDB's data, a file beside the
 //! pictures, stands.
@@ -441,6 +446,34 @@ pub const MIGRATIONS: &[&str] = &[
         ON o.kind = 2 AND o.title = g.title WHERE g.id = recognised.grp)
         WHERE grp IN (SELECT g.id FROM groups g WHERE g.kind = 2 AND EXISTS (
             SELECT 1 FROM groups o WHERE o.kind = 2 AND o.title = g.title AND o.id < g.id));",
+    // 20: what a restored backup has for what isn't in the library (ADR-0023)
+    "CREATE TABLE waiting_marks (
+        id INTEGER PRIMARY KEY,
+        path BLOB NOT NULL UNIQUE,
+        path_only INTEGER NOT NULL CHECK (path_only IN (0, 1)),
+        size INTEGER NOT NULL,
+        kind INTEGER NOT NULL CHECK (kind IN (0, 1, 2)),
+        which TEXT NOT NULL,
+        edition TEXT,
+        tmdb INTEGER,
+        name TEXT NOT NULL,
+        year INTEGER,
+        title TEXT,
+        title_year INTEGER,
+        position_ms INTEGER NOT NULL,
+        duration_ms INTEGER,
+        watched INTEGER NOT NULL CHECK (watched IN (0, 1)),
+        last_played INTEGER,
+        play_count INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX waiting_marks_by_which ON waiting_marks (which, kind);
+    CREATE TABLE waiting_choices (
+        id INTEGER PRIMARY KEY,
+        what INTEGER NOT NULL CHECK (what IN (1, 2, 3)),
+        key BLOB NOT NULL,
+        value TEXT NOT NULL,
+        UNIQUE (what, key)
+    ) STRICT;",
 ];
 
 /// The connection's settings, at every open.
@@ -919,9 +952,16 @@ impl Library {
         {
             return Ok(PlaceId(id));
         }
-        self.stmt("INSERT INTO places (root) VALUES (?1)")?
+        // with what a restored backup says it holds, if one does ([`backup`])
+        self.stmt(
+            "INSERT INTO places (root, kind) VALUES (?1, coalesce((SELECT CAST(value AS INTEGER) \
+             FROM waiting_choices WHERE what = 2 AND key = ?1), 0))",
+        )?
+        .execute(&[Value::Blob(bytes)])?;
+        let id = PlaceId(self.conn.last_insert_rowid());
+        self.stmt("DELETE FROM waiting_choices WHERE what = 2 AND key = ?1")?
             .execute(&[Value::Blob(bytes)])?;
-        Ok(PlaceId(self.conn.last_insert_rowid()))
+        Ok(id)
     }
 
     pub fn places(&mut self) -> Result<Vec<Place>> {
@@ -949,35 +989,40 @@ impl Library {
             .filter(|p| p.root.starts_with(&root))
             .map(|p| p.id)
             .collect();
-        self.transaction(|lib| {
-            let mut files = 0;
-            for id in &ids {
-                files += lib
-                    .stmt("DELETE FROM files WHERE place = ?1")?
-                    .execute(&[Value::Int(id.0)])?;
-                lib.stmt("DELETE FROM places WHERE id = ?1")?
-                    .execute(&[Value::Int(id.0)])?;
-            }
-            Ok(files)
-        })
+        self.transaction(|lib| lib.drop_places(&ids))
+    }
+
+    fn drop_places(&mut self, ids: &[PlaceId]) -> Result<usize> {
+        let mut files = 0;
+        for id in ids {
+            files += self
+                .stmt("DELETE FROM files WHERE place = ?1")?
+                .execute(&[Value::Int(id.0)])?;
+            self.stmt("DELETE FROM places WHERE id = ?1")?
+                .execute(&[Value::Int(id.0)])?;
+        }
+        Ok(files)
     }
 
     /// Says what a place holds (the per-place setting); files are recognised again at the
     /// next scan.
     pub fn set_place_kind(&mut self, place: PlaceId, kind: PlaceKind) -> Result<()> {
-        self.transaction(|lib| {
-            let changed = lib
-                .stmt("UPDATE places SET kind = ?2 WHERE id = ?1 AND kind != ?2")?
-                .execute(&[Value::Int(place.0), Value::Int(kind.code())])?;
-            if changed > 0 {
-                lib.stmt(
-                    "UPDATE recognised SET rules = 0 \
-                     WHERE file IN (SELECT id FROM files WHERE place = ?1)",
-                )?
-                .execute(&[Value::Int(place.0)])?;
-            }
-            Ok(())
-        })
+        self.transaction(|lib| lib.say_kind(place, kind).map(drop))
+    }
+
+    /// Whether it changed. In the caller's transaction.
+    fn say_kind(&mut self, place: PlaceId, kind: PlaceKind) -> Result<bool> {
+        let changed = self
+            .stmt("UPDATE places SET kind = ?2 WHERE id = ?1 AND kind != ?2")?
+            .execute(&[Value::Int(place.0), Value::Int(kind.code())])?;
+        if changed > 0 {
+            self.stmt(
+                "UPDATE recognised SET rules = 0 \
+                 WHERE file IN (SELECT id FROM files WHERE place = ?1)",
+            )?
+            .execute(&[Value::Int(place.0)])?;
+        }
+        Ok(changed > 0)
     }
 
     /// Whether a whole scan has been through the place ([`crate::scan::scan`]).
@@ -991,6 +1036,7 @@ impl Library {
 
     /// A whole scan has been through the place: new files are dated by the scan's time.
     pub fn mark_scanned(&mut self, place: PlaceId) -> Result<()> {
+        self.drop_waiting_dates(place)?;
         self.stmt("UPDATE places SET scanned = 1 WHERE id = ?1 AND scanned = 0")?
             .execute(&[Value::Int(place.0)])?;
         Ok(())
@@ -1057,6 +1103,7 @@ impl Library {
         mtime_ns: i64,
         first_seen: i64,
     ) -> Result<FileId> {
+        let first_seen = self.settle_added(place, rel, first_seen)?;
         self.stmt(
             "INSERT INTO files (place, path, size, mtime, first_seen) VALUES (?1, ?2, ?3, ?4, ?5)",
         )?
@@ -1091,7 +1138,7 @@ impl Library {
     pub(crate) fn update_back(&mut self, id: FileId) -> Result<()> {
         self.stmt("UPDATE files SET missing_since = NULL WHERE id = ?1")?
             .execute(&[Value::Int(id.0)])?;
-        Ok(())
+        self.settle(id)
     }
 
     /// A file found at a new path in its place.
@@ -1120,7 +1167,7 @@ impl Library {
         Ok(())
     }
 
-    /// Keeps what `file` was recognised as.
+    /// Keeps what `file` was recognised as, and puts on it the marks that wait for it.
     pub(crate) fn put_recognised(&mut self, file: FileId, what: &Recognised) -> Result<()> {
         let empty = Ids::default();
         #[allow(clippy::type_complexity)]
@@ -1202,7 +1249,7 @@ impl Library {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?
         .execute(&params)?;
-        Ok(())
+        self.settle(file)
     }
 
     /// Deletes the files missing since before `before` (s), with their state; how many.
@@ -1400,6 +1447,7 @@ impl Library {
     }
 }
 
+pub mod backup;
 pub mod films;
 mod marks;
 pub mod meta;

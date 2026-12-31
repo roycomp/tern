@@ -14,8 +14,8 @@ use tern_core::browse::{Entry, ListErrorKind, Listed, Place};
 const ROOT: &str = "/storage/network/media";
 
 /// A place in memory: files by path below the root, with their size and time.
-struct Fake {
-    root: PathBuf,
+pub(crate) struct Fake {
+    pub(crate) root: PathBuf,
     files: BTreeMap<String, Stat>,
     /// Folders (below the root; "" the root) whose listing fails.
     failing: HashSet<String>,
@@ -29,7 +29,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(files: &[(&str, u64, i64)]) -> Fake {
+    pub(crate) fn new(files: &[(&str, u64, i64)]) -> Fake {
         Fake {
             root: PathBuf::from(ROOT),
             files: files

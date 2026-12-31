@@ -388,6 +388,8 @@ impl App {
             CoreEvent::Library(e) => self.library_event(e, now),
             // the text UI has no media sources' page: it asks for none, so none is answered
             CoreEvent::Sources(SourcesEvent::Sources { .. } | SourcesEvent::Changed) => Vec::new(),
+            // (the backups are the GPU UI's Settings')
+            CoreEvent::Backup(_) => Vec::new(),
             // nor a setup screen (the GPU UI's first-boot wizard): it asks for none either
             CoreEvent::Setup(
                 SetupEvent::Started { .. }
@@ -1424,6 +1426,7 @@ mod tests {
                 | Request::Library(_)
                 | Request::Sources(_)
                 | Request::Setup(_)
+                | Request::Backup(_)
                 | Request::Subtitles(_) => None,
             })
             .collect()
@@ -2491,6 +2494,7 @@ mod tests {
             | Request::Library(_)
             | Request::Sources(_)
             | Request::Setup(_)
+            | Request::Backup(_)
             | Request::Subtitles(_) => {
                 panic!("not a playback request")
             }

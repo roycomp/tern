@@ -45,7 +45,7 @@ fn film_name(title: &str, edition: Option<&str>, part: Option<u8>) -> String {
 }
 
 /// A date's day and month: `5 March`.
-fn day_month(d: tern_api::library::Date) -> String {
+pub fn day_month(d: tern_api::library::Date) -> String {
     const MONTHS: [&str; 12] = [
         "January",
         "February",

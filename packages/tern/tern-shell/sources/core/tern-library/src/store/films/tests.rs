@@ -429,6 +429,7 @@ fn schema_16_fetches_every_film_again_for_its_collection() {
         .expect("open")
         .execute_batch(
             "DROP TABLE runtimes; DROP TABLE air_times;
+             DROP TABLE waiting_marks; DROP TABLE waiting_choices;
              DROP TABLE collections;
              DROP INDEX titles_by_collection;
              ALTER TABLE titles DROP COLUMN collection;

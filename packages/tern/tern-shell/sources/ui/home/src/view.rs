@@ -253,8 +253,9 @@ pub struct SetSprings {
     /// A media source's editor or Tern's entry's dialog: shown (0 to 1), its lens's row.
     pub ed: Spring,
     pub ed_lens: Spring,
-    /// The section and the list the springs last followed (a new one snaps them).
-    section: usize,
+    /// The section (a backup's parts in it) and the list the springs last followed (a new one
+    /// snaps them).
+    section: (usize, Option<tern_api::backup::BackupAt>),
     popup_key: Option<String>,
     kb_open: bool,
     ed_open: bool,
@@ -277,7 +278,7 @@ impl SetSprings {
             kb_w: Spring::new(1.0, speed::MOVE),
             ed: Spring::new(0.0, speed::FADE),
             ed_lens: Spring::new(0.0, speed::MOVE),
-            section: 0,
+            section: (0, None),
             popup_key: None,
             kb_open: false,
             ed_open: false,
@@ -331,9 +332,10 @@ impl SetSprings {
         self.row_lens.to(t.row_lens);
         self.side.to(t.side);
         let s = &home.settings;
-        if s.section != self.section {
+        let section = (s.section, s.backup.opened());
+        if section != self.section {
             // another section's rows: shown in place, nothing glides across
-            self.section = s.section;
+            self.section = section;
             self.scroll.snap(t.scroll);
             self.row_lens.snap(t.row_lens);
         }
@@ -753,6 +755,8 @@ pub struct View {
     /// in once they are answered while it shows.
     told_now: Option<(tern_api::library::Kind, u64)>,
     pub told: Spring,
+    /// What the title's screen shown says of its story, as it changes while it is open.
+    pub(crate) overviews: layout::Overviews,
     /// The backdrops that follow the focus: each page's hero's, Explore's.
     pub backdrops: [BackdropMemory; PAGES + 1],
     /// A film's versions unfolding from its Play capsule (0: the capsule; 1: the list), on
@@ -874,6 +878,7 @@ impl View {
             explore_mix: Spring::new(1.0, speed::HERO_FADE),
             told_now: None,
             told: Spring::new(0.0, speed::FADE),
+            overviews: layout::Overviews::new(),
             backdrops: Default::default(),
             picker: Spring::fraction(0.0, speed::HERO_MOVE),
             picker_shown: None,
@@ -923,6 +928,7 @@ impl View {
                 &mut self.page,
                 &mut self.peek,
                 &mut self.told,
+                &mut self.overviews.mix,
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
@@ -961,6 +967,7 @@ impl View {
         for s in all {
             s.snap(s.target);
         }
+        self.overviews.rest();
     }
 
     /// The shelves' springs at their targets: under a file that plays Home isn't drawn, so what
@@ -1220,9 +1227,16 @@ impl View {
                     } else {
                         None
                     };
-                    self.morph.snap(1.0);
-                    self.morph_way = None;
-                    self.closing = None;
+                    // (its details still closing go on closing: over the tab's hero, which
+                    // holds the cluster then, or over its own again)
+                    if self.morph_way == Some(Morph::ToHero) {
+                        self.morph_held = way == Morph::SlideOut;
+                        self.closing = self.slide_going.clone();
+                    } else {
+                        self.morph.snap(1.0);
+                        self.morph_way = None;
+                        self.closing = None;
+                    }
                 }
                 Some(way) => {
                     self.run_morph(way);
@@ -1450,6 +1464,8 @@ impl View {
             self.explore_mix.to(1.0);
         }
         self.sync_told(home);
+        let going = self.sliding_out().is_some() || self.closing().is_some();
+        self.overviews.sync(home, going);
         if home.tab != self.shown_tab {
             // one tab fades out and the other in (the turn), each where it is: nothing of a
             // page moves (the user, 2026-12-29)
@@ -1637,6 +1653,7 @@ impl View {
                 &mut self.page,
                 &mut self.peek,
                 &mut self.told,
+                &mut self.overviews.mix,
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
@@ -1675,6 +1692,7 @@ impl View {
         for s in all {
             s.step(dt);
         }
+        self.overviews.take_up();
     }
 
     /// Whether anything still moves.
@@ -1692,6 +1710,7 @@ impl View {
                 &self.page,
                 &self.peek,
                 &self.told,
+                &self.overviews.mix,
                 &self.menu,
                 &self.settings,
                 &self.toast,

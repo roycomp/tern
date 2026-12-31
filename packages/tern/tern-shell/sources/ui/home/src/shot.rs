@@ -311,6 +311,8 @@ pub enum SetupShot {
     Old(&'static str),
     /// Settings > Network: WireGuard's rows, or its config's phone screen.
     WireGuard(WireGuardShot),
+    /// Settings > System: the weekly backups.
+    Backup(backup::BackupShot),
 }
 
 /// WireGuard's shots (a made-up server's documentation name).
@@ -372,6 +374,9 @@ pub enum SlideShot {
     Collection,
     /// A film in a collection's view: as `Recent`.
     Member,
+    /// As `Recent`, the film's overview so many characters long; its Details from its hero
+    /// (`true`).
+    Story(usize, bool),
 }
 
 impl SlideShot {
@@ -388,6 +393,12 @@ impl SlideShot {
             "poster" => SlideShot::Poster,
             "collection" => SlideShot::Collection,
             "member" => SlideShot::Member,
+            // six lines, about as long as TMDB's get, longer than the hero has room for
+            "six" => SlideShot::Story(500, false),
+            "long" => SlideShot::Story(1000, false),
+            "endless" => SlideShot::Story(1800, false),
+            "sixdetails" => SlideShot::Story(500, true),
+            "longdetails" => SlideShot::Story(1000, true),
             _ => return None,
         })
     }
@@ -406,6 +417,9 @@ impl Shot {
         }
         if let Some(v) = chapters::ChaptersShot::parse(s) {
             return Some(Shot::Chapters(v));
+        }
+        if let Some(v) = backup::BackupShot::parse(s) {
+            return Some(Shot::Setup(SetupShot::Backup(v)));
         }
         if let Some(v) = upnext::OffersShot::parse(s) {
             return Some(Shot::Offers(v));
@@ -1634,6 +1648,7 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
         }
         SetupShot::NetworkNone => return wireguard(home, WireGuardShot::None, session, now),
         SetupShot::WireGuard(which) => return wireguard(home, which, session, now),
+        SetupShot::Backup(which) => return which.show(home, now),
         SetupShot::Old(name) => return on_section(home, name, now),
         SetupShot::Welcome
         | SetupShot::Turn(..)
@@ -1662,6 +1677,7 @@ fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now:
         | SetupShot::NetworkEnd
         | SetupShot::NetworkNone
         | SetupShot::Old(_)
+        | SetupShot::Backup(_)
         | SetupShot::WireGuard(_) => {}
         SetupShot::Choice => {
             home.key(Key::Select, false, now);
@@ -2181,7 +2197,8 @@ fn posed(
             | SlideShot::Show
             | SlideShot::Poster
             | SlideShot::Collection
-            | SlideShot::Member,
+            | SlideShot::Member
+            | SlideShot::Story(..),
             ..,
         ) => &[],
         Shot::ArtChoose => &[
@@ -2782,6 +2799,20 @@ fn slide_from(home: &mut Home, place: SlideShot, now: Duration) {
             home.tick(now);
             home.tick(now + Duration::from_millis(500));
         }
+        SlideShot::Story(long, details) => {
+            let story: String = ABOUT.join(" ").chars().cycle().take(long).collect();
+            let rows = home.content.iter_mut().flat_map(|c| &mut c.rows);
+            for i in rows.flat_map(|r| &mut r.items) {
+                if let Some(d) = i.details.as_mut() {
+                    d.overview = Some(story.clone());
+                }
+            }
+            slide_from(home, SlideShot::Recent, now);
+            if details {
+                home.key(Key::Select, false, now);
+                home.key(Key::Right, false, now);
+            }
+        }
         SlideShot::Series => hero::on_tv_tile(home, false, now),
         SlideShot::Search => {
             search(home, false, now);
@@ -2867,7 +2898,11 @@ fn explored_details(home: &mut Home) {
 fn openness(home: &Home, view: &View, place: SlideShot) -> f32 {
     if matches!(
         place,
-        SlideShot::Recent | SlideShot::Series | SlideShot::Poster | SlideShot::Member
+        SlideShot::Recent
+            | SlideShot::Series
+            | SlideShot::Poster
+            | SlideShot::Member
+            | SlideShot::Story(_, false)
     ) {
         // how far in its hero has slid
         return view.slid();
@@ -3315,6 +3350,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
     }
 }
 
+mod backup;
 pub(crate) mod bars;
 mod chapters;
 mod hero;

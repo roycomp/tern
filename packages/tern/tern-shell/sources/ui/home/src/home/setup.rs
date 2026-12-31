@@ -45,14 +45,6 @@ impl Home {
             .is_some_and(|w| !w.on_tv() || self.overlay == Some(Overlay::Settings))
     }
 
-    /// Settings' "Setup wizard": `setup.done` off (the wizard shows again until finished, a
-    /// restart too), and the wizard now.
-    pub(super) fn wizard_again(&mut self) -> Vec<Action> {
-        let id = self.setup_ids.next();
-        self.open_wizard(true);
-        vec![Action::Setup(SetupRequest::Again { id })]
-    }
-
     /// An SSH request of Settings': its id minted, Settings told what is on its way.
     pub(super) fn ssh_ask(&mut self, ask: SshAsk) -> Action {
         let id = self.setup_ids.next();

@@ -272,7 +272,7 @@ impl Harness {
             | Request::Library(_)
             // the probe asks nothing of the media sources, the setup nor subtitles online
             | Request::Sources(_)
-            | Request::Setup(_)
+            | Request::Setup(_) | Request::Backup(_)
             | Request::Subtitles(_) => {}
         }
     }

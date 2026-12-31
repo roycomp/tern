@@ -7,7 +7,7 @@
 //! **The check** ([`Library::check`]) changes nothing: SQLite's own `integrity_check` and
 //! `foreign_key_check`, and when they find something, whether the user's own part reads whole
 //! (what was watched and where each file was left, the files and places that hangs on, the
-//! titles, whose posters the user may have picked).
+//! titles, whose posters the user may have picked, and what a restored backup has waiting).
 //!
 //! **The repair** is asked for while the program runs ([`ask`]) and done as it starts next
 //! ([`at_start`]), before anything opens the database. A new file is made beside the old one by
@@ -48,7 +48,16 @@ const DAMAGED: &str = ".damaged";
 const SIDES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// The tables of the user's own part.
-const USERS: [&str; 4] = ["places", "files", "user_state", "titles"];
+const USERS: [&str; 6] = [
+    "places",
+    "files",
+    "user_state",
+    "titles",
+    "waiting_marks",
+    "waiting_choices",
+];
+/// Those with the user's marks, a row a file.
+const MARKS: [&str; 2] = ["user_state", "waiting_marks"];
 /// The tables whose rows can be made again from their indexes: these hold all of a row but
 /// what the program finds out again (whether a file is missing, a picture's file), and a
 /// place's kind.
@@ -519,11 +528,11 @@ impl Repair {
     /// `n` rows of `table` lost.
     fn count(&mut self, table: &str, n: usize) {
         let n = u32::try_from(n).unwrap_or(u32::MAX);
-        match (table, &mut self.marks_lost) {
-            ("user_state", MarksLost::Files(of)) => *of = of.saturating_add(n),
+        match (MARKS.contains(&table), &mut self.marks_lost) {
+            (true, MarksLost::Files(of)) => *of = of.saturating_add(n),
             // more than can be counted already
-            ("user_state", _) => {}
-            _ => self.refetched = self.refetched.saturating_add(n),
+            (true, _) => {}
+            (false, _) => self.refetched = self.refetched.saturating_add(n),
         }
     }
 }
@@ -589,6 +598,9 @@ fn salvage(
                 true => MarksLost::All,
                 false => MarksLost::Some,
             };
+        }
+        if table == "waiting_marks" && lost.unknown && repair.marks_lost != MarksLost::All {
+            repair.marks_lost = MarksLost::Some;
         }
         if OF_A_TITLE.contains(&table.as_str()) {
             due.every_title |= lost.unknown;

@@ -62,21 +62,23 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "core/tern-core/src/store.rs",
         "File::options",
         2,
-        "store::load (read-only, O_NOFOLLOW, a regular file only) and open_dir (read-only, \
-         O_DIRECTORY | O_NOFOLLOW: the directory save holds)",
+        "store::open_to_read (read-only, O_NOFOLLOW: store::load, read_whole and what \
+         save_checked reads back) and open_dir (read-only, O_DIRECTORY | O_NOFOLLOW: the \
+         directory save holds)",
     ),
     (
         "core/tern-core/src/store.rs",
         "create_dir",
         1,
-        "store::save and store::make_dir (the library's folder): a missing directory, \
-         inside the one held",
+        "store::save, store::make_dir (the library's folder) and store::make_private_dir (the \
+         backups', ADR-0023): a missing directory, inside the one held",
     ),
     (
         "core/tern-core/src/store.rs",
         "remove_file",
-        2,
-        "store::save: a leftover temporary file (a link itself, never its target); \
+        3,
+        "store::save: a leftover temporary file (a link itself, never its target), and \
+         save_checked's own when it doesn't read back as written; \
          store::remove: a picture the library's cache drops, inside the folder held, refused \
          under the shares as save is",
     ),
@@ -114,10 +116,11 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
         "core/tern-core/src/store.rs",
         "set_permissions",
-        1,
+        2,
         "store::save_with_mode: the temporary file's own bits (fchmod on the descriptor just \
          made), for the media sources' list (0644) and passwords (0600) in /storage/.config \
-         (tern-host's sources keeper, ADR-0014)",
+         (tern-host's sources keeper, ADR-0014) and the backups (0600, ADR-0023); \
+         store::make_private_dir: the backups' folder's (0700), on the descriptor held",
     ),
     (
         "core/tern-core/src/store.rs",

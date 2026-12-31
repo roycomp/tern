@@ -210,12 +210,14 @@ fn playing(h: &mut Home) {
     }
 }
 
+mod backup;
 mod bars;
 mod bubbles;
 mod chapters;
 mod collection;
 mod explore_hero;
 mod online;
+mod overview;
 mod series;
 mod shade;
 mod tiles;

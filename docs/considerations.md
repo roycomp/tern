@@ -379,3 +379,8 @@ TMDB allows. Drop those without a group that has a file, after a while?
   (offered to the user, not answered).
 - Opening the setup wizard from Settings and leaving it unfinished brings it back at the next start, which looked to the
   user like lost settings (2026-12-30). Only a first setup need do that.
+
+- **Backups are on the box's own card** (2026-12-31, ADR-0023): should Tern offer to copy one off
+  the box (the setup page's download, a USB stick)? Today by hand over SSH.
+- **Details holds 4 lines of a summary**, fewer than the hero it opens from now shows
+  (2026-12-31): leave it, or give the text more of the page?

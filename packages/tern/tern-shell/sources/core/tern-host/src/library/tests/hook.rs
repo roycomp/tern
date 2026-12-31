@@ -394,6 +394,16 @@ fn nothing_private_said(secret: &str) {
                 // host:port of a failure, as ADR-0015
                 continue;
             }
+            // (a port the system picked may hold any number)
+            let line = line
+                .split("127.0.0.1:")
+                .enumerate()
+                .map(|(i, part)| match i {
+                    0 => part,
+                    _ => part.trim_start_matches(|c: char| c.is_ascii_digit()),
+                })
+                .collect::<Vec<_>>()
+                .join("127.0.0.1:");
             assert!(!line.contains(hidden), "{line:?} carries {hidden}");
         }
     }

@@ -384,6 +384,8 @@ struct Options {
     /// Where the player finds the subtitles got online, with a text renderer to show them; none
     /// by default.
     kept: Option<PathBuf>,
+    /// The backups (a scratch folder); none by default.
+    backups: Option<crate::backup::BackupsConfig>,
 }
 
 impl Default for Options {
@@ -415,6 +417,7 @@ impl Default for Options {
             wireguard: None,
             online: None,
             kept: None,
+            backups: None,
         }
     }
 }
@@ -587,6 +590,7 @@ impl Rig {
             ssh: o.ssh,
             wireguard: o.wireguard,
             online: o.online,
+            backups: o.backups,
         };
         let ui = TestUi::default();
         let shell = match Shell::start(input, open, make, Box::new(ui.clone()), cfg) {
@@ -3491,6 +3495,7 @@ fn the_ui_starts_with_the_places_and_the_settings_and_hears_each_kind_in_order()
         Next::Event(CoreEvent::Library(_)) => "library",
         Next::Event(CoreEvent::Sources(_)) => "sources",
         Next::Event(CoreEvent::Setup(_)) => "setup",
+        Next::Event(CoreEvent::Backup(_)) => "backup",
         Next::Event(CoreEvent::Subtitles(_)) => "subtitles",
         Next::Plane(PlaneEvent::Ready) => "ready",
         Next::Plane(PlaneEvent::Redraw) => "redraw",
@@ -4339,6 +4344,7 @@ fn a_power_request_refused_is_told_and_nothing_else_asks() {
     );
 }
 
+mod backup;
 mod library;
 mod online;
 mod setup;

@@ -38,6 +38,7 @@
 //! and the layering test (core/tern-core/tests/layering.rs) fails a normal dependency, or a
 //! feature of a crate's own, that enables it.
 
+pub mod backup;
 pub mod browse;
 pub mod display;
 #[cfg(any(test, feature = "fake"))]
@@ -54,6 +55,7 @@ pub mod subtitles;
 pub mod tv;
 pub mod ui;
 
+pub use backup::{BackupEvent, BackupRequest};
 pub use browse::{BrowseEvent, BrowseRequest};
 pub use input::InputEvent;
 pub use library::{LibraryEvent, LibraryRequest};
@@ -87,6 +89,14 @@ pub enum Request {
     Setup(SetupRequest),
     /// Subtitles found online: whether and in which languages, a search for a file playing.
     Subtitles(SubtitlesRequest),
+    /// The weekly backups: the list, what a restore would do, a restore.
+    Backup(BackupRequest),
+}
+
+impl From<BackupRequest> for Request {
+    fn from(r: BackupRequest) -> Request {
+        Request::Backup(r)
+    }
 }
 
 impl From<BrowseRequest> for Request {
@@ -172,6 +182,14 @@ pub enum CoreEvent {
     Setup(SetupEvent),
     /// Subtitles found online: a search's steps and its end.
     Subtitles(SubtitlesEvent),
+    /// The weekly backups' answers, and that the list changed.
+    Backup(BackupEvent),
+}
+
+impl From<BackupEvent> for CoreEvent {
+    fn from(e: BackupEvent) -> CoreEvent {
+        CoreEvent::Backup(e)
+    }
 }
 
 impl From<InputEvent> for CoreEvent {

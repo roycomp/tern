@@ -879,7 +879,7 @@ fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
         (boat, meadow, old, picked)
     };
     // a library of schema 10 (the steps before are the same; step 13's columns and step
-    // 14's, 16's and 17's tables undone, as they can't run twice)
+    // 14's, 16's, 17's, 18's and 20's tables undone, as they can't run twice)
     Connection::open_writable(&s.0)
         .expect("open")
         .execute_batch(
@@ -888,6 +888,7 @@ fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
              ALTER TABLE ratings DROP COLUMN rt_audience_at;
              DROP TABLE arr_hints;
              DROP TABLE runtimes; DROP TABLE air_times;
+             DROP TABLE waiting_marks; DROP TABLE waiting_choices;
              DROP TABLE collections;
              DROP INDEX titles_by_collection;
              ALTER TABLE titles DROP COLUMN collection;

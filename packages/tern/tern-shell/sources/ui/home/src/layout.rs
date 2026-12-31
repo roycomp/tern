@@ -32,6 +32,9 @@ use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::versions::PickerAt;
 use crate::view::{Morph, TitleScreen, View};
 
+pub(crate) use overview::Overviews;
+use overview::{Opened, Overview};
+
 /// The frame's side margins (inside a TV's overscan-safe area).
 pub const MARGIN: f32 = 96.0;
 /// The bar: its band's top, its items' height.
@@ -89,12 +92,23 @@ const TILE_DROP: f32 = 18.0;
 const TILE_W: f32 = 320.0;
 const TILE_H: f32 = 180.0;
 pub const PITCH: f32 = TILE_W + 28.0;
-/// The page scrolls so the focused row's tiles end this far above the frame's bottom.
+/// The page scrolls so the focused row's tiles end this far above the frame's bottom; what is
+/// written under a focused one may use half of it.
 const BOTTOM_ROOM: f32 = 48.0;
 /// The focused tile grows by this much.
 pub(crate) const TILE_GROW: f32 = 0.08;
-// the last row's focused poster, grown, ends inside the frame, in the room it had a caption in
-const _: () = assert!(TILE_DROP + POSTER_H * TILE_GROW * 0.5 < CAPTION);
+/// The tag under a poster of TV's Continue, its episode's number ([`tag_under`]): the room
+/// between the two at rest, and its height.
+const TAG_GAP: f32 = 8.0;
+const TAG_H: f32 = 30.0;
+/// How far below its foot at rest a focused poster reaches with its tag, both grown about the
+/// poster's middle.
+const TAG_FOOT: f32 = (POSTER_H * 0.5 + TAG_GAP + TAG_H) * (1.0 + TILE_GROW) - POSTER_H * 0.5;
+// the tag moves nothing else: where `page_scroll` puts a row, a focused poster's tag, grown,
+// ends at `VIEW_H - BOTTOM_ROOM * 0.5` at the lowest, the half room a caption has in the full
+// list, Search and Explore; and above the next row's title
+const _: () = assert!(TILE_DROP + TAG_FOOT <= CAPTION + POSTER_H * TILE_GROW * 0.5);
+const _: () = assert!(TILE_DROP + TAG_FOOT < CAPTION + ROW_GAP);
 
 /// Corner sizes: superellipse corners look smaller than circular ones of the same size.
 const R_PILL: f32 = 1.0; // times half the height: a capsule
@@ -150,10 +164,48 @@ fn text_until(
 ) -> f32 {
     #[cfg(test)]
     SAID.with(|said| said.borrow_mut().push(s.to_string()));
+    let near = |_, end: f32| ((right - end) / 10.0 + 1.0).clamp(0.0, 1.0);
+    letters(layer, fonts, face, s, x, y, color, near)
+}
+
+/// As [`text`], each letter at its own part of the ink, by its place in `s`.
+#[allow(clippy::too_many_arguments)]
+fn text_inked(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    face: Face,
+    s: &str,
+    x: f32,
+    y: f32,
+    color: [f32; 4],
+    ink: impl Fn(usize) -> f32,
+) {
+    let before = layer.glyphs.len();
+    letters(layer, fonts, face, s, x, y, color, |k, _| ink(k));
+    // (what nothing shows of isn't said)
+    if cfg!(test) && layer.glyphs.len() > before {
+        #[cfg(test)]
+        SAID.with(|said| said.borrow_mut().push(s.to_string()));
+    }
+}
+
+/// The letters of `s` from `x`, their baseline at `y`, each at `ink` of its place in `s` and of
+/// where its glyph ends; their width.
+#[allow(clippy::too_many_arguments)]
+fn letters(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    face: Face,
+    s: &str,
+    x: f32,
+    y: f32,
+    color: [f32; 4],
+    ink: impl Fn(usize, f32) -> f32,
+) -> f32 {
     let mut pen = x;
     let base = y.round();
     let mut prev: Option<char> = None;
-    for c in s.chars() {
+    for (k, c) in s.chars().enumerate() {
         let Some(g) = fonts.glyph(face, c) else {
             continue;
         };
@@ -164,7 +216,7 @@ fn text_until(
         if g.atlas[2] > 0 {
             let gx = (pen + g.left as f32).round();
             let gr = gx + g.atlas[2] as f32;
-            let a = ((right - gr) / 10.0 + 1.0).clamp(0.0, 1.0);
+            let a = ink(k, gr);
             if a > 0.0 {
                 layer.glyphs.push(GlyphQuad {
                     x: gx,
@@ -285,7 +337,7 @@ pub fn row_tops(rows: &[crate::home::Row]) -> Vec<f32> {
 
 /// The page's scroll for the focus: none on the bar and the hero; on a row, enough for its
 /// tiles (the focused one grown) and the room under them to end [`BOTTOM_ROOM`] above the
-/// bottom.
+/// bottom, half of it for what is written in that room (TV's Continue's tag).
 pub fn page_scroll(home: &Home) -> f32 {
     // the window chooser at "Top rated"'s title: as its row
     let at = match home.focus {
@@ -334,6 +386,16 @@ fn slide_drop(view: &View, slides: bool) -> f32 {
         view.peek.value - view.page.value - ROWS_PEEK
     } else {
         0.0
+    }
+}
+
+/// How much of its overview the hero of a title's own screen shows: the two lines of the tab's
+/// hero whose Details opened it, else the whole, coming with it as it slides.
+fn summary(view: &View, from_hero: bool, slides: bool) -> f32 {
+    match (from_hero, slides) {
+        (true, _) => 0.0,
+        (false, true) => view.slid(),
+        (false, false) => 1.0,
     }
 }
 
@@ -456,12 +518,15 @@ pub fn row_scroll(row: &crate::home::Row) -> f32 {
     }
 }
 
+/// How dark a tile that is dimmed towards its right edge is there.
+const FADED: f32 = 0.75;
+
 /// A tile dimmed towards its right edge: more lies that way.
 fn fade(layer: &mut Layer, x: f32, y: f32, w: f32, h: f32) {
     let steps = 12;
     let sw = w / steps as f32;
     for n in 0..steps {
-        let a = 0.75 * (n + 1) as f32 / steps as f32;
+        let a = FADED * (n + 1) as f32 / steps as f32;
         layer.shapes.push(
             Shape::new(Kind::Fill, x + n as f32 * sw, y, sw + 0.5, h, 0.0).color(grey(0.0, a)),
         );
@@ -755,17 +820,12 @@ pub(crate) struct TileFace<'a> {
 
 /// A small dark capsule with a word, at the top left of a tile at (`x`, `y`).
 pub(crate) fn mark(layer: &mut Layer, fonts: &Fonts, word: &str, x: f32, y: f32) {
-    mark_on(layer, fonts, word, x, y, &Growing::still());
-}
-
-/// As [`mark`], the tile at rest at (`x`, `y`), its word growing as `on` says (its capsule
-/// left at rest, for [`Growing::shapes`]).
-fn mark_on(layer: &mut Layer, fonts: &Fonts, word: &str, x: f32, y: f32, on: &Growing) {
     let w = fonts.measure(Face::Small, word) + 28.0;
     layer
         .shapes
         .push(Shape::new(Kind::Fill, x + 16.0, y + 16.0, w, 34.0, 17.0).color(grey(0.0, 0.42)));
-    on.word(layer, fonts, word, x + 30.0, y + 40.0, grey(1.0, 0.92));
+    let ink = grey(1.0, 0.92);
+    text(layer, fonts, Face::Small, word, x + 30.0, y + 40.0, ink);
 }
 
 /// A tile named `name`, its pattern seeded by the name.
@@ -926,9 +986,8 @@ fn tile_state(layer: &mut Layer, item: &lib::Item, inner: [f32; 4], grow: f32) {
 }
 
 /// A poster's name and its line, on the generated pattern at `rect` (its padding `grow` times
-/// what it is at rest) at opacity `ink`: they give way to the picture as it fades in. With a
-/// tag on the poster, its top at `tag`, the name alone, above it: the tag says the line's
-/// number.
+/// what it is at rest) at opacity `ink`: they give way to the picture as it fades in. A
+/// `tagged` one's name alone: the tag under it says the line's number.
 #[allow(clippy::too_many_arguments)]
 fn poster_name(
     layer: &mut Layer,
@@ -938,20 +997,19 @@ fn poster_name(
     grow: f32,
     ink: f32,
     on: &Growing,
-    tag: Option<f32>,
+    tagged: bool,
 ) {
     if ink <= 0.01 {
         return;
     }
     let [x, y, w, h] = rect;
     let (title, detail) = words::caption(item);
-    let detail = detail.filter(|_| tag.is_none());
+    let detail = detail.filter(|_| !tagged);
     let pad = 16.0 * grow;
     let width = w - 2.0 * pad;
     let lines = fonts.wrap(Face::Small, &title, width, 3);
     let line_h = 27.0;
-    let last = tag.map_or(y + h - pad - 18.0 * grow, |top| top - pad);
-    let mut base = last - (lines.len().saturating_sub(1)) as f32 * line_h;
+    let mut base = y + h - pad - 18.0 * grow - (lines.len().saturating_sub(1)) as f32 * line_h;
     if detail.is_some() {
         base -= line_h;
     }
@@ -994,7 +1052,7 @@ pub(crate) fn poster_tile(
     let inner = place.0;
     let shown = poster_picture(layer, art, item, place);
     let still = Growing::still();
-    poster_name(layer, fonts, item, inner, grow, 1.0 - shown, &still, None);
+    poster_name(layer, fonts, item, inner, grow, 1.0 - shown, &still, false);
     tile_state(layer, item, inner, grow);
     if focus > 0.01 {
         let (title, detail) = words::caption(item);
@@ -1078,8 +1136,8 @@ pub(crate) fn wide_tile(
 
 /// A library item's tile in one of Home's rows, of `span` columns: a wide tile, or a poster as
 /// [`poster_tile`] with nothing under it (the hero says what it is; the user, 2026-12-30),
-/// `tag`ged with its episode's number on TV's Continue, `faded` where more follow it. What
-/// stands on the poster is laid out at rest and grows with it, as one thing.
+/// `tag`ged under it with its episode's number on TV's Continue, `faded` where more follow it.
+/// What stands on the poster, and its tag, are laid out at rest and grow with it, as one thing.
 #[allow(clippy::too_many_arguments)]
 fn row_tile(
     layer: &mut Layer,
@@ -1105,7 +1163,7 @@ fn row_tile(
     let place = plain_ground(layer, item, rest, focus);
     let shown = poster_picture(layer, art, item, place);
     let from = layer.shapes.len();
-    // TV's Continue: the series' poster says which episode plays
+    // TV's Continue: the series' poster with which episode plays
     let code = if let lib::Title::Episode {
         season, episodes, ..
     } = &item.title
@@ -1115,23 +1173,51 @@ fn row_tile(
     } else {
         None
     };
-    // above the progress bar, if there is one
-    let bar = if words::progress(&item.state).is_some() {
-        26.0
-    } else {
-        8.0
-    };
-    let foot = y + POSTER_H - 50.0 - bar;
-    let above = code.as_ref().map(|_| foot + 16.0);
-    poster_name(layer, fonts, item, rest, 1.0, 1.0 - shown, &on, above);
+    let ink = 1.0 - shown;
+    poster_name(layer, fonts, item, rest, 1.0, ink, &on, code.is_some());
     tile_state(layer, item, rest, 1.0);
     if let Some(code) = &code {
-        mark_on(layer, fonts, code, x - 6.0, foot, &on);
+        tag_under(layer, fonts, code, x, y + POSTER_H, faded, &on);
     }
     if faded {
         fade(layer, x, y, POSTER_W, POSTER_H);
     }
     on.shapes(&mut layer.shapes[from..]);
+}
+
+/// A small dark capsule with an episode's number under the poster whose foot at rest is at
+/// `foot`, flush with its left edge `x` as its row's title is; under a poster that is `faded`
+/// towards its right, as dim as that is over its middle. Its capsule is left at rest
+/// ([`Growing::shapes`]), its word grown as `on` says.
+fn tag_under(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    code: &str,
+    x: f32,
+    foot: f32,
+    faded: bool,
+    on: &Growing,
+) {
+    const PAD: f32 = 13.0;
+    let code = fonts.fit(Face::Small, code, POSTER_W - 2.0 * PAD);
+    let w = fonts.measure(Face::Small, &code) + 2.0 * PAD;
+    let ink = if faded {
+        1.0 - FADED * 0.5 * w / POSTER_W
+    } else {
+        1.0
+    };
+    let y = foot + TAG_GAP;
+    layer
+        .shapes
+        .push(Shape::new(Kind::Fill, x, y, w, TAG_H, TAG_H * 0.5).color(grey(0.0, 0.42 * ink)));
+    on.word(
+        layer,
+        fonts,
+        &code,
+        x + PAD,
+        y + 22.0,
+        grey(1.0, 0.92 * ink),
+    );
 }
 
 /// The height of a tile's progress bar, and its room above the tile's foot.
@@ -1704,6 +1790,12 @@ impl<'a> Words<'a> {
         }
     }
 
+    /// What it says of the title's story: the hero, and the title's details.
+    fn said(&self) -> overview::Said<'_> {
+        let on_card = self.card.as_ref().map_or(self.overview, |c| c.1);
+        (on_card, self.overview)
+    }
+
     /// The whole series', of the show's own item or any episode of it: what the series'
     /// screen says (`words::show_face`), nothing of the episode's.
     fn of_series(item: &'a lib::Item) -> Words<'a> {
@@ -1728,9 +1820,32 @@ fn shelf_words<'a>(home: &Home, item: &'a lib::Item) -> Words<'a> {
     let mut w = Words::of(item);
     if let Some(a) = home.awaited(item) {
         w.facts = words::hero_facts(&words::awaited_face(item, a));
-        w.overview = words::show_overview(item);
+        w.overview = shelf_overview(home, item);
     }
     w
+}
+
+/// The overview a shelf's hero says of `item` ([`shelf_words`]).
+fn shelf_overview<'a>(home: &Home, item: &'a lib::Item) -> Option<&'a str> {
+    if home.says_series(item) || home.awaited(item).is_some() {
+        words::show_overview(item)
+    } else {
+        words::overview(item)
+    }
+}
+
+/// What the title's screen `v` says of its story ([`Words::said`]): a film's, or a series',
+/// whose hero says what the tile's it was opened from does ([`series_words`]).
+fn film_said<'a>(home: &'a Home, v: &'a crate::detail::DetailView) -> overview::Said<'a> {
+    let page = words::overview(&v.item);
+    let on = v.series.as_ref().and_then(|_| opened_from(home, &v.item));
+    (on.map_or(page, |h| shelf_overview(home, h)), page)
+}
+
+/// The tile the series' screen of `item` was opened from, a tile of that series.
+fn opened_from<'a>(home: &'a Home, item: &lib::Item) -> Option<&'a lib::Item> {
+    home.opened_on()
+        .filter(|h| h.show.is_some() && h.show == item.show)
 }
 
 /// What a series' screen says of its show `item`, the hero's words for the tile it was opened
@@ -1738,10 +1853,7 @@ fn shelf_words<'a>(home: &Home, item: &'a lib::Item) -> Words<'a> {
 /// as they go).
 pub(crate) fn series_words<'a>(home: &'a Home, item: &'a lib::Item) -> Words<'a> {
     let mut w = explore::film_words(home, item);
-    if let Some(h) = home
-        .opened_on()
-        .filter(|h| h.show.is_some() && h.show == item.show)
-    {
+    if let Some(h) = opened_from(home, item) {
         let hero = shelf_words(home, h);
         if hero.facts != w.facts || hero.overview != w.overview {
             w.card = Some((hero.facts, hero.overview));
@@ -1750,45 +1862,31 @@ pub(crate) fn series_words<'a>(home: &'a Home, item: &'a lib::Item) -> Words<'a>
     w
 }
 
-/// A title's words at opacity `a`, `dy` below the hero's place: its logo (else its title in
-/// large type, the two cross-fading as the logo comes), its facts and ratings on one line,
-/// `lines` lines of its overview.
+/// A title's words at opacity `a` over their buttons, whose place is `dy` below the hero's: its
+/// logo (else its title in large type, the two cross-fading as the logo comes), its facts and
+/// ratings on one line, its overview, as much of it as `o` says ([`overview`]): higher over the
+/// buttons for its lines past the tab's hero's two. How much lower than `dy` the buttons are
+/// (the details', whose words are at the frame's top). Everything of it is a function of `o`
+/// with no step. The shade it lies in is the backdrop's ([`shade`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hero_text(
     layer: &mut Layer,
     fonts: &Fonts,
+    view: &View,
     art: Art,
     w: &Words,
     a: f32,
     dy: f32,
     mono: bool,
-    lines: usize,
-) {
-    grown_text(layer, fonts, art, w, a, dy, mono, lines, 0.0);
-}
-
-/// As [`hero_text`], its overview `grow` of the way (0 to 1) from its `lines` lines to its
-/// whole (a film's screen's, [`detail::plot_lines`]): the lines it hadn't come in one after
-/// another, a line it had cut cross-fading into the whole's. How much lower than the
-/// hero's its overview's foot (and so what is under it) now is. Everything of it is a
-/// function of `grow` with no step. The shade it lies in is the backdrop's ([`shade`]).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn grown_text(
-    layer: &mut Layer,
-    fonts: &Fonts,
-    art: Art,
-    w: &Words,
-    a: f32,
-    dy: f32,
-    mono: bool,
-    lines: usize,
-    grow: f32,
+    o: Opened,
 ) -> f32 {
-    let logo_at = [LOGO[0], LOGO[1] + dy, LOGO[2], LOGO[3]];
     if a <= 0.01 {
         return 0.0;
     }
-    let grow = grow.clamp(0.0, 1.0);
+    let grow = o.details.clamp(0.0, 1.0);
+    let story = Overview::of(fonts, view, w.said(), o);
+    let dy = dy - story.higher() * (1.0 - grow);
+    let logo_at = [LOGO[0], LOGO[1] + dy, LOGO[2], LOGO[3]];
     let logo = w.logo;
     let shown = match logo {
         Some(id) => picture(
@@ -1877,90 +1975,14 @@ pub(crate) fn grown_text(
         let a = if changed { a * told } else { a };
         ratings(layer, fonts, r, mono, Face::Body, x, HERO_FACTS + dy, a);
     }
-    let mut lower = 0.0;
-    // the hero's lines of the overview, and the screen's; one that came with the details
-    // fades in with them
-    let on_card = w.card.as_ref().map_or(w.overview, |c| c.1);
+    // an overview that came with the details fades in with them
     let a = if before.is_some_and(|b| !b.overview) {
         a * told
     } else {
         a
     };
-    let was = on_card.map_or_else(Vec::new, |o| fonts.wrap(Face::Body, o, OVERVIEW_W, lines));
-    match on_card.or(w.overview) {
-        Some(_) if grow > 0.0 => {
-            let (whole, cut) = w
-                .overview
-                .map_or_else(|| (Vec::new(), false), |o| detail::plot_lines(fonts, o));
-            let open = was.len() as f32 + (whole.len() as f32 - was.len() as f32) * grow;
-            let last = whole.len().saturating_sub(1);
-            // the hero's lines the whole (wider) doesn't have, going
-            for (n, had) in was.iter().enumerate().skip(whole.len()) {
-                let y = HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE;
-                let going = 1.0 - smooth(0.0, 0.5, grow);
-                if going > 0.0 {
-                    let ink = grey(1.0, 0.68 * a * going);
-                    text(layer, fonts, Face::Body, had, MARGIN, y, ink);
-                }
-            }
-            for (n, l) in whole.iter().enumerate() {
-                let y = HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE;
-                // cut: its last two lines fading, to say there is more
-                let fade = match (cut, last - n) {
-                    (true, 0) => 0.35,
-                    (true, 1) => 0.7,
-                    _ => 1.0,
-                };
-                let ink = match was.get(n) {
-                    Some(had) if had == l => 1.0,
-                    Some(had) => {
-                        // the hero's line going as the whole's comes: in place where the
-                        // whole's begins with it (the rest of it coming in after it);
-                        // else the one out before the other is in (the whole is wider, so
-                        // its breaks differ, and two lines over each other don't read)
-                        let (out, come) = if l.starts_with(had.trim_end_matches('\u{2026}')) {
-                            (1.0 - grow, grow)
-                        } else {
-                            (1.0 - smooth(0.0, 0.5, grow), smooth(0.5, 1.0, grow))
-                        };
-                        if out > 0.0 {
-                            let ink = grey(1.0, 0.68 * a * out);
-                            text(layer, fonts, Face::Body, had, MARGIN, y, ink);
-                        }
-                        come
-                    }
-                    None => (open - n as f32).clamp(0.0, 1.0),
-                };
-                if ink * fade > 0.0 {
-                    text(
-                        layer,
-                        fonts,
-                        Face::Body,
-                        l,
-                        MARGIN,
-                        y,
-                        grey(1.0, 0.68 * a * ink * fade),
-                    );
-                }
-            }
-            lower = (open - lines as f32).max(0.0) * OVERVIEW_LINE;
-        }
-        Some(_) => {
-            for (n, l) in was.iter().enumerate() {
-                text(
-                    layer,
-                    fonts,
-                    Face::Body,
-                    l,
-                    MARGIN,
-                    HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE,
-                    grey(1.0, 0.68 * a),
-                );
-            }
-        }
-        None => {}
-    }
-    lower
+    story.draw(layer, fonts, HERO_OVERVIEW + dy, a);
+    story.lower()
 }
 
 /// What a hero shows (a page's, Explore's): the title's words, the one before it and how
@@ -2019,7 +2041,8 @@ pub(crate) fn go_out(p: f32) -> f32 {
 
 /// The hero (its words cross-fading from the one before as it changes; Play, or Resume, and
 /// Details), `dy` below its place; `held`, the title's screen holding it and how far open
-/// that is (0 to 1: the hero's own place at 0).
+/// that is (0 to 1: the hero's own place at 0). A title's hero that slides going back into it
+/// leaves it its whole overview, closing ([`Opened::summary`]).
 #[allow(clippy::too_many_arguments)]
 fn hero(
     layer: &mut Layer,
@@ -2037,20 +2060,29 @@ fn hero(
         Some((_, p)) => (p, dy + (detail::REST_DY - dy) * p),
         None => (0.0, dy),
     };
+    let out = view.sliding_out().map(|(_, s)| s);
+    let o = Opened {
+        summary: out.unwrap_or(0.0),
+        details: grow,
+        own: held.is_some() || out.is_some() && shows.was.is_none(),
+    };
     let mut lower = 0.0;
     match shows
         .was
         .as_ref()
         .filter(|_| shows.mix < 0.5 && held.is_none())
     {
-        Some(w) => hero_text(layer, fonts, art, w, 1.0 - 2.0 * shows.mix, dy, mono, 2),
+        Some(w) => {
+            let a = 1.0 - 2.0 * shows.mix;
+            hero_text(layer, fonts, view, art, w, a, dy, mono, o);
+        }
         None => {
             let a = if shows.was.is_some() && held.is_none() {
                 (2.0 * shows.mix - 1.0).min(1.0)
             } else {
                 1.0
             };
-            lower = grown_text(layer, fonts, art, &shows.now, a, dy, mono, 2, grow);
+            lower = hero_text(layer, fonts, view, art, &shows.now, a, dy, mono, o);
         }
     }
     if let Some(id) = shows.upcoming_logo {
@@ -2785,44 +2817,52 @@ pub fn clock(d: Duration) -> String {
     }
 }
 
-/// A message's words' widest: one line.
+/// A message's words' widest, the most lines they take and a line's pitch.
 const TOAST_WORDS: f32 = 1400.0;
+const TOAST_LINES: usize = 4;
+const TOAST_PITCH: f32 = 36.0;
 
 fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Layer> {
     let t = view.toast.value;
     if t <= 0.01 || view.toast_text.is_empty() {
         return None;
     }
-    let s = fonts.fit(Face::Body, &view.toast_text, TOAST_WORDS);
-    let w = fonts.measure(Face::Body, &s) + 72.0;
-    let h = 64.0;
+    let lines = fonts.wrap(Face::Body, &view.toast_text, TOAST_WORDS, TOAST_LINES);
+    let widest = lines.iter().map(|s| fonts.measure(Face::Body, s));
+    let w = widest.fold(0.0, f32::max) + 72.0;
+    let more = lines.len().saturating_sub(1) as f32 * TOAST_PITCH;
+    let h = 64.0 + more;
+    let r = 32.0;
     let x = ((VIEW_W - w) * 0.5).round();
-    // over video it only fades, in its place (no slide at 24 Hz)
-    let rise = if over_video { 0.0 } else { 12.0 * (1.0 - t) };
+    // over video it only fades, in its place (no slide at 24 Hz), more lines under the first;
+    // else they grow up from the bottom
+    let rise = if over_video { more } else { 12.0 * (1.0 - t) };
     let y = VIEW_H - 72.0 - h - lift + rise;
     let mut l = Layer {
         alpha: t,
         ..Layer::new()
     };
     l.shapes
-        .push(shadow([x, y, w, h], h * 0.5, 24.0, 10.0, grey(0.0, 0.35)));
+        .push(shadow([x, y, w, h], r, 24.0, 10.0, grey(0.0, 0.35)));
     let g = if over_video {
-        Shape::new(Kind::Glass, x, y, w, h, h * 0.5)
+        Shape::new(Kind::Glass, x, y, w, h, r)
             .params(0.0, 1.0)
             .color([0.06, 0.07, 0.09, 0.55])
     } else {
-        glass(x, y, w, h, h * 0.5, 0.0, TINT)
+        glass(x, y, w, h, r, 0.0, TINT)
     };
     l.shapes.push(g);
-    text(
-        &mut l,
-        fonts,
-        Face::Body,
-        &s,
-        x + 36.0,
-        y + h * 0.5 + 9.0,
-        WHITE,
-    );
+    for (i, s) in lines.iter().enumerate() {
+        text(
+            &mut l,
+            fonts,
+            Face::Body,
+            s,
+            x + 36.0,
+            y + 41.0 + i as f32 * TOAST_PITCH,
+            WHITE,
+        );
+    }
     Some(l)
 }
 
@@ -3158,7 +3198,7 @@ pub fn scene_with(
     Scene {
         backdrop: Backdrop::Background,
         background,
-        shade: shade::shade(home, view),
+        shade: shade::shade(fonts, home, view),
         layers,
         transfer,
         frost: home.frost(),
@@ -3171,6 +3211,7 @@ mod browser;
 mod detail;
 mod explore;
 mod full;
+mod overview;
 mod player;
 mod scrollbar;
 mod search;

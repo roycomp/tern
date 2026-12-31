@@ -474,6 +474,12 @@ impl Front {
                     self.say(&format!("setup: {} asked", setup_word(&r)));
                     self.requests.push(Request::Setup(r));
                 }
+                Action::Backup(r) => {
+                    if let Some(said) = crate::backup::asked_line(&r) {
+                        self.say(&said);
+                    }
+                    self.requests.push(Request::Backup(r));
+                }
                 Action::Frost(p) => {
                     // a core without the setting: kept in memory only
                     if self.core_frost.is_some() {
@@ -572,6 +578,14 @@ impl Front {
                     self.wireguard_said = Some(said);
                 }
                 if self.home.on_wireguard(id, &status, now) {
+                    self.dirty = true;
+                }
+            }
+            CoreEvent::Backup(e) => {
+                if let Some(said) = crate::backup::news_line(&e) {
+                    self.say(&said);
+                }
+                if self.home.on_backup(&e, now) {
                     self.dirty = true;
                 }
             }
@@ -1898,7 +1912,6 @@ fn setup_word(r: &tern_api::setup::SetupRequest) -> &'static str {
         R::Start { .. } => "a setup page",
         R::End { .. } => "the setup page's end",
         R::Finish { .. } => "set up",
-        R::Again { .. } => "the setup again",
         R::SshStatus { .. } => "SSH's status",
         R::SshSwitch { on: true, .. } => "SSH on",
         R::SshSwitch { on: false, .. } => "SSH off",

@@ -30,7 +30,7 @@ pub(crate) const REQUESTED_MAX: usize = 500;
 const MODE: u32 = 0o600;
 
 /// One title asked for: its kind, TMDB id, when.
-type Asked = (Kind, u64, i64);
+pub(crate) type Asked = (Kind, u64, i64);
 
 /// The titles asked for, shared by the requests' thread (which adds) and the threads that
 /// say arrivals (which ask).
@@ -45,6 +45,27 @@ fn prefix(kind: Kind) -> &'static str {
         Kind::Films => "film",
         Kind::Shows => "show",
     }
+}
+
+fn text(titles: &[Asked]) -> String {
+    let mut s = Store::new();
+    for (k, id, at) in titles {
+        s.set(&format!("{}.{id}", prefix(*k)), &at.to_string());
+    }
+    s.to_text()
+}
+
+/// `titles` and those of `more`, each once with its latest time.
+fn joined(titles: &[Asked], more: &[Asked], now: i64) -> Vec<Asked> {
+    let mut all = [titles, more].concat();
+    keep_recent(&mut all, now);
+    let mut out: Vec<Asked> = Vec::new();
+    for (kind, id, at) in all {
+        if !out.iter().any(|(k, i, _)| (*k, *i) == (kind, id)) {
+            out.push((kind, id, at));
+        }
+    }
+    out
 }
 
 /// What the file says, those older than `now` less [`REQUESTED_FOR`] left out.
@@ -99,15 +120,41 @@ impl Requested {
             titles.retain(|(k, id, _)| !(*k == kind && *id == tmdb));
             titles.push((kind, tmdb, now));
             keep_recent(titles, now);
-            let mut s = Store::new();
-            for (k, id, at) in titles.iter() {
-                s.set(&format!("{}.{id}", prefix(*k)), &at.to_string());
-            }
-            s.to_text()
+            text(titles)
         });
         if let Err(e) = store::save_with_mode(&self.path, text.as_bytes(), MODE) {
             log!("library: the titles asked for can't be kept: {}", e.kind());
         }
+    }
+
+    /// Those kept, for a backup.
+    pub(crate) fn kept(&self, now: i64) -> Vec<Asked> {
+        self.with(now, |titles| {
+            keep_recent(titles, now);
+            titles.clone()
+        })
+    }
+
+    /// A backup's put among those asked for since. A write that fails leaves them as they
+    /// were.
+    pub(crate) fn restore(&self, old: &[Asked], now: i64) -> std::io::Result<()> {
+        let was = self.kept(now);
+        let all = joined(&was, old, now);
+        if all.len() == was.len() && all.iter().all(|a| was.contains(a)) {
+            return Ok(());
+        }
+        store::save_with_mode(&self.path, text(&all).as_bytes(), MODE)?;
+        // not held while the card writes: one asked for meanwhile stays, here and in the file
+        let now_all = self.with(now, |titles| {
+            *titles = joined(titles, &all, now);
+            titles.clone()
+        });
+        if now_all != all
+            && let Err(e) = store::save_with_mode(&self.path, text(&now_all).as_bytes(), MODE)
+        {
+            log!("library: the titles asked for can't be kept: {}", e.kind());
+        }
+        Ok(())
     }
 
     /// Whether `kind`'s title `tmdb` was asked for in the [`REQUESTED_FOR`] before `now`.
@@ -164,6 +211,37 @@ mod tests {
             text.contains("film.605=") && text.contains("show.1399="),
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A backup's come back beside those asked for since, each at its latest; a write that
+    /// fails changes nothing.
+    #[test]
+    fn a_backup_s_are_put_among_those_since() {
+        let dir = scratch(line!());
+        let path = dir.join("arr-requested.conf");
+        let r = Requested::new(path.clone());
+        r.add(Kind::Shows, 2, NOW - DAY);
+        r.add(Kind::Films, 1, NOW);
+        let old = [
+            (Kind::Films, 1, NOW - 3 * DAY),
+            (Kind::Shows, 2, NOW),
+            (Kind::Films, 3, NOW - 2 * DAY),
+            (Kind::Films, 4, NOW - 40 * DAY),
+        ];
+        r.restore(&old, NOW).expect("restored");
+        let mut kept = Requested::new(path.clone()).kept(NOW);
+        kept.sort_by_key(|a| a.1);
+        let wanted = [
+            (Kind::Films, 1, NOW),
+            (Kind::Shows, 2, NOW),
+            (Kind::Films, 3, NOW - 2 * DAY),
+        ];
+        assert_eq!(kept, wanted);
+        std::fs::remove_file(&path).expect("removed");
+        std::fs::create_dir(&path).expect("in its way");
+        assert!(r.restore(&[(Kind::Films, 9, NOW)], NOW).is_err());
+        assert!(!r.contains(Kind::Films, 9, NOW));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

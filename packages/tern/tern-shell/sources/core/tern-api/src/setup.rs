@@ -43,10 +43,11 @@
 //! `setup.done` ([`SETUP_DONE`]) is a setting ([`crate::settings::Kind::Switch`], on no
 //! settings page: [`crate::settings::is_memory`]): a UI shows its first-boot wizard while it
 //! is off. A box whose settings or media sources existed before this version first started
-//! is set up already. [`SetupRequest::Finish`] switches it on (the wizard's last step);
-//! [`SetupRequest::Again`] switches it off (Settings' "Setup wizard": the wizard shows again,
-//! after a restart too, until it is finished). Each is answered [`SetupEvent::Done`] with the
-//! value now, and the settings' own [`crate::settings::SettingsEvent::Changed`] follows.
+//! is set up already. [`SetupRequest::Finish`] switches it on (the wizard's last step),
+//! answered [`SetupEvent::Done`], and the settings' own
+//! [`crate::settings::SettingsEvent::Changed`] follows. Nothing switches it off again (the
+//! user, 2026-12-31): the wizard run from Settings is a UI's own matter, and left early it
+//! doesn't come back at the next start.
 //!
 //! # SSH (point 4)
 //!
@@ -302,8 +303,6 @@ pub enum SetupRequest {
     End { id: SetupId },
     /// The box is set up (`setup.done` on): [`SetupEvent::Done`].
     Finish { id: SetupId },
-    /// Run the setup again (`setup.done` off): [`SetupEvent::Done`].
-    Again { id: SetupId },
     /// SSH's status: [`SetupEvent::Ssh`].
     SshStatus { id: SetupId },
     /// SSH on or off: [`SetupEvent::Ssh`].
@@ -328,7 +327,6 @@ impl SetupRequest {
             SetupRequest::Start { id }
             | SetupRequest::End { id }
             | SetupRequest::Finish { id }
-            | SetupRequest::Again { id }
             | SetupRequest::SshStatus { id }
             | SetupRequest::SshSwitch { id, .. }
             | SetupRequest::SshPassword { id, .. }
@@ -355,7 +353,7 @@ pub enum SetupEvent {
         section: Section,
         result: SectionResult,
     },
-    /// `setup.done` as it is now, after a `Finish` or an `Again`.
+    /// `setup.done` as it is now, after a `Finish`.
     Done { id: SetupId, done: bool },
     /// SSH as it is now, or why the request wasn't done.
     Ssh {
@@ -367,7 +365,7 @@ pub enum SetupEvent {
         id: SetupId,
         status: Result<WireGuardStatus, WireGuardError>,
     },
-    /// A request refused, and why (`Start`, `End`, `Finish`, `Again`).
+    /// A request refused, and why (`Start`, `End`, `Finish`).
     Refused { id: SetupId, error: SetupError },
 }
 

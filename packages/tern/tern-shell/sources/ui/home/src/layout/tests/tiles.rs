@@ -2,14 +2,14 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The tiles of Home's rows, on Movies and on TV (docs/ui/design.md, "Home"): nothing written
-//! under them, what stands on one growing with it as one thing, their place under their row's
-//! title; what TV's hero says for the row its tile is in, and how it comes down on OK.
+//! under them but the episode's number on TV's Continue, what stands on one and that tag growing
+//! with it as one thing, their place under their row's title; what TV's hero says for the row its tile is in, and how it comes down on OK.
 
 use std::sync::Arc;
 
 use tern_api::library::{Artwork, Date, Details, Item, PictureId, Ratings, Row as LibRow, Score};
 
-use super::super::{OUTLINE, row_tile};
+use super::super::{OUTLINE, TAG_GAP, TAG_H, row_tile};
 use super::*;
 use crate::clock::{Day, Today};
 use crate::home::{HERO_FOLLOWS_AFTER, HeroButton, Tab};
@@ -121,22 +121,54 @@ fn focused_poster(s: &Scene) -> [f32; 4] {
     [p.x, p.y, p.w, p.h]
 }
 
+/// The tags in `s`: the dark capsules of a tag's shape, by their left edge.
+fn tags(s: &Scene) -> Vec<Shape> {
+    let tag = |x: &&Shape| {
+        let s = x.h / TAG_H;
+        x.kind == Kind::Fill
+            && (1.0..=1.0 + TILE_GROW + 1e-3).contains(&s)
+            && (x.radius - x.h * 0.5).abs() < 0.01
+            && x.w > 2.0 * x.h
+    };
+    let mut found: Vec<Shape> = s.shapes().filter(tag).copied().collect();
+    found.sort_by(|a, b| a.x.total_cmp(&b.x));
+    found
+}
+
 #[test]
-fn nothing_is_written_under_a_focused_poster_on_movies_or_tv() {
+fn only_its_episode_s_number_is_written_under_a_poster_on_movies_or_tv() {
     let f = fonts();
     for h in every_tile() {
         let (s, words) = whole(&h, &f);
-        let [_, y, _, height] = focused_poster(&s);
+        let [x, y, _, height] = focused_poster(&s);
+        let tags = tags(&s);
+        let Focus::Row { row, col } = h.focus else {
+            panic!("on a tile");
+        };
+        // TV's Continue has one under each of its three, no other tile any
+        let on_tv = h.tab == Tab::Tv;
+        assert_eq!(tags.len(), if on_tv { 3 } else { 0 }, "{:?}", h.focus);
+        assert_eq!(
+            tags.iter().filter(|t| (t.x - x).abs() < 0.01).count(),
+            usize::from(on_tv && row == 0 && col < 3),
+            "the focused one's flush with it"
+        );
         // the corner's carets are left of the content
-        let under = s
+        let mut under = s
             .layers
             .iter()
             .flat_map(|l| &l.glyphs)
-            .filter(|g| g.y + g.h > y + height && g.x > MARGIN - 20.0)
-            .count();
-        assert_eq!(under, 0, "{:?}: {words:?}", h.focus);
+            .filter(|g| g.y + g.h > y + height && g.x > MARGIN - 20.0);
+        let on = |g: &GlyphQuad, t: &Shape| {
+            g.x >= t.x && g.x + g.w <= t.x + t.w && g.y >= t.y && g.y + g.h <= t.y + t.h
+        };
+        assert!(
+            under.all(|g| tags.iter().any(|t| on(g, t))),
+            "{:?}: {words:?}",
+            h.focus
+        );
         // its picture and its logo say its name: no letters do, nor its year alone, nor an
-        // episode's line (its tag, on the poster, says the number; the hero's facts the rest)
+        // episode's line (its tag, under the poster, says the number; the hero's facts the rest)
         let hero = h.hero().expect("the tile's title");
         let (title, line) = words::tile_lines(hero);
         assert!(!words.contains(&title), "{title}: {words:?}");
@@ -216,7 +248,100 @@ fn what_stands_on_a_poster_grows_with_it_about_its_middle() {
 }
 
 #[test]
-fn a_tagged_tile_with_no_poster_says_the_series_name_alone_above_its_tag() {
+fn the_tag_is_flush_under_its_poster_at_every_size_and_grows_with_it() {
+    let f = fonts();
+    let pics = Pictures::new();
+    let art = Art {
+        pics: &pics,
+        now: NOW,
+    };
+    let mut mid = episode(101, 1, 2);
+    mid.state.resume = Some(Duration::from_secs(600));
+    mid.state.duration = Some(Duration::from_secs(2880));
+    // two episodes in one file, numbers of three digits
+    let mut long = episode(301, 3, 1);
+    if let Title::Episode {
+        season, episodes, ..
+    } = &mut long.title
+    {
+        (*season, *episodes) = (Some(12), vec![118, 119]);
+    }
+    let (x, y) = (300.0, 620.0);
+    for (item, faded) in [(&mid, false), (&episode(202, 2, 4), true), (&long, false)] {
+        for step in 0..=20 {
+            let focus = step as f32 / 20.0;
+            let mut l = Layer::new();
+            row_tile(&mut l, &f, art, item, 1, true, faded, x, y, focus);
+            let s = 1.0 + TILE_GROW * focus;
+            let mut scene = scene(&home(1), &settled(&home(1)), &f, NOW, Transfer::Sdr);
+            scene.layers = vec![l];
+            let tag = *tags(&scene).first().expect("the tag");
+            let poster = scene.shapes().find(|x| x.kind == Kind::Art).expect("it");
+            let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{focus}: {a} {b}");
+            near(tag.x, poster.x);
+            near(tag.y - (poster.y + poster.h), TAG_GAP * s);
+            near(tag.h, TAG_H * s);
+            assert!(tag.x + tag.w <= poster.x + poster.w, "{focus}");
+            // clear of the outline round a focused one
+            assert!(tag.y > poster.y + poster.h + OUTLINE * s, "{focus}");
+            let code = scene.layers[0].glyphs.iter().filter(|g| g.y > tag.y);
+            assert!(code.clone().count() >= 6);
+            for g in code {
+                assert!(
+                    g.x > tag.x + 6.0 && g.x + g.w < tag.x + tag.w - 6.0,
+                    "{focus}"
+                );
+                assert!(g.y + g.h <= tag.y + tag.h, "{focus}");
+            }
+        }
+    }
+}
+
+/// The focus going along TV's Continue, down from the hero and back up: every frame, each tag
+/// under its poster, on no poster and no title, and clear of the frame's foot.
+#[test]
+fn the_tags_go_with_their_posters_in_every_frame_as_the_focus_moves() {
+    let f = fonts();
+    let mut h = tv(0, 0);
+    h.focus = Focus::Hero(HeroButton::Play);
+    let mut run = Run::new(h, &f);
+    for k in [
+        Key::Down,
+        Key::Right,
+        Key::Right,
+        Key::Right,
+        Key::Left,
+        Key::Up,
+    ] {
+        run.key(k);
+        for (_, s) in run.settle(&f, 3000).iter().step_by(8) {
+            let tags = tags(s);
+            // (past Continue the row goes on to its own tiles)
+            assert!((1..=3).contains(&tags.len()), "{}", tags.len());
+            let posters: Vec<&Shape> = s
+                .shapes()
+                .filter(|x| x.kind == Kind::Art && x.h > x.w)
+                .collect();
+            for t in &tags {
+                let own = posters.iter().find(|p| (p.x - t.x).abs() < 0.01);
+                let own = own.expect("its poster");
+                let gap = t.y - own.y - own.h;
+                assert!((gap / t.h - TAG_GAP / TAG_H).abs() < 0.01, "{gap}");
+                for p in &posters {
+                    let clear = t.y >= p.y + p.h || t.x >= p.x + p.w || t.x + t.w <= p.x;
+                    assert!(clear, "a tag over a poster");
+                }
+                // (as the rows rise they are still below it)
+                let foot = t.y + t.h;
+                let rises = matches!(k, Key::Down | Key::Up);
+                assert!(rises || foot <= VIEW_H - BOTTOM_ROOM * 0.5, "{foot}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tagged_tile_with_no_poster_says_the_series_name_alone_where_the_others_have_theirs() {
     let f = fonts();
     let pics = Pictures::new();
     let art = Art {
@@ -232,28 +357,23 @@ fn a_tagged_tile_with_no_poster_says_the_series_name_alone_above_its_tag() {
         row_tile(&mut l, &f, art, item, 1, tag, false, 300.0, 620.0, 0.0);
         (l, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
     };
-    // in progress (its bar under the tag), and at its next episode
+    // in progress, and at its next episode
     for item in [mid, episode(202, 2, 4)] {
         let (name, line) = words::tile_lines(&item);
         let line = line.expect("an episode's line");
         let (l, words) = said(&item, true);
         let code = &line[..6];
         assert_eq!(words, [name.as_str(), code]);
-        // the tag's capsule, and the letters: the name's, then the tag's
-        let tag = l
-            .shapes
-            .iter()
-            .find(|s| s.kind == Kind::Fill && s.h == 34.0);
-        let tag = tag.expect("the tag");
-        let (above, on) = l.glyphs.split_at(name.replace(' ', "").len());
-        let foot = above.iter().map(|g| g.y + g.h).fold(0.0, f32::max);
-        assert!((4.0..=16.0).contains(&(tag.y - foot)), "{} {foot}", tag.y);
-        assert!(
-            on.iter()
-                .all(|g| g.y >= tag.y && g.y + g.h <= tag.y + tag.h)
-        );
-        // the same tile with no tag (Recently added's) says both, where they were
-        assert_eq!(said(&item, false).1, [name.as_str(), line.as_str()]);
+        // the same tile with no tag (Recently added's) says both; the name alone is where its
+        // last line is, clear of the progress bar
+        let (untagged, both) = said(&item, false);
+        assert_eq!(both, [name.as_str(), line.as_str()]);
+        let n = name.replace(' ', "").len();
+        let foot = |g: &[GlyphQuad]| g.iter().map(|g| g.y + g.h).fold(0.0, f32::max);
+        let (own, last) = (foot(&l.glyphs[..n]), foot(&untagged.glyphs[n..]));
+        assert!((own - last).abs() <= 1.0, "{own} {last}");
+        let bar = l.shapes.iter().find(|s| s.kind == Kind::Progress);
+        assert!(bar.is_none_or(|b| own < b.y - 4.0), "{own}");
     }
 }
 
@@ -304,16 +424,29 @@ fn a_focused_poster_at_its_full_size_is_clear_of_its_row_s_title_and_of_the_foot
         );
         // whole, and inside the frame's safe room
         assert!(y + height + outline <= VIEW_H - BOTTOM_ROOM);
+        // a tag under it, at its full size, in the half room, on every row; those there are
+        let half = VIEW_H - BOTTOM_ROOM * 0.5;
+        let foot = y + height + (TAG_GAP + TAG_H) * (1.0 + TILE_GROW);
+        assert!(foot <= half, "{:?}: {foot}", h.focus);
+        let lowest = tags(&s).iter().map(|t| t.y + t.h).fold(0.0, f32::max);
+        assert!(lowest <= half, "{:?}: {lowest}", h.focus);
+        if h.tab == Tab::Tv && row == 0 && col < 3 {
+            assert!((lowest - foot).abs() < 0.01, "{lowest} {foot}");
+        }
     }
 }
 
-/// The posters alone moved: every place that isn't theirs is what it was (2026-12-30).
+/// The posters alone moved: every place that isn't theirs is what it was (2026-12-30), with the
+/// tag under them too (2026-12-31).
 #[test]
 fn the_row_titles_the_hero_and_the_page_s_scroll_are_where_they_were() {
     let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} {b}");
     for (row, scroll) in [(0, 25.44), (1, 491.44)] {
         for h in [tv(row, 0), movies(row, 0)] {
             near(page_scroll(&h), scroll);
+            // the hero's logo, as tall as its box, is whole over the first row, clear of the
+            // page's fade under the bar
+            assert!(row > 0 || super::super::LOGO[1] - scroll > super::super::FADE.1);
             let tops = row_tops(&h.shown().expect("a shelf").rows);
             assert_eq!(tops, [620.0, 1086.0]);
         }

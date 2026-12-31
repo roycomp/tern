@@ -9,7 +9,7 @@
 //! columns, the film (its people, length, date, certification and ratings) and its file
 //! (name, container and size, video, dynamic range, audio tracks, subtitles). Opened by
 //! the hero's Details the cluster rises from the hero's place to the top half on the
-//! hero's morph spring, its overview opening from the hero's two lines as Details becomes
+//! hero's morph spring, its overview opening from the hero's lines (`super::overview`) as Details becomes
 //! Options, while the pane comes up from below the frame into the bottom half; Back runs
 //! it backwards (`crate::view` sinks the pane). The Options menu ([`options_menu`]) and the
 //! artwork chooser ([`chooser`]) are a show's too.
@@ -38,7 +38,7 @@ use super::scrollbar::{Place, bar};
 use super::versions::Unfolded;
 use super::{
     Art, BAR_PAD, BUTTON_GAP, BUTTON_H, HERO_BUTTONS, HERO_HOLD, LENS, LOGO, MARGIN, OVERVIEW_LINE,
-    ROWS_PEEK, TINT, WHITE, glass, grey, grown_text, picture, ratings, shadow, text, tick,
+    Opened, ROWS_PEEK, TINT, WHITE, glass, grey, hero_text, picture, ratings, shadow, text, tick,
 };
 
 /// How far below the hero's place its cluster sits as the screen comes: where the hero's
@@ -129,7 +129,13 @@ pub(super) fn screen(
         Some(_) => super::series_words(home, &v.item),
         None => super::explore::film_words(home, &v.item),
     };
-    let lower = grown_text(&mut l, fonts, art, &words, 1.0, dy, home.ratings_mono, 2, p);
+    let o = Opened {
+        summary: super::summary(view, v.from_hero, v.slides),
+        details: p,
+        own: true,
+    };
+    let mono = home.ratings_mono;
+    let lower = hero_text(&mut l, fonts, view, art, &words, 1.0, dy, mono, o);
     let by = HERO_BUTTONS + dy + lower;
     let picker = picker.filter(|_| cluster);
     let play = home.play_of(&v.item).0;

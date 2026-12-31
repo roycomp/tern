@@ -100,7 +100,8 @@ impl Rig {
                 | CoreEvent::Power(_)
                 | CoreEvent::Library(_)
                 | CoreEvent::Sources(_)
-                | CoreEvent::Setup(_) => continue,
+                | CoreEvent::Setup(_)
+                | CoreEvent::Backup(_) => continue,
             };
             self.take(out);
         }
