@@ -105,6 +105,13 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
     its show's TMDB id, for TV's Continue to say when the next one comes in the box's own
     time zone (TMDB has only the day where the show is from).
 
+11. **Titles put right by the instance** (2026-12-31, `tern-library/src/arr/rematch.rs`): when an
+    instance's title list is read, a file whose own match differs from the title the instance
+    has its folder under takes the instance's. A name with an id of its own keeps it, and so
+    does a show whose name or folder gives a year in which a title of that name began: Sonarr's
+    source keeps a show and its later revival as one, TMDB has two. Marks and resume points are
+    a file's, and stay.
+
 ## Consequences
 
 - Without the notification, new titles show up within about 5 minutes (catch-up); with it,

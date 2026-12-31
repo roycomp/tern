@@ -29,18 +29,16 @@ the debrid service fails the plan's limits. Nothing goes into Tern before the re
 
 - **Streaming:** the service's key in the gitignored `.work/streaming.conf`, their downloader paused, and their word to run.
 
-- **To try on the TV** (the box runs `a2cddfd-home`, 2026-12-31. New in it: the weekly backup (its first made; a restore not tried on the box), the TV tag under the poster, the whole summary on a title opened, a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
+- **To try on the TV** (the box runs `302a39b-home`, 2026-12-31: `ea897eb`'s code. New in it: the weekly backup (its first made; a restore not tried on the box), the TV tag under the poster, the whole summary on a title opened, a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
   captions, the hero's shade, the popups' second): the shade above all: bands in a dark
   slope in SDR and HDR, the Details turn's and the row move's smoothness (GPU time not measured). Also a series marked
   watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the bigger bubbles;
   Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear of the switch; a
   collection's fade. The user has seen and likes: a series in one row, the wizard's one pane.
-- **Suspend with CEC** (ADR-0024, on the box since 2026-12-31 and on by default, not tried there): one sleep with a timed
-  wake while the user is near, then one with the TV. A card that doesn't come back after a sleep hangs the box until it is
-  unplugged.
-- **The next update** (settings kept on the box, ADR-0010; file sharing with a login, ADR-0025): a personal image first, its
-  start read in the journal (`settings:`, `sources:`, names only), `settings.conf` 0600, no wizard. Then the user sets the
-  SSH password once more, or the shared folders stay closed. Until that update the box's Samba is open to guests.
+- **Suspend with CEC** (ADR-0024): worked on the box the first time it was tried (2026-12-31, 16 minutes, slept and woken by
+  the TV's remote alone). The picture and a film's resume are good (the user). Still to see: a whole night; they will say (asked 2026-12-31).
+- **File sharing** (ADR-0025): on the box, open to the SSH login only, the password set by the user (2026-12-31). Not seen yet:
+  a login from a Windows or macOS computer.
 - **WireGuard** is on and checked (2026-12-29), blocked traffic with the tunnel down too. It failed at one start, when
   the SD card gave wrong data (journal, the same day), and connected by itself at the next.
 - Older: read every film's length; the share wait's 3 minutes and 10 seconds; MXF left out; fonts for
@@ -55,7 +53,7 @@ when something private comes up.
 
 ## Reviews
 
-Last reviewed: 04a492c (2026-12-30: private details taken out of the notes; 5 small points in considerations). The next is due
+Last reviewed: `ea897eb` (2026-12-31, with the commit after it: its fixes; the lesser points in considerations). The next is due
 at 20 commits after it, or before a push.
 
 ## How the work is done

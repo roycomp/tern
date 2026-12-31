@@ -92,8 +92,12 @@ setup from a phone with a first-boot wizard and SSH's choice
 the Pi; a film's versions and its collection in its films' place
 ([ADR-0018](decisions/0018-versions-and-collections.md)), the core's part built;
 every update passes a gate before it is installed ([ADR-0019](decisions/0019-update-gate.md)); and
-WireGuard for the whole box ([ADR-0020](decisions/0020-wireguard-for-the-whole-box.md)), built and
-on the box, not yet tried there with a config. Tern's repository is MIT with nine
+WireGuard for the whole box ([ADR-0020](decisions/0020-wireguard-for-the-whole-box.md)); subtitles found
+online ([ADR-0021](decisions/0021-subtitles-found-online.md)); Up next and a skip for intros
+([ADR-0022](decisions/0022-up-next-and-skip-intro.md)); a weekly backup restored in parts
+([ADR-0023](decisions/0023-weekly-backup.md)); sleep and wake with the TV
+([ADR-0024](decisions/0024-suspend-with-the-tv.md)); file sharing behind SSH's login
+([ADR-0025](decisions/0025-file-sharing-with-the-ssh-login.md)). Tern's repository is MIT with ten
 files under the GPL version 2 ([README](../README.md#licence)). What has run on the Pi, what has not and what is
 next: [handoff.md](handoff.md); the history: [journal.md](journal.md) via [topics.md](topics.md).
 

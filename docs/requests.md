@@ -1219,3 +1219,19 @@ enable/disable 'suspend with cec'. default on."
 "file sharing should remain on but only with the admin credentials. just like are needed for ssh. it should not be browsable as a guest" (2026-12-31, after hearing that LibreELEC's Samba server shares the settings folder with no login).
 
 "Yes" (2026-12-31: build a personal image of `24d3afe` and update the Pi).
+
+## 2026-12-31 — The Pi never wakes the TV
+
+"I've just turned the tv off. Will the pi come back after 2m on its own or wait for me to turn the tv back on? I can wait. Also
+the pi should never send a wake command to the tv. It should only ever listen for sleep and wake"
+
+## 2026-12-31 — Review and push
+
+"Details page is fine. At full screen width I don't think any summaries will need more than 4 lines. Review the commits and push"
+
+## 2026-12-31 — No discs, no music, no pictures; skip steps
+
+"In the settings there are some dvd and blue ray settings. Do they relate to physicals discs playing through a player or digital
+discs too?" (answered: discs, all placeholders). "Yes remove all dvd and BluRay disc, as well as all music related settings and
+capabilities and features. Also remove the pictures settings and features. Also implement the skip steps settings. Both the step
+and delay. Steps should be a selectable list like it was in Kodi. Default ±10s."

@@ -386,5 +386,7 @@ TMDB allows. Drop those without a group that has a file, after a while?
 
 - **Backups are on the box's own card** (2026-12-31, ADR-0023): should Tern offer to copy one off
   the box (the setup page's download, a USB stick)? Today by hand over SSH.
-- **Details holds 4 lines of a summary**, fewer than the hero it opens from now shows
-  (2026-12-31): leave it, or give the text more of the page?
+- Settled (the user, 2026-12-31): Details keeps its 4 lines of a summary; at the page's width that is enough.- **Left from the review of 2026-12-31** (small): the wizard doesn't say that the shares wait for the password when it is run
+  again from Settings; a collection whose last film goes while it is open shows its films until Back; `look_for_a_sleep`
+  reads the kernel's suspend counts at each pass of the loop while a sleep is awaited; the shares' `server string` still
+  names LibreELEC; the agents' files still ask for an API change as a commit of its own (`docs/README.md`: one a round).

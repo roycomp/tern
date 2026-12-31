@@ -684,7 +684,8 @@ impl Keeper {
         while kept.iter().any(|k| k.at == at) {
             at += 1;
         }
-        let number = kept.iter().map(|k| k.number).max().unwrap_or(0) + 1;
+        let newest = kept.iter().map(|k| k.number).max().unwrap_or(0);
+        let number = newest.saturating_add(1);
         let bytes = format::write(number, at, &contents);
         if bytes.0.len() > format::MAX_BYTES {
             log!("backup: larger than one may be");

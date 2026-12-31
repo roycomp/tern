@@ -15,8 +15,8 @@ contract is in [the architecture](../../../../../docs/tern-shell/architecture.md
   to it as well). `core/tern-core/tests/layering.rs` fails the tests otherwise, and has no
   exceptions.
 - Changing a UI needs no edit to the core. What a UI needs of the core that the API lacks is
-  an addition to `tern-api`, made first, as a commit of its own, by the API's keeper; a
-  commit edits `ui/` or `core/`, never both.
+  an addition to `tern-api`, made first, by the API's keeper; it goes in with its round's
+  commit (`docs/README.md`).
 - The UI words everything. The core sends plain data (no sentence, no label); the UI owns its
   wording, layout, focus and what each key means to it.
 

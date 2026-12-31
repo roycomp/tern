@@ -350,7 +350,7 @@ fn why_no_backup_was_made_is_said_and_it_can_be_asked_again() {
     for (e, why) in [
         (
             BackupError::Busy,
-            "Stop what is playing first. No backup was made.",
+            "Tern is playing or busy, try again when it is done. No backup was made.",
         ),
         (
             BackupError::Scanning,
@@ -711,7 +711,10 @@ fn a_refused_restore_says_why_and_can_be_asked_again() {
     open(&mut r, FAKE_BACKUP);
     choose(&mut r, &[Part::Sources]);
     for (e, why) in [
-        (BackupError::Busy, "Stop what is playing first."),
+        (
+            BackupError::Busy,
+            "Tern is playing or busy, try again when it is done.",
+        ),
         (
             BackupError::Store,
             "The library database can't be used. Check it in Media.",
@@ -750,7 +753,7 @@ fn a_refused_restore_says_why_and_can_be_asked_again() {
     r.turn();
     assert_eq!(
         said(&r).as_deref(),
-        Some("Stop what is playing first. Nothing was restored.")
+        Some("Tern is playing or busy, try again when it is done. Nothing was restored.")
     );
     assert!(!focused(&r).dim);
 }

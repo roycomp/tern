@@ -4017,8 +4017,8 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   of a real box's settings: all lines kept with their values, six adopted, a generic image after it changes nothing.
 - **File sharing** (ADR-0025): LibreELEC's Samba let any guest on the LAN read and write `/storage/.config` and
   `/storage/.update`. It stays on, for `root` with SSH's password alone, held by smbd's command line; `tern-ssh` sets both
-  passwords at once. A password changed before this version has to be set once more: Settings, the wizard and the phone's
-  page say so, and warn of the default password with SSH off too. Found on the way: the phone's page dropped a new
+  passwords at once. A password changed before this version has to be set once more: Settings and the phone's page
+  say so; they and the wizard warn of the default password with SSH off too. Found on the way: the phone's page dropped a new
   password when SSH was set to Off; it is set now.
 - **Backup:** "Back up now" and "Restore a backup" (a list, day and time) in Settings › System. The weekly backup no longer
   runs beside a file that began while it waited for the store.
@@ -4032,3 +4032,24 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   right and one show wrong. Sonarr gives a show and its later revival one TMDB id, and the older one's episodes went to
   the newer. `arr::rematch` now leaves a show whose name gives a year and finds a title of that very year, and sends files
   that took the other id back. On the copy: those back, both films kept, a second reading changes nothing.
+- `ea897eb` on the box at the user's word: gate 17 of 17. First start: six of the image's settings kept, `settings.conf` 0600,
+  no wizard; the show's episodes back with their details; the library's integrity and the marks right; VPN up, nothing past
+  it. From another computer: no share and no list without a login, nor with the default password. `sharing=password-needed`
+  until the user sets the password.
+
+## 2026-12-31 — The first sleep with the TV on the box
+
+- The user switched the TV off: its standby at 18:11:09, asleep at 18:11:19 (deep), woken by the TV at 18:27:31, no restart.
+  The TV was on and had chosen the box 1 s later; the network and shares back in 4 s, WireGuard connected, no card error. The
+  bootloader's wake values were right already. The box sent the TV one message: Active Source, as the answer to its Set
+  Stream Path. "Never wakes the TV" is ADR-0024's point 8 now; the code did so already.
+- The user: the picture after the wake and a film's resume are good; the SSH password set again (18:33), `sharing=ready`, guests and the default password still refused.
+
+## 2026-12-31 — Reviewed and pushed
+
+- The ten commits since the last push, reviewed in two halves: nothing blocking in the code. The notes held details of the
+  user's own box: taken out of the four unpushed commits that had them, which have new ids (images built before keep the
+  old ones in their names; the pairs are in `private.md`).
+- Put right: a copy of a film that strayed into another title's folder took that title's id (`arr::rematch`); "Stop what is
+  playing first" said with nothing playing; the README's licence list without the shares' `smb.conf`; notes behind the code.
+- A connection to the shares doesn't hold a sleep back, on purpose (ADR-0024, 3).

@@ -651,7 +651,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 The boundary between the core and its UIs (ADR-0011, points 1, 3 and 6): the one Tern crate a
 UI depends on. `shell-dev` keeps it; its playback, track, display and plane parts are
 `media-dev`'s contract with every UI; the main session settles every change, and a change a
-UI needs is made first, as its own commit. Its rules:
+UI needs is made first, and goes in with its round's commit (`docs/README.md`). Its rules:
 
 - It depends on no Tern crate (the layering test). The core's runtime turns the core's own
   types into the API's and back (`tern_host`'s `api`), so the core keeps its own types, its

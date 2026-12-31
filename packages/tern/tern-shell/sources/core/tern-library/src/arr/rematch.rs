@@ -141,7 +141,9 @@ pub fn rematch(lib: &mut Library, kind: TitleKind, named: &[Named]) -> Result<us
         for (group, ids) in &ids {
             for row in lib.rows_of_group(*group)? {
                 let id = match (of.get(&row.id), ids.len()) {
-                    (Some(n), _) => (n.tmdb, n.tvdb),
+                    // in an instance's folder: by its id, if that is one this name was found by
+                    (Some(n), _) if ids.contains(&(n.tmdb, n.tvdb)) => (n.tmdb, n.tvdb),
+                    (Some(_), _) => continue,
                     (None, 1) => match ids.first() {
                         Some(id) => *id,
                         None => continue,
@@ -342,15 +344,17 @@ mod tests {
         let film = "films/Low Tide (2020)/Low Tide (2019).mkv";
         let twin = "films/Low Tide (2018)/Low Tide (2019) 720p.mkv";
         let far = "films/Loft One (2001)/Loft One (1960).mkv";
-        let mut w = world(line!(), &[own_id, guest, film, twin, far]);
-        let ids: Vec<_> = [own_id, guest, far].map(|f| w.id(f, FILM)).into();
+        // a copy of the film that strayed into another title's folder
+        let stray = "films/Loft One (2001)/Low Tide (2019) 480p.mkv";
+        let mut w = world(line!(), &[own_id, guest, film, twin, far, stray]);
+        let ids: Vec<_> = [own_id, guest, far, stray].map(|f| w.id(f, FILM)).into();
         let mut list = w.named("films/Quiet Meadow (2004)", 5, Some(own_id));
         list.extend(w.named("films/Low Tide (2020)", 42, None));
         list.extend(w.named("films/Low Tide (2018)", 41, None));
         list.extend(w.named("films/Loft One (2001)", 6, None));
         assert_eq!(rematch(&mut w.lib, FILM, &list), Ok(2));
         assert_eq!(
-            [own_id, guest, far].map(|f| w.id(f, FILM)).to_vec(),
+            [own_id, guest, far, stray].map(|f| w.id(f, FILM)).to_vec(),
             ids,
             "as they were"
         );

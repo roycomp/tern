@@ -32,9 +32,10 @@ but opens only with the admin's login, the same as SSH's, and can't be browsed a
    `Logfiles`, `Backup`, and one for each USB drive (`distributions/Tern/packages/samba/`).
 
 7. **On screen:** the wizard offers the password's change, and it, Settings and the phone's page
-   warn of the default one, while SSH is on or the box has shares; they say so when the shares
-   wait for the password to be set again (`SshSharing`, `tern-api/src/setup.rs`). The phone's page
-   sets a new password with SSH set to Off too.
+   warn of the default one, while SSH is on or the box has shares. Settings and the phone's page
+   also say when the shares wait for the password to be set again (`SshSharing`,
+   `tern-api/src/setup.rs`); the wizard doesn't. The phone's page sets a new password with SSH
+   set to Off too.
 
 ## What it doesn't do
 

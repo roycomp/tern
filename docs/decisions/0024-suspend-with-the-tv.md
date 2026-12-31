@@ -16,6 +16,8 @@ default. Replaces the user's word of 2026-12-12 that the box stays awake with th
    library's database is checked or repaired; a backup is restored, or made on asking; the phone's
    setup page is open; settings aren't saved; the box or the program is ending; somebody is
    connected over SSH, or was in the last minute (an update is copied over several connections). A
+   connection to the file shares doesn't hold it back: a computer that keeps a share open would
+   keep the box awake for good. An update copied to `Update` needs the TV on until it is there. A
    weekly backup that is due is made first, waited for 15 s at most.
 4. **It doesn't sleep** (refused, or no sign of a sleep within 30 s; the journal says what the
    kernel gives for it): once more after 60 s unless the TV or a key came since, then not until
@@ -33,6 +35,12 @@ default. Replaces the user's word of 2026-12-12 that the box stays awake with th
    there; a TV may pulse its hot plug in standby): the box sleeps again. After the third such
    wake within 30 minutes it stays awake until the TV's next standby, so it doesn't go to and
    fro all night.
+
+8. **The box never wakes the TV** (the user, 2026-12-31): it only listens for the TV's sleep and
+   wake. Image View On and Text View On are refused where frames are sent, the firmware is told
+   to announce nothing at a start (`hdmi_ignore_cec_init=1`, a line of LibreELEC's own
+   `config.txt`: check it at a sync), and Active Source is only an answer: to the TV selecting
+   the box, or asking who is active.
 
 ## What it doesn't do
 

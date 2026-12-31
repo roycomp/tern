@@ -323,7 +323,7 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   28 px apart (`BUTTON_GAP`; 22 until then, 18 beside a show's bar of seasons): at least
   8 px stay clear whichever has the focus, with the longest words a button shows. Over
   video nothing grows, as before.
-- **Play** on a tile (OK too on a film in progress), or the hero's Play, plays the item by its
+- **Play** on a tile, or the hero's Play, plays the item by its
   id: the core opens its file from its resume point, less 5 s. A refusal (its file missing, its
   share offline, the player busy) is a message in words, and Home stays where it was.
 - **Nothing to show yet:** "Loading the library…" until the core answers; while a scan runs

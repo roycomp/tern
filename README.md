@@ -80,13 +80,14 @@ use.
 
 ## Licence
 
-Tern's own files are licensed MIT ([LICENSE](LICENSE)). Nine files are adapted from
+Tern's own files are licensed MIT ([LICENSE](LICENSE)). Ten files are adapted from
 LibreELEC's and stay under the GPL, version 2 ([LICENSES/GPL-2.0.txt](LICENSES/GPL-2.0.txt));
 each says so in its header and names the LibreELEC file it comes from:
 
-- the patches 0001-0003 in `patches/libreelec/` and `packages/tern/tern-system/package.mk`:
-  GPL-2.0-or-later, as their LibreELEC files say (the `tern-system` package itself is
-  GPL-2.0-only: it installs LibreELEC's backup-restore, which is);
+- the patches 0001-0003 in `patches/libreelec/`, `packages/tern/tern-system/package.mk` and
+  `distributions/Tern/packages/samba/config/smb.conf`: GPL-2.0-or-later, as their LibreELEC
+  files say (the `tern-system` package itself is GPL-2.0-only: it installs LibreELEC's
+  backup-restore, which is);
 - `distributions/Tern/options`, and `tern.target` and `tern-sshd-defaults.service` in
   `packages/tern/tern-shell/system.d/`, and `tern-network-wait.service` and
   `tern-share-wait.service` in `packages/tern/tern-sources/system.d/`: GPL-2.0-only, because

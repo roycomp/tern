@@ -775,7 +775,7 @@ pub fn unmade(e: BackupError) -> String {
 /// Why the core didn't do what was asked, as a sentence.
 fn refusal(e: BackupError) -> &'static str {
     match e {
-        BackupError::Busy => "Stop what is playing first.",
+        BackupError::Busy => "Tern is playing or busy, try again when it is done.",
         BackupError::NotThere => "That isn't in the backups any more.",
         BackupError::Store => "The library database can't be used. Check it in Media.",
         BackupError::Unavailable => "The backups can't be read on this box.",
