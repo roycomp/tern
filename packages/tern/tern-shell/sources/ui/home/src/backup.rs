@@ -4,17 +4,25 @@
 //! The weekly backups as Settings shows them (System, Backup; docs/ui/design.md, "Settings";
 //! `tern_api::backup`), as decisions, rows and words, no drawing.
 //!
-//! In the section a row per backup kept, by its day ([`day_words`]), and why no new one is
-//! made when the core holds it back. OK on a backup puts its parts in the rows' place: a
-//! switch each, off at first (one the backup hasn't, or that can't be read, is inactive),
-//! then "Restore", which asks for OK again. Left or Back return to the section's rows on that
-//! backup.
+//! In the section two rows, and under them why no new backup is made when the core holds it
+//! back:
+//! - "Back up now": OK asks for one at once; until the core answers the row says "Backing up…"
+//!   and is inactive. When the newest was made at its right, and in its line which one the new
+//!   one replaces.
+//! - "Restore a backup": OK opens Settings' list of a choice with the backups kept, by their
+//!   day and time ([`day_time`]), the newest first (`crate::settings::PopupOf::Backups`). A
+//!   list that changes meanwhile leaves the focus on its backup, or on the one next to it when
+//!   that went ([`BackupView::place`]).
+//!
+//! OK on a backup in the list puts its parts in the rows' place: a switch each, off at first
+//! (one the backup hasn't, or that can't be read, is inactive), then "Restore", which asks for
+//! OK again. Left or Back return to the section's rows, on "Restore a backup".
 //!
 //! The list is asked as the section comes into view and again when the core says it changed;
 //! what restoring the watched marks would do, as a backup is opened and after a restore; both
 //! again [`BUSY_AGAIN`] after a busy core ([`BackupView::due`]). An answer to anything but the
-//! last question is dropped. A restore under way is kept when Settings closes, so how it went
-//! is said wherever Home is by then ([`restored`]).
+//! last question is dropped. A backup being made and a restore under way are kept when Settings
+//! closes, so how they went is said wherever Home is by then ([`unmade`], [`restored`]).
 //!
 //! After a repair of the library's database that lost marks the list is asked too: with the
 //! marks in a backup kept, the message on it says where to restore them
@@ -24,21 +32,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tern_api::backup::{
-    Backup, BackupAt, BackupError, BackupEvent, BackupId, BackupRequest, Backups, Held, Marks,
-    Part, PartDone, PartState, Restored,
+    Backup, BackupAt, BackupError, BackupEvent, BackupId, BackupRequest, Backups, Held, KEEP,
+    Marks, Part, PartDone, PartState, Restored,
 };
 
 use crate::clock::{Today, hh_mm};
 use crate::library::words;
 use crate::requests::BUSY_AGAIN;
-use crate::settings::{Control, Row, RowId, RowKind};
+use crate::settings::{Control, ItemKind, PopupItem, PopupList, Row, RowId, RowKind};
 
 /// Where the rows are in Settings: the section and the category.
 pub const PLACE: (&str, &str) = ("System", "Backup");
-/// The line under a backup's row.
-pub const NOTE: &str = "Tern saves a backup once a week and keeps the last two. It holds what \
-                        can't be downloaded again.";
-/// None kept yet; the list on its way; not to be had.
+/// The first row's labels, the line under it while a backup is made, and what is said once it
+/// is.
+pub const BACK_UP: &str = "Back up now";
+pub const BACKING_UP: &str = "Backing up\u{2026}";
+pub const SAVED: &str = "Backup saved.";
+/// The second row's label (its list's title too), and the line under it.
+pub const PICK: &str = "Restore a backup";
+pub const PICK_NOTE: &str = "Choose a backup, then what to restore from it. It holds what \
+                             can't be downloaded again.";
+/// Its value with none kept yet; the list on its way; not to be had.
 pub const NONE: &str = "No backup yet";
 pub const NONE_NOTE: &str = "The first one is made by itself soon.";
 pub const LOOKING: &str = "Looking for backups\u{2026}";
@@ -51,7 +65,8 @@ pub const SURE: &str = "Press OK again to restore";
 pub const RESTORING: &str = "Restoring\u{2026}";
 pub const NOTHING_CHOSEN: &str = "Switch on at least one part first.";
 pub const RESTORE_NOTE: &str = "Only what is switched on is restored. The rest stays as it is.";
-pub const RESTORING_NOTE: &str = "This can take a moment. You can leave Settings meanwhile.";
+/// The line under a row while the core is at what it asked for.
+pub const MEANWHILE: &str = "This can take a moment. You can leave Settings meanwhile.";
 /// A part that can't be chosen: its value and the line under it.
 pub const EMPTY: &str = "Not in this backup";
 pub const EMPTY_NOTE: &str = "There was nothing of it when this backup was made.";
@@ -144,6 +159,8 @@ pub struct BackupView {
     /// Restore pressed once: OK again restores.
     sure: bool,
     restoring: Option<Restoring>,
+    /// The backup asked for now, until the core says how it went: one at a time.
+    making: Option<BackupId>,
     /// What to say of a repair of the database if a backup has the marks it lost.
     repaired: Option<String>,
 }
@@ -255,9 +272,25 @@ impl BackupView {
                         if *e == BackupError::NotThere {
                             self.list.want();
                         }
-                        Some(format!("{} Nothing was restored.", refusal(*e)))
+                        let why = if *e == BackupError::Busy && self.making.is_some() {
+                            BEING_MADE
+                        } else {
+                            refusal(*e)
+                        };
+                        Some(format!("{why} Nothing was restored."))
                     }
                 }
+            }
+            BackupEvent::Made { id, made } => {
+                self.making.take_if(|m| *m == *id)?;
+                Some(match made {
+                    // (the list with it in is asked as the core says it changed)
+                    Ok(_) => SAVED.to_string(),
+                    Err(BackupError::Busy) if self.restoring.is_some() => {
+                        format!("{BEING_RESTORED} {NOT_MADE}")
+                    }
+                    Err(e) => unmade(*e),
+                })
             }
         }
     }
@@ -288,7 +321,54 @@ impl BackupView {
         }
     }
 
-    /// OK on a backup: its parts, none chosen.
+    /// OK on "Back up now": what to ask of the core, nothing while one is being made.
+    pub fn make(&mut self) -> Option<BackupRequest> {
+        if self.making.is_some() {
+            return None;
+        }
+        let id = self.mint();
+        self.making = Some(id);
+        Some(BackupRequest::Make { id })
+    }
+
+    /// The list to choose a backup from, the focus on its `focus`th; none with nothing in it.
+    pub fn list(&self, focus: usize) -> Option<PopupList> {
+        let item = |b: &Backup| PopupItem {
+            label: day_time(b.at, self.today.as_ref()),
+            on: false,
+            kind: ItemKind::Choice,
+        };
+        let items: Vec<PopupItem> = self.kept().iter().map(item).collect();
+        (!items.is_empty()).then(|| PopupList {
+            title: PICK.to_string(),
+            items,
+            focus,
+            switches: false,
+            dim: false,
+        })
+    }
+
+    /// The list as the springs know it: its backups, so its lens is at once where the focus is
+    /// when they change.
+    pub fn list_id(&self) -> String {
+        let at: Vec<String> = self.kept().iter().map(|b| b.at.0.to_string()).collect();
+        format!("backups/{}", at.join(","))
+    }
+
+    /// The list's `i`th backup.
+    pub fn nth(&self, i: usize) -> Option<BackupAt> {
+        self.kept().get(i).map(|b| b.at)
+    }
+
+    /// Where the list's focus goes that was on the backup `at`: on it, or once it went on the
+    /// one next to it, the older first.
+    pub fn place(&self, at: BackupAt) -> usize {
+        let kept = self.kept();
+        let i = kept.iter().position(|b| b.at <= at);
+        i.unwrap_or(kept.len().saturating_sub(1))
+    }
+
+    /// OK on a backup in the list: its parts, none chosen.
     pub fn open(&mut self, at: BackupAt) {
         if !self.kept().iter().any(|b| b.at == at) {
             return;
@@ -373,39 +453,75 @@ impl BackupView {
 
     /// The pane's title while a backup's parts show.
     pub fn title(&self) -> Option<String> {
-        self.opened().map(|at| self.label(at))
+        self.opened()
+            .map(|at| format!("Restore from {}", self.day(at)))
     }
 
-    fn label(&self, at: BackupAt) -> String {
-        format!("Restore from {}", self.day(at))
+    /// "Back up now": when the newest was made, and which the new one replaces.
+    fn make_row(&self) -> Row {
+        let making = self.making.is_some();
+        let (label, note) = if making {
+            (BACKING_UP, MEANWHILE.to_string())
+        } else {
+            (BACK_UP, self.make_note())
+        };
+        let today = self.today.as_ref();
+        Row {
+            value: self.nth(0).map_or(String::new(), |at| {
+                format!("Last: {}", date_words(at, today))
+            }),
+            control: Control::Text,
+            dim: making,
+            ..row(RowId::BackUpNow, label.to_string(), note)
+        }
     }
 
-    /// The row the focus goes to when its own went: the newest backup's.
-    pub fn first(&self) -> RowId {
-        self.kept()
-            .first()
-            .map_or(RowId::NoBackup, |b| RowId::Backup(b.at))
+    /// The line under "Back up now": those the new one leaves no room for are named.
+    fn make_note(&self) -> String {
+        let mut said = format!(
+            "Tern also makes one by itself once a week and keeps {}.",
+            number(KEEP)
+        );
+        let left = KEEP.saturating_sub(1);
+        match self.kept().get(left..).unwrap_or_default() {
+            [] => {}
+            [b] => said.push_str(&format!(" This replaces the one from {}.", self.day(b.at))),
+            more => said.push_str(&format!(
+                " This replaces the {} oldest.",
+                number(more.len())
+            )),
+        }
+        said
     }
 
-    /// The category's rows: a backup each, and why no new one was made.
+    /// The category's rows: a backup now, one restored, and why no new one was made.
     pub fn rows(&self) -> Vec<Row> {
-        let (held, mut out) = match &self.found {
-            None => (None, vec![none(LOOKING, NOTE.to_string())]),
-            Some(Err(e)) => (None, vec![none(UNREAD, refusal(*e).to_string())]),
+        // none to choose: why, the row inactive
+        let none = |value: &str, note: String| Row {
+            value: value.to_string(),
+            control: Control::Text,
+            dim: true,
+            ..row(RowId::Backups, PICK.to_string(), note)
+        };
+        let (held, pick) = match &self.found {
+            None => (None, none(LOOKING, PICK_NOTE.to_string())),
+            Some(Err(e)) => (None, none(UNREAD, refusal(*e).to_string())),
             Some(Ok(b)) if b.kept.is_empty() => {
                 let note = b
                     .held
                     .map_or(NONE_NOTE.to_string(), |h| held_lines(h).join(" "));
-                (b.held, vec![none(NONE, note)])
+                (b.held, none(NONE, note))
             }
             Some(Ok(b)) => {
-                let row = |b: &Backup| Row {
+                let pick = Row {
+                    value: format!("{} kept", b.kept.len()),
                     control: Control::Opens,
-                    ..row(RowId::Backup(b.at), self.label(b.at), NOTE.to_string())
+                    ..row(RowId::Backups, PICK.to_string(), PICK_NOTE.to_string())
                 };
-                (b.held, b.kept.iter().map(row).collect())
+                (b.held, pick)
             }
         };
+        let mut out = vec![self.make_row(), pick];
         for (i, line) in held.map(held_lines).unwrap_or_default().iter().enumerate() {
             out.push(Row {
                 id: RowId::Heading(format!("backup-held-{i}")),
@@ -449,7 +565,7 @@ impl BackupView {
             });
         }
         let (label, note) = if running {
-            (RESTORING, RESTORING_NOTE)
+            (RESTORING, MEANWHILE)
         } else if o.chosen.is_empty() {
             (RESTORE, NOTHING_CHOSEN)
         } else if self.sure {
@@ -510,14 +626,6 @@ fn row(id: RowId, label: String, note: String) -> Row {
     }
 }
 
-/// The category's one inactive row, where no backup can be chosen.
-fn none(label: &str, note: String) -> Row {
-    Row {
-        dim: true,
-        ..row(RowId::NoBackup, label.to_string(), note)
-    }
-}
-
 /// How `part` of `b` reads (one the core didn't tell of isn't in it).
 fn state(b: &Backup, part: Part) -> PartState {
     b.parts
@@ -561,6 +669,16 @@ fn count(n: u32, one: &str) -> String {
     }
 }
 
+/// A small number within a sentence: `two`.
+fn number(n: usize) -> String {
+    match n {
+        1 => "one".to_string(),
+        2 => "two".to_string(),
+        3 => "three".to_string(),
+        n => n.to_string(),
+    }
+}
+
 /// How much of a part there is, where that says something.
 fn amount(part: Part, entries: u32) -> String {
     match part {
@@ -570,42 +688,87 @@ fn amount(part: Part, entries: u32) -> String {
     }
 }
 
-/// A backup's day where the box is: `28 December`, its year when it isn't this one's (or
-/// this one isn't known), its time when another kept is of the same day: `28 December at
-/// 03:00`. Before the box's clock is set, by UTC.
-pub fn day_words(at: BackupAt, kept: &[Backup], today: Option<&Today>) -> String {
-    let i = i64::try_from(at.0).unwrap_or(i64::MAX);
-    let utc = Today::at(i, Arc::default());
-    let clock = today.unwrap_or(&utc);
-    let day = clock.day_of(at.0);
-    let date = day.date();
-    let mut said = if today.is_some_and(|t| t.day.date().year == date.year) {
+/// `at` told by `f` where the box is; before its clock is set, by UTC.
+fn told<T>(today: Option<&Today>, f: impl Fn(&Today) -> T) -> T {
+    match today {
+        Some(t) => f(t),
+        None => f(&Today::at(0, Arc::default())),
+    }
+}
+
+/// A backup's day where the box is: `28 December`, its year when it isn't this one's (or this
+/// one isn't known).
+fn date_words(at: BackupAt, today: Option<&Today>) -> String {
+    let date = told(today, |t| t.day_of(at.0)).date();
+    if today.is_some_and(|t| t.day.date().year == date.year) {
         words::day_month(date)
     } else {
         words::date(date)
-    };
-    if kept
-        .iter()
-        .any(|b| b.at != at && clock.day_of(b.at.0) == day)
-    {
-        said.push_str(" at ");
-        said.push_str(&hh_mm(clock.second_of(at.0)));
     }
-    said
 }
 
-/// Why no new backup was made, a line each.
-fn held_lines(h: Held) -> Vec<&'static str> {
+/// The same with its time, by which two of a day are told apart: `28 December at 03:00`.
+pub fn day_time(at: BackupAt, today: Option<&Today>) -> String {
+    let time = hh_mm(told(today, |t| t.second_of(at.0)));
+    format!("{} at {time}", date_words(at, today))
+}
+
+/// A backup's day, its time only when another kept is of the same day.
+pub fn day_words(at: BackupAt, kept: &[Backup], today: Option<&Today>) -> String {
+    let day = |at: BackupAt| told(today, |t| t.day_of(at.0));
+    if kept.iter().any(|b| b.at != at && day(b.at) == day(at)) {
+        day_time(at, today)
+    } else {
+        date_words(at, today)
+    }
+}
+
+/// Why no new backup was made.
+fn held_back(h: Held) -> &'static str {
     match h {
         Held::StoreDamaged => {
-            vec!["No new backup was made: the library database is damaged. Check it in Media."]
+            "No new backup was made: the library database is damaged. Check it in Media."
         }
-        Held::NoMarks => vec![
+        Held::NoMarks => {
             "No new backup was made: nothing is marked as watched any more, but the last backup \
-             has marks.",
-            "You can restore them here.",
-        ],
-        Held::Failed => vec!["The last backup couldn't be saved. Tern tries again by itself."],
+             has marks."
+        }
+        Held::Failed => "The last backup couldn't be saved. Tern tries again by itself.",
+    }
+}
+
+/// The same under the rows, a line each.
+fn held_lines(h: Held) -> Vec<&'static str> {
+    let mut out = vec![held_back(h)];
+    if h == Held::NoMarks {
+        out.push("You can restore them here.");
+    }
+    out
+}
+
+/// What the core is at when it is busy with the backups themselves.
+const BEING_MADE: &str = "A backup is being made, try again when it is done.";
+const BEING_RESTORED: &str = "A backup is being restored, try again when it is done.";
+/// Said after why, where that doesn't say it.
+const NOT_MADE: &str = "No backup was made.";
+
+/// Why the backup asked for wasn't made, for the message (said wherever Home is).
+pub fn unmade(e: BackupError) -> String {
+    match e {
+        BackupError::Held(h @ Held::NoMarks) => {
+            format!("{} You can restore them in Settings, System.", held_back(h))
+        }
+        BackupError::Held(Held::Failed) => {
+            "The backup couldn't be saved. You can try again.".to_string()
+        }
+        BackupError::Held(h @ Held::StoreDamaged) => held_back(h).to_string(),
+        BackupError::Busy
+        | BackupError::NotThere
+        | BackupError::Store
+        | BackupError::Unavailable
+        | BackupError::Backlog
+        | BackupError::Scanning
+        | BackupError::NoClock => format!("{} {NOT_MADE}", refusal(e)),
     }
 }
 
@@ -617,6 +780,9 @@ fn refusal(e: BackupError) -> &'static str {
         BackupError::Store => "The library database can't be used. Check it in Media.",
         BackupError::Unavailable => "The backups can't be read on this box.",
         BackupError::Backlog => "Tern is busy, try again in a moment.",
+        BackupError::Held(h) => held_back(h),
+        BackupError::Scanning => "The library is being updated, try again when it is done.",
+        BackupError::NoClock => "The time isn't known yet, try again in a moment.",
     }
 }
 
@@ -724,6 +890,7 @@ pub fn asked_line(r: &BackupRequest) -> Option<String> {
         BackupRequest::Restore { parts, .. } => {
             Some(format!("backup: a restore asked, parts: {}", parts.len()))
         }
+        BackupRequest::Make { .. } => Some("backup: one asked for now".to_string()),
         BackupRequest::List { .. } | BackupRequest::Look { .. } => None,
     }
 }
@@ -745,6 +912,8 @@ pub fn news_line(e: &BackupEvent) -> Option<String> {
         BackupEvent::Listed {
             backups: Err(e), ..
         } => Some(format!("backup: not listed: {e:?}")),
+        BackupEvent::Made { made: Ok(_), .. } => Some("backup: one made".to_string()),
+        BackupEvent::Made { made: Err(e), .. } => Some(format!("backup: none made: {e:?}")),
         BackupEvent::Restored { done: Ok(d), .. } => {
             let parts = d.parts.iter();
             let failed = parts.filter(|(_, d)| *d == PartDone::Failed).count();

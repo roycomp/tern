@@ -19,7 +19,8 @@
 //! wake-up pipe; `power` the reboot and the power-off a UI asks for (`systemctl`); `lister`
 //! the threads that list folders (`tern_core::browse`) with a deadline; `settings` the
 //! settings' keeper (the core holds the settings: a UI asks for changes and is
-//! told of them); `persist` the settings store's writer thread; `backup` the weekly backup and
+//! told of them); `start` what puts the store in order as the program starts; `persist` its
+//! writer thread; `backup` the weekly backup and
 //! its restore in parts; `panic_guard` what a panic does to the display. The front end is the binary's choice (`tern_api::ui::Ui`): this crate
 //! depends on none.
 
@@ -48,6 +49,7 @@ mod sources;
 mod ssh;
 #[cfg(test)]
 mod stand_in;
+mod start;
 mod subtitles;
 mod threads;
 mod timezone;
@@ -82,9 +84,9 @@ const DISPLAY_RETRY: [Duration; 6] = [
 ];
 
 /// The settings: the environment's (`TERN_*`, test overrides), the image's defaults file and
-/// the user's store laid over them (`tern_core::prefs`), the image's keys file under the
-/// library's keys, and the system's time zones offered (`timezone`). Every warning and the
-/// result are logged. Returns the settings and the player's settings from them.
+/// the box's store laid over them (`tern_core::prefs`), the image's keys file under the
+/// library's keys, and the system's time zones offered (`timezone`); the store put in order
+/// (`start`). Every warning and the result are logged. Returns the settings and the player's settings from them.
 fn load_settings(
     time_zone: &timezone::TimeZone,
     network_wait: &netwait::NetworkWait,
@@ -97,17 +99,20 @@ fn load_settings(
     if let Some(w) = warning {
         eprintln!("tern-shell: {w}");
     }
-    let (user, warning) = store::load(std::path::Path::new(store::STORE_PATH));
-    if let Some(w) = warning {
-        eprintln!("tern-shell: {w}");
-    }
+    let path = std::path::Path::new(store::STORE_PATH);
+    let own = start::Own::load(path);
     // the library's keys the image was built with (os-dev's build writes them), under the
     // user's: never logged, only whether each is set (`describe`)
     let (keys, warning) = store::load(std::path::Path::new(store::KEYS_PATH));
     if let Some(w) = warning {
         eprintln!("tern-shell: {w}");
     }
-    let (prefs, warnings) = Prefs::new(base, &|name| std::env::var(name).ok(), image, user);
+    let (prefs, warnings) = Prefs::new(
+        base,
+        &|name| std::env::var(name).ok(),
+        image,
+        own.store.clone(),
+    );
     let zones = time_zone.zones();
     if zones.is_empty() {
         eprintln!("tern-shell: no time zones found in {}", timezone::ZONEINFO);
@@ -120,28 +125,11 @@ fn load_settings(
     time_zone.follow_choice(&mut prefs);
     // the network wait shown is the one the box's unit goes by (its marker)
     network_wait.follow_marker(&mut prefs);
-    // this version's first start: set up already if the box had settings or sources of its
-    // own (docs/decisions/0017-phone-setup-first-boot-and-ssh.md, point 3)
-    if prefs.first_start(std::path::Path::new(sources::CONF).exists()) {
-        let path = std::path::Path::new(store::STORE_PATH);
-        match store::save(path, &prefs.store_text()) {
-            Ok(()) => eprintln!(
-                "tern-shell: first start of setup.done: the box is {}",
-                if prefs.setup_done() {
-                    "set up already"
-                } else {
-                    "new: setup to do"
-                }
-            ),
-            Err(e) => eprintln!(
-                "tern-shell: can't keep setup.done in {}: {e}",
-                path.display()
-            ),
-        }
-    }
     for w in warnings {
         eprintln!("tern-shell: {w}");
     }
+    let sources = sources::SourcesConfig::on_the_box();
+    start::put_in_order(&mut prefs, &own, path, &sources);
     let settings = prefs.settings();
     eprintln!("tern-shell: settings: {}", prefs.describe());
     eprintln!("tern-shell: player settings: {}", settings.describe());
@@ -237,7 +225,7 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         hotplug,
         prefs,
         save: Some(Box::new(|text: &str| {
-            store::save(std::path::Path::new(store::STORE_PATH), text)
+            store::save_store(std::path::Path::new(store::STORE_PATH), text)
         })),
         tv: session::TvPolicy::default(),
         front: front::FrontConfig::default(),

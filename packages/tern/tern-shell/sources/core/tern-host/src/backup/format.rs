@@ -29,6 +29,7 @@
 
 use tern_api::backup::{Part, PartState};
 use tern_api::library::Kind;
+use tern_core::prefs::VERSION_KEY;
 use tern_core::store::Store;
 use tern_library::introdb::gunzip::crc32;
 use tern_library::recognise::PlaceKind;
@@ -368,7 +369,8 @@ fn entries(contents: &Contents, part: Part) -> Option<u32> {
         Part::Settings => contents
             .settings
             .as_ref()
-            .map(|s| count(s.entries().count())),
+            // (not the number of the set they are of)
+            .map(|s| count(s.entries().filter(|(k, _)| *k != VERSION_KEY).count())),
         Part::Sources => contents.sources.as_ref().map(|s| count(s.len())),
         Part::WireGuard => contents.wireguard.as_ref().map(|_| 1),
         Part::Library => contents

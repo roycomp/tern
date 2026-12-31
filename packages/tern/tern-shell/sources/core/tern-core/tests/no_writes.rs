@@ -116,11 +116,13 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
         "core/tern-core/src/store.rs",
         "set_permissions",
-        2,
+        3,
         "store::save_with_mode: the temporary file's own bits (fchmod on the descriptor just \
          made), for the media sources' list (0644) and passwords (0600) in /storage/.config \
-         (tern-host's sources keeper, ADR-0014) and the backups (0600, ADR-0023); \
-         store::make_private_dir: the backups' folder's (0700), on the descriptor held",
+         (tern-host's sources keeper, ADR-0014), the settings (0600) and the backups (0600, \
+         ADR-0023); store::make_private_dir: the backups' folder's (0700), on the descriptor \
+         held; store::keep_private: the settings' file of an older Tern (0600), on the \
+         descriptor of a file opened to be read, inside the folder held",
     ),
     (
         "core/tern-core/src/store.rs",

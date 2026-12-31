@@ -142,7 +142,7 @@ fn title(home: &Home, w: &wizard::Wizard) -> &'static str {
         Step::Phone => "Set up from your phone",
         Step::Tv(_) => "Set up Tern",
         Step::Ssh => "SSH",
-        Step::SshChange => "SSH's password",
+        Step::SshChange => "The box's password",
         Step::Password => "A new SSH password",
         Step::Summary => "Ready",
     }

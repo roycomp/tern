@@ -236,17 +236,36 @@ pub enum SshPassword {
     Unknown,
 }
 
+/// The box's shared folders, which open with the same login as SSH, whether SSH is on or off
+/// (docs/decisions/0025-file-sharing-with-the-ssh-login.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SshSharing {
+    /// The image has none.
+    None,
+    /// They open with root's password.
+    Ready,
+    /// They open for nobody: the password was set where file sharing couldn't learn it (by an
+    /// older Tern, by `passwd`). Setting it once more, the same one too, opens them.
+    PasswordNeeded,
+}
+
 /// SSH as it is now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SshStatus {
     pub on: bool,
     pub password: SshPassword,
+    pub sharing: SshSharing,
 }
 
 impl SshStatus {
-    /// On with the image's default password: a UI warns.
+    /// Whether anything opens with root's password: SSH, or the shared folders.
+    pub fn opens(&self) -> bool {
+        self.on || self.sharing != SshSharing::None
+    }
+
+    /// Something opens with the image's default password: a UI warns.
     pub fn warn(&self) -> bool {
-        self.on && self.password == SshPassword::Default
+        self.opens() && self.password == SshPassword::Default
     }
 }
 
@@ -429,8 +448,15 @@ mod tests {
         let warn = SshStatus {
             on: true,
             password: SshPassword::Default,
+            sharing: SshSharing::None,
         };
         assert!(warn.warn());
-        assert!(!SshStatus { on: false, ..warn }.warn());
+        let off = SshStatus { on: false, ..warn };
+        assert!(!off.warn());
+        // the shared folders open with it all the same
+        let sharing = SshSharing::Ready;
+        assert!(SshStatus { sharing, ..off }.warn());
+        let password = SshPassword::Changed;
+        assert!(!SshStatus { password, ..warn }.warn());
     }
 }

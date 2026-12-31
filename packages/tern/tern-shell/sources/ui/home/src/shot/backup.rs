@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Shots of Settings' backups (System, Backup; `crate::backup`): the two kept, none yet, a new
-//! one held back, a backup's parts, one with parts that can't be chosen, and what is said
-//! after a restore.
+//! Shots of Settings' backups (System, Backup; `crate::backup`): its two rows with two kept,
+//! with none yet and with a new one held back, a backup being made and saved, the list of those
+//! kept, a backup's parts, one with parts that can't be chosen, and what is said after a
+//! restore.
 
 use std::time::Duration;
 
 use tern_api::backup::{
-    Backup, BackupAt, BackupEvent, BackupRequest, Backups, Held, Marks, Part, PartDone, PartState,
-    Restored,
+    Backup, BackupAt, BackupEvent, BackupRequest, Backups, Held, KEEP, Marks, Part, PartDone,
+    PartState, Restored,
 };
 use tern_api::input::Key;
 
@@ -22,12 +23,20 @@ use crate::settings::RowId;
 const NEWER: BackupAt = BackupAt(1_798_426_800);
 const WEEK: u64 = 7 * 86_400;
 const OLDER: BackupAt = BackupAt(NEWER.0 - WEEK);
+/// The one made in the shots: that day, at 20:15 UTC.
+const MADE: BackupAt = BackupAt(NEWER.0 + 3 * 86_400 + 17 * 3600 + 15 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupShot {
-    /// The two kept, the focus on the newer.
+    /// Two kept, the focus on "Back up now".
     List,
-    /// The same, a new one held back: nothing is marked any more.
+    /// The same, OK pressed on it: the core is at it.
+    Making,
+    /// The same, made and said, the list with it in.
+    Saved,
+    /// The list of those kept open, the focus on the newer.
+    Choose,
+    /// The rows, a new one held back: nothing is marked any more.
     Held,
     /// None yet.
     None,
@@ -45,6 +54,9 @@ impl BackupShot {
     pub fn parse(s: &str) -> Option<BackupShot> {
         Some(match s.strip_prefix("backup-")? {
             "list" => BackupShot::List,
+            "making" => BackupShot::Making,
+            "saved" => BackupShot::Saved,
+            "choose" => BackupShot::Choose,
             "held" => BackupShot::Held,
             "none" => BackupShot::None,
             "parts" => BackupShot::Parts,
@@ -62,15 +74,25 @@ impl BackupShot {
         super::on_section(home, PLACE.0, now);
         self.answer(home, now);
         let (at, focus) = match self {
-            BackupShot::None => return super::on_setting(home, &RowId::NoBackup),
-            BackupShot::List | BackupShot::Held => {
-                return super::on_setting(home, &RowId::Backup(NEWER));
+            BackupShot::None | BackupShot::Held => {
+                return super::on_setting(home, &RowId::Backups);
             }
+            BackupShot::List | BackupShot::Making | BackupShot::Saved => {
+                return self.back_up(home, now);
+            }
+            BackupShot::Choose => (NEWER, RowId::Backups),
             BackupShot::Damaged => (OLDER, RowId::BackupPart(Part::Settings)),
             BackupShot::Parts => (NEWER, RowId::BackupPart(Part::Watched)),
             BackupShot::Sure | BackupShot::Restored => (NEWER, RowId::BackupRestore),
         };
-        super::on_setting(home, &RowId::Backup(at));
+        super::on_setting(home, &RowId::Backups);
+        home.key(Key::Select, false, now);
+        if self == BackupShot::Choose {
+            return;
+        }
+        if at == OLDER {
+            home.key(Key::Down, false, now);
+        }
         home.key(Key::Select, false, now);
         self.answer(home, now);
         let chosen: &[Part] = match self {
@@ -80,6 +102,9 @@ impl BackupShot {
             | BackupShot::Damaged
             | BackupShot::None
             | BackupShot::List
+            | BackupShot::Making
+            | BackupShot::Saved
+            | BackupShot::Choose
             | BackupShot::Held => &[Part::Sources],
         };
         for p in chosen {
@@ -95,6 +120,34 @@ impl BackupShot {
                 self.reply(home, &a, now);
             }
             self.answer(home, now);
+        }
+    }
+
+    /// The focus on "Back up now", and as far as this shot goes: asked, made.
+    fn back_up(self, home: &mut Home, now: Duration) {
+        super::on_setting(home, &RowId::BackUpNow);
+        if self == BackupShot::List {
+            return;
+        }
+        let asked = home.key(Key::Select, false, now);
+        if self == BackupShot::Saved {
+            for a in &asked {
+                self.reply(home, a, now);
+            }
+            home.on_backup(&BackupEvent::Changed, now);
+            for a in home.tick(now).1 {
+                if let Action::Backup(BackupRequest::List { id }) = a {
+                    let mut backups = self.backups();
+                    let newest = Backup {
+                        at: MADE,
+                        ..backups.kept[0].clone()
+                    };
+                    backups.kept.insert(0, newest);
+                    backups.kept.truncate(KEEP);
+                    let backups = Ok(backups);
+                    home.on_backup(&BackupEvent::Listed { id, backups }, now);
+                }
+            }
         }
     }
 
@@ -118,6 +171,10 @@ impl BackupShot {
             BackupRequest::List { id } => BackupEvent::Listed {
                 id: *id,
                 backups: Ok(self.backups()),
+            },
+            BackupRequest::Make { id } => BackupEvent::Made {
+                id: *id,
+                made: Ok(MADE),
             },
             BackupRequest::Look { id, .. } => BackupEvent::Looked {
                 id: *id,

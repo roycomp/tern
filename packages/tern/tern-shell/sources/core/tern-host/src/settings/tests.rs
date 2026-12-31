@@ -1356,6 +1356,7 @@ fn a_backup_s_settings_replace_today_s_or_change_nothing() {
     let mut old = Store::new();
     old.set("interface.time_zone", "Europe/Paris");
     old.set("network.wait_at_boot", "off");
+    old.set("some.old_setting", "1");
     let before = k.snapshot();
     let mut applied = Vec::new();
     let restore = |k: &mut Keeper, refuse: bool, applied: &mut Vec<String>| {
@@ -1375,12 +1376,15 @@ fn a_backup_s_settings_replace_today_s_or_change_nothing() {
         "{applied:?}"
     );
     applied.clear();
-    let (out, later) = restore(&mut k, false, &mut applied).expect("restored");
+    let (out, later, tidied) = restore(&mut k, false, &mut applied).expect("restored");
     assert_eq!(applied.len(), 2);
+    assert_eq!(tidied.pruned, ["some.old_setting"]);
     assert!(later, "the wait is the next start's");
     let text = out.save.expect("saved");
     assert!(
-        text.contains("Europe/Paris") && !text.contains("glass_frost"),
+        text.contains("Europe/Paris")
+            && !text.contains("glass_frost")
+            && !text.contains("some.old"),
         "{text}"
     );
     assert!(matches!(
@@ -1388,6 +1392,6 @@ fn a_backup_s_settings_replace_today_s_or_change_nothing() {
         Some(SettingsEvent::Changed { by: None, .. })
     ));
     // the same again: nothing to save, nothing left for the next start
-    let (out, later) = restore(&mut k, false, &mut applied).expect("restored");
+    let (out, later, _) = restore(&mut k, false, &mut applied).expect("restored");
     assert!(out.save.is_none() && out.event.is_none() && !later);
 }

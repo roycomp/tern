@@ -707,9 +707,10 @@ pub(crate) struct Shell<S: EventSource> {
     checking: bool,
     /// The library's threads, if it runs.
     library: Option<LibraryHost>,
-    /// The backups' thread, if it runs, and whether a restore is under way.
+    /// The backups' thread, if it runs, and the restore or the backup asked for that is under
+    /// way: one at a time.
     backups: Option<Backups>,
-    restoring: bool,
+    backup_job: Option<BackupRequest>,
     /// How a change of the time zone is carried out, if it is.
     time_zone: Option<TimeZone>,
     /// How a change of the network wait at start is kept, if it is.
@@ -1010,7 +1011,7 @@ impl<S: EventSource> Shell<S> {
             checking: false,
             library,
             backups,
-            restoring: false,
+            backup_job: None,
             time_zone: cfg.time_zone,
             network_wait: cfg.network_wait,
             sources: cfg.sources,
@@ -2421,8 +2422,11 @@ impl<S: EventSource> Shell<S> {
             Some(Hold::File)
         } else if self.checking || self.repairing.is_some() {
             Some(Hold::Store)
-        } else if self.restoring {
-            Some(Hold::Restore)
+        } else if let Some(job) = &self.backup_job {
+            Some(match job {
+                BackupRequest::Make { .. } => Hold::Backup,
+                _ => Hold::Restore,
+            })
         } else if self.setup.is_some() {
             Some(Hold::Setup)
         } else if self.saver.as_ref().is_some_and(Saver::busy) {
@@ -2497,24 +2501,31 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
-    /// A UI's request about the backups, to their thread; a restore refused `Busy` while a file
-    /// is open or opening, another runs, or the program is ending.
+    /// A UI's request about the backups, to their thread; a restore and a backup to make refused
+    /// `Busy` while a file is open or opening, another of the two runs, or the program is ending.
     fn backup_request(&mut self, r: BackupRequest) {
-        let restore = matches!(r, BackupRequest::Restore { .. });
+        let make = matches!(r, BackupRequest::Make { .. });
+        let job = (make || matches!(r, BackupRequest::Restore { .. })).then(|| r.clone());
         let busy = self.sessions.current_open().is_some()
             || self.looking_up.is_some()
-            || self.restoring
+            || self.backup_job.is_some()
             || self.repairing.is_some()
             || self.restart.is_some()
             || self.powering.is_some();
         let asked = match &self.backups {
             None => Err(r.refused(BackupError::Unavailable)),
-            Some(_) if restore && busy => Err(r.refused(BackupError::Busy)),
+            Some(_) if job.is_some() && busy => Err(r.refused(BackupError::Busy)),
             Some(b) => b.ask(r),
         };
         match asked {
-            Ok(()) => self.restoring |= restore,
-            Err(refused) => self.send(refused.into()),
+            Ok(()) if job.is_some() => self.backup_job = job,
+            Ok(()) => {}
+            Err(refused) => {
+                if let BackupEvent::Made { made: Err(why), .. } = &refused {
+                    log!("backup: asked for, none made ({why:?}); those kept stay");
+                }
+                self.send(refused.into());
+            }
         }
     }
 
@@ -2522,8 +2533,11 @@ impl<S: EventSource> Shell<S> {
     fn backup_note(&mut self, n: BackupNote) {
         match n {
             BackupNote::Event(event) => {
-                if matches!(event, BackupEvent::Restored { .. }) {
-                    self.restoring = false;
+                if matches!(
+                    event,
+                    BackupEvent::Restored { .. } | BackupEvent::Made { .. }
+                ) {
+                    self.backup_job = None;
                 }
                 self.send(event.into());
             }
@@ -2557,7 +2571,10 @@ impl<S: EventSource> Shell<S> {
             on_the_box(time_zone.as_mut(), network_wait.as_ref(), change)
         });
         match done {
-            Ok((out, later)) => {
+            Ok((out, later, tidied)) => {
+                for line in tidied.said() {
+                    log!("{line}");
+                }
                 self.settings_outcome(out);
                 match later {
                     true => PartDone::AtNextStart,
@@ -3020,7 +3037,7 @@ impl<S: EventSource> Shell<S> {
                 // with a file open or opening, or the program ending already, not now
                 let busy = self.sessions.current_open().is_some()
                     || self.looking_up.is_some()
-                    || self.restoring
+                    || self.backup_job.is_some()
                     || self.repairing.is_some()
                     || self.restart.is_some()
                     || self.powering.is_some();
@@ -3543,6 +3560,11 @@ impl<S: EventSource> Shell<S> {
             log!("the session ends with the program");
             self.tell(e);
         }
+        // one that isn't on the card yet: what is made of it in the time left is seen in the
+        // list at the next start
+        if let Some(r @ BackupRequest::Make { .. }) = self.backup_job.take() {
+            self.send(r.refused(BackupError::Busy).into());
+        }
         let stopped = self.front.as_mut().map(|f| f.stop());
         // a UI left running draws no more: its plane is NotReady from now on
         self.plane.clear();
@@ -3576,7 +3598,7 @@ impl<S: EventSource> Shell<S> {
         self.setup_ending.clear();
         drop(self.ssh.take());
         drop(self.wireguard.take());
-        // a part being restored is whole or as it was
+        // a part being restored is whole or as it was, a backup being made there or not
         drop(self.backups.take());
         if let Some(t) = self.forwarder.take() {
             // it ends once every player is gone, unless a thread a player left behind still

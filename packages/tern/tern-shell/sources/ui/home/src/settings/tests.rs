@@ -236,8 +236,8 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                 | RowId::ArrState(_)
                 | RowId::Hook(_)
                 | RowId::SetupWizard
-                | RowId::Backup(_)
-                | RowId::NoBackup
+                | RowId::BackUpNow
+                | RowId::Backups
                 | RowId::BackupPart(_)
                 | RowId::BackupRestore
                 | RowId::Ssh
@@ -1601,7 +1601,7 @@ fn works_in_libreelec(v: &SettingsView) -> Vec<String> {
 #[test]
 fn libreelec_s_sections_hold_inactive_rows_only_in_every_state() {
     use tern_api::setup::{
-        SshPassword, WireGuardError, WireGuardProblem, WireGuardState, WireGuardTrouble,
+        SshPassword, SshSharing, WireGuardError, WireGuardProblem, WireGuardState, WireGuardTrouble,
     };
     for (key, section) in words::placed() {
         assert!(!section.starts_with(words::LIBREELEC), "{key}: {section}");
@@ -1625,7 +1625,11 @@ fn libreelec_s_sections_hold_inactive_rows_only_in_every_state() {
             SshPassword::Unknown,
         ] {
             ssh.push(SshView {
-                status: Some(SshStatus { on, password }),
+                status: Some(SshStatus {
+                    on,
+                    password,
+                    sharing: SshSharing::PasswordNeeded,
+                }),
                 ..SshView::default()
             });
         }

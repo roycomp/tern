@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use super::{
     EndReason, QrMatrix, SESSION_FOR, Section, SectionResult, SetupError, SetupEvent, SetupId,
-    SetupRequest, SetupSession, SshError, SshPassword, SshStatus, WIREGUARD_CONFIG_MAX,
+    SetupRequest, SetupSession, SshError, SshPassword, SshSharing, SshStatus, WIREGUARD_CONFIG_MAX,
     WireGuardConfig, WireGuardError, WireGuardProblem, WireGuardState, WireGuardStatus,
     WireGuardTrouble, check_ssh_password,
 };
@@ -111,6 +111,7 @@ impl FakeSetup {
             ssh: SshStatus {
                 on: true,
                 password: SshPassword::Default,
+                sharing: SshSharing::Ready,
             },
             ssh_failure: None,
             passwords: 0,

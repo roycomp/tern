@@ -6,8 +6,11 @@
 //!
 //! Layers, lowest to highest:
 //! 1. built-in defaults, and the values detected from the TV ([`detect`]);
-//! 2. the image's defaults file (`store::IMAGE_DEFAULTS_PATH`, read-only);
-//! 3. the user's store on the box (`store::STORE_PATH`);
+//! 2. the image's defaults file (`store::IMAGE_DEFAULTS_PATH`, read-only): starting values. The
+//!    box keeps them in its own store at its first start with them ([`Prefs::tidy`]), and from
+//!    then on its own count, whatever a later image has;
+//! 3. the box's own store (`store::STORE_PATH`): what the user set and what was kept of the
+//!    image's, through every update. A line this version doesn't read is removed at the start;
 //! 4. `TERN_*` environment variables: test overrides that win when set (validly), shown as
 //!    fixed by configuration.
 //!
@@ -15,7 +18,7 @@
 //! `library.opensubtitles_password`: [`Shape::Secret`], [`Shape::Password`]) have a
 //! layer of their own under the store instead of the image's defaults: the image's keys file
 //! (`store::KEYS_PATH`, written at build time from the developer's options), set with
-//! [`Prefs::with_keys`]. A key is never shown: a UI gets whether it is set and its last 4
+//! [`Prefs::with_keys`] and kept in the store as the defaults are. A key is never shown: a UI gets whether it is set and its last 4
 //! characters ([`Value::Secret`]), the journal whether it is set; no variable fixes one (a
 //! fixed setting shows its value).
 //!
@@ -41,9 +44,11 @@
 mod arr;
 pub mod detect;
 mod journal;
+mod tidy;
 
 pub use arr::{ArrInstance, ArrPrefs, ArrUrl, MAX_ARR_URL, MAX_PLAIN, arr_url_text, valid_plain};
 pub use detect::{Detected, FORMATS, Formats, detect};
+pub use tidy::{Tidied, VERSION, VERSION_KEY, known, of_the_box};
 
 use std::time::Duration;
 
@@ -1189,12 +1194,6 @@ pub struct Prefs {
     ui_outcome: Option<UiModeOutcome>,
 }
 
-/// Whether the store's `key` is what the box is or what it learnt, not what the user set:
-/// [`SETUP_DONE`], and what is kept of the TV's detection.
-pub fn of_the_box(key: &str) -> bool {
-    key == SETUP_DONE || key.starts_with("cache.")
-}
-
 /// Every variable a setting can be fixed by.
 pub fn variables() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = DEFS.iter().filter_map(|d| d.env).collect();
@@ -1581,28 +1580,6 @@ impl Prefs {
 
     pub fn store(&self) -> &Store {
         &self.store
-    }
-
-    /// What a backup keeps of the store (docs/decisions/0023-weekly-backup.md): all but what
-    /// the box is or learnt of the TV ([`of_the_box`]).
-    pub fn store_to_back_up(&self) -> Store {
-        let mut kept = self.store.clone();
-        for (key, _) in self.store.entries().filter(|(k, _)| of_the_box(k)) {
-            kept.remove(key);
-        }
-        kept
-    }
-
-    /// These settings with a backup's store in place of theirs: one it doesn't name is back at
-    /// its default. What the box is or learnt stays as it is, whatever the backup says.
-    pub fn restored(&self, backup: Store) -> Prefs {
-        let mut next = self.clone();
-        next.store = backup;
-        next.store = next.store_to_back_up();
-        for (key, value) in self.store.entries().filter(|(k, _)| of_the_box(k)) {
-            next.store.set(key, value);
-        }
-        next
     }
 
     // --- values ---

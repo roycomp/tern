@@ -217,6 +217,7 @@ fn what_holds_it_back_is_looked_at_again_every_few_seconds() {
         Hold::File,
         Hold::Store,
         Hold::Restore,
+        Hold::Backup,
         Hold::Setup,
         Hold::Settings,
         Hold::Ending,

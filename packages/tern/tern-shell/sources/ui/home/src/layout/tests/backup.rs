@@ -22,6 +22,7 @@ const MANY: Marks = Marks {
 
 /// What Home asks of the backups answered by the fake's, until it asks no more.
 fn answered(h: &mut Home, fake: &FakeBackups) {
+    let mut fake = fake.clone();
     for _ in 0..3 {
         for a in h.tick(NOW).1 {
             if let Action::Backup(q) = a {
@@ -50,7 +51,7 @@ fn a_backup_s_rows_notes_and_messages_are_whole_in_the_pane() {
         for r in h.settings.rows(h.frost_now()) {
             let ours = matches!(
                 r.id,
-                RowId::Backup(_) | RowId::NoBackup | RowId::BackupPart(_) | RowId::BackupRestore
+                RowId::BackUpNow | RowId::Backups | RowId::BackupPart(_) | RowId::BackupRestore
             );
             if r.kind == crate::settings::RowKind::Warn {
                 let w = f.measure(Face::Small, &r.label);
@@ -93,6 +94,11 @@ fn a_backup_s_rows_notes_and_messages_are_whole_in_the_pane() {
         whole(&h);
         answered(&mut h, &fake);
         whole(&h);
+        let list = h.settings.backup.list(0).expect("kept");
+        for i in &list.items {
+            let w = f.measure(Face::Body, &i.label);
+            assert!(w <= settings_pane::POP_WORDS, "{} is cut", i.label);
+        }
         let title = h.settings.backup.title().expect("open");
         assert!(f.measure(Face::Title, &title) <= room, "{title} is cut");
     }
@@ -131,6 +137,20 @@ fn a_backup_s_rows_notes_and_messages_are_whole_in_the_pane() {
         };
         fits(&backup::restored(&done, "28 December 2026 at 03:00"));
     }
+    // why none was made: two lines at most
+    for e in [
+        BackupError::Busy,
+        BackupError::Scanning,
+        BackupError::NoClock,
+        BackupError::Store,
+        BackupError::Unavailable,
+        BackupError::Backlog,
+        BackupError::Held(Held::StoreDamaged),
+        BackupError::Held(Held::NoMarks),
+        BackupError::Held(Held::Failed),
+    ] {
+        assert!(fits(&backup::unmade(e)) <= 2, "{e:?}");
+    }
     use tern_api::library::{MarksLost, StoreRepair};
     for marks_lost in [MarksLost::Files(98_765), MarksLost::All, MarksLost::Anew] {
         let said = store::restorable(Some(StoreRepair {
@@ -150,9 +170,22 @@ fn the_parts_show_in_place_and_a_long_message_grows_up_from_its_place() {
     let rows = h.settings.rows(h.frost_now());
     h.settings.row = rows
         .iter()
-        .position(|r| r.id == RowId::Backup(at))
-        .expect("the backup");
+        .position(|r| r.id == RowId::Backups)
+        .expect("the row");
+    h.key(Key::Select, false, NOW);
     let mut v = settled(&h);
+    // the list over the rows; one made meanwhile: the lens is on the same backup at once
+    let mut more = fake.clone();
+    let newest = tern_api::backup::Backup {
+        at: tern_api::backup::BackupAt(at.0 + 60),
+        ..more.backups.kept[0].clone()
+    };
+    more.backups.kept.insert(0, newest);
+    h.on_backup(&tern_api::backup::BackupEvent::Changed, NOW);
+    answered(&mut h, &more);
+    v.sync(&h, NOW);
+    assert_eq!(h.settings.popup_list().map(|l| l.focus), Some(1));
+    assert_eq!((v.set.popup.value, v.set.pop_lens.value), (1.0, 1.0));
     h.key(Key::Select, false, NOW);
     assert_eq!(h.settings.backup.opened(), Some(at));
     v.sync(&h, NOW);

@@ -6,8 +6,10 @@
 //! kept, restored part by part ([`Part`]). Pictures, titles' details and ratings are never in
 //! one: they are fetched again.
 //!
-//! The core makes them by itself, on the box's own storage; no request makes one. None is
-//! made in place of a good one from a library that lost what it had ([`Held`]).
+//! The core makes them by itself, on the box's own storage, and one when the user asks
+//! ([`BackupRequest::Make`]), which counts as any other: the oldest goes for it, and the next
+//! weekly one is [`EVERY`] after it. None is made in place of a good one from a library that
+//! lost what it had ([`Held`]).
 //!
 //! # Asking and being answered
 //!
@@ -21,6 +23,9 @@
 //!   turn, and how each went; one that fails is as it was, and the others are still restored.
 //!   Refused [`BackupError::Busy`] while a file is open. What changed is told as ever (the
 //!   settings', the sources' and the library's own events).
+//! - [`BackupRequest::Make`] by [`BackupEvent::Made`]: one made now, however old the newest
+//!   is, once it was read back from the card; or why not, and those kept stay. One at a time:
+//!   [`BackupError::Busy`] while one asked for is being made, too.
 //!
 //! [`BackupEvent::Changed`] says the list changed (a backup was made, or held back).
 //!
@@ -169,6 +174,13 @@ pub enum BackupError {
     Unavailable,
     /// The core never saw the request: ask again (`crate::ui::REQUESTS` waited already).
     Backlog,
+    /// None is made now ([`BackupRequest::Make`]): what holds the weekly one back holds this
+    /// one back too.
+    Held(Held),
+    /// None is made now: the library's folders are being read; ask again once they are.
+    Scanning,
+    /// None is made now: the box doesn't know the time yet, by which backups are told apart.
+    NoClock,
 }
 
 /// What a UI asks about the backups. Each is answered once, under its id.
@@ -187,6 +199,10 @@ pub enum BackupRequest {
         backup: BackupAt,
         parts: Vec<Part>,
     },
+    /// A backup now.
+    Make {
+        id: BackupId,
+    },
 }
 
 impl BackupRequest {
@@ -194,7 +210,8 @@ impl BackupRequest {
         match self {
             BackupRequest::List { id }
             | BackupRequest::Look { id, .. }
-            | BackupRequest::Restore { id, .. } => *id,
+            | BackupRequest::Restore { id, .. }
+            | BackupRequest::Make { id } => *id,
         }
     }
 
@@ -212,6 +229,10 @@ impl BackupRequest {
             BackupRequest::Restore { id, .. } => BackupEvent::Restored {
                 id: *id,
                 done: Err(error),
+            },
+            BackupRequest::Make { id } => BackupEvent::Made {
+                id: *id,
+                made: Err(error),
             },
         }
     }
@@ -231,6 +252,11 @@ pub enum BackupEvent {
     Restored {
         id: BackupId,
         done: Result<Restored, BackupError>,
+    },
+    /// The one asked for is on the card and reads ([`BackupEvent::Changed`] comes too).
+    Made {
+        id: BackupId,
+        made: Result<BackupAt, BackupError>,
     },
     /// A backup was made or held back: ask for the list again.
     Changed,

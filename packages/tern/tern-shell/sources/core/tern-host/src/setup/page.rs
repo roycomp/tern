@@ -10,7 +10,7 @@
 
 use tern_api::settings::Value;
 use tern_api::setup::{CheckFailure, PasswordProblem, Section, SectionRefusal, SectionResult};
-use tern_api::setup::{SshError, SshPassword, SshStatus};
+use tern_api::setup::{SshError, SshSharing, SshStatus};
 use tern_api::setup::{
     WireGuardConfig, WireGuardError, WireGuardProblem, WireGuardState, WireGuardStatus,
     WireGuardTrouble,
@@ -264,10 +264,17 @@ box. Most people don't need it.</p>",
     );
     let on = match d.ssh {
         Some(s) => {
-            if s.on && s.password == SshPassword::Default {
+            // the shared folders open with the same login, SSH on or off
+            if s.warn() {
                 p.push_str(
-                    "<p class=bad>SSH is on with the default password (root / tern), which \
+                    "<p class=bad>This box still has the default password (root / tern), which \
 anyone can look up.</p>",
+                );
+            }
+            if s.sharing == SshSharing::PasswordNeeded {
+                p.push_str(
+                    "<p class=bad>Shared folders stay closed until you set the password again. \
+It can be the same one.</p>",
                 );
             }
             s.on
@@ -284,8 +291,8 @@ anyone can look up.</p>",
         if on { " checked" } else { "" }
     ));
     p.push_str(
-        "<p>When on, the login is root / tern. Change the password (strongly recommended), at \
-least 8 characters; leave both empty to keep it.</p>\
+        "<p>The login is root / tern, for SSH and for the box's shared folders. Change the \
+password (strongly recommended), at least 8 characters; leave both empty to keep it.</p>\
 <label>New password<input type=password name=password autocomplete=new-password></label>\
 <label>Again<input type=password name=password2 autocomplete=new-password></label>\
 <button>Save</button></fieldset></form>",

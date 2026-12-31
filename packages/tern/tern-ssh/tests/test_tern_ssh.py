@@ -9,7 +9,8 @@ and the host's sh. Self-contained: not installed into the image.
     python3 -I -B packages/tern/tern-ssh/tests/test_tern_ssh.py
 
 Needs `openssl` (a SHA-512 crypt with a chosen salt, for root's hash on the box) and
-`busybox` (cryptpw); without either, says so and exits 0 with "skipped".
+`busybox` (cryptpw); without either, says so and exits 0 with "skipped". File sharing's
+login is tested here with a fake smbd and smbpasswd; e2e/run.sh has the real ones.
 Prints "all N checks passed".
 """
 import os
@@ -21,6 +22,7 @@ import tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 script = os.path.join(here, "..", "scripts", "tern-ssh")
+nt_tool = os.path.join(here, "..", "scripts", "nt-hash.py")
 ok = 0
 
 
@@ -97,6 +99,8 @@ class Box:
 
     def put(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path):
+            os.chmod(path, 0o600)  # the shadow file is mode 000 once replaced
         with open(path, "w") as f:
             f.write(text)
 
@@ -139,6 +143,57 @@ class Box:
                 with open(p, "rb") as f:
                     data += f.read()
         return data
+
+
+def nt_hash(password):
+    return subprocess.run([sys.executable, "-I", "-B", nt_tool], input=password + "\n",
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+check(nt_hash("password") == "8846F7EAEE8FB117AD06BDD830B7586C", "nt-hash.py")
+check(nt_hash("") == "31D6CFE0D16AE931B73C59D7E0C089C0", "nt-hash.py of nothing")
+
+
+def account(nt, lct="00000001"):
+    return "root:0:%s:%s:[U          ]:LCT-%s:" % ("X" * 32, nt, lct)
+
+
+class Shares(Box):
+    """A box whose image has the file server: a fake smbd and smbpasswd, and what the
+    build's password leaves in the image."""
+
+    def __init__(self, built="tern", image_salt="IMAGESALT", private=False, **kw):
+        if private:
+            kw["default_pw"] = None
+        super().__init__(**kw)
+        self.record = self.root + "/storage/.cache/tern-ssh/smbpasswd"
+        self.passdb = self.root + "/run/tern-ssh/smbpasswd"
+        self.put(self.root + "/usr/sbin/smbd", "")
+        os.chmod(self.root + "/usr/sbin/smbd", 0o755)
+        self.put(self.root + "/usr/share/tern-ssh/default-nt-hash", nt_hash(built) + "\n")
+        self.put(self.root + "/usr/cache/shadow", shadow_text(crypt(built, image_salt)))
+        self.fake("smbpasswd", '''echo "smbpasswd $*" >>"%s"
+[ -z "$FAKE_SMBPASSWD_FAIL" ] || exit 1
+db=$(sed -n 's/^  passdb backend = smbpasswd://p' "$2")
+IFS= read -r a
+IFS= read -r b
+[ "$a" = "$b" ] || exit 1
+printf 'root:0:%%s:%%s:[U          ]:LCT-12345678:\\n' XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX \\
+  "$(printf '%%s\\n' "$a" | "%s" -I -B "%s")" >"$db"
+''' % (self.log, sys.executable, nt_tool))
+
+    def read(self, path):
+        try:
+            return open(path).read()
+        except OSError:
+            return None
+
+    def state(self, shell):
+        r = self.run(shell, "status")
+        return out(r).splitlines()[-1]
+
+    def root_now(self):
+        return self.shadow_now().splitlines()[0].split(":")[1]
 
 
 def out(r):
@@ -332,6 +387,97 @@ for shell in shells:
     check(open(b.tmp.name + "/stdin").read() == "needle-needle-1\n", t("cryptpw gets it on stdin"))
     check(b.calls() == ["argv:-m sha512"], t("and not in its arguments: %r" % b.calls()))
     check("needle" not in b.shadow_now(), t("the shadow file has the hash only"))
+
+    # --- file sharing's login (ADR-0025)
+    # an image without the server: no line, nothing written
+    b = Box()
+    r = b.run(shell, "samba-sync")
+    check(r.returncode == 0 and out(r) == "" and not os.path.exists(b.root + "/run/tern-ssh"),
+          t("no smbd: samba-sync does nothing"))
+    r = b.run(shell, "set-password", stdin=OTHER + "\n")
+    check(r.returncode == 0 and not os.path.exists(b.root + "/storage/.cache/tern-ssh"),
+          t("no smbd: no sharing password"))
+
+    # the default: the image's NT hash, recorded beside root's hash
+    b = Shares()
+    check(out(b.run(shell, "status")) == "ssh=off\npassword=default\nsharing=ready\n", t("default ready"))
+    check(b.read(b.record) is None and b.read(b.passdb) is None, t("status writes nothing"))
+    r = b.run(shell, "samba-sync")
+    check(r.returncode == 0 and out(r) == "" and err(r) == "", t("sync: %r" % err(r)))
+    check(b.read(b.passdb) == account(nt_hash("tern")) + "\n", t("passdb: %r" % b.read(b.passdb)))
+    check(b.read(b.record) == "# root:%s\n%s\n" % (DEFAULT_HASH, account(nt_hash("tern"))), t("record"))
+    check(stat.S_IMODE(os.stat(b.record).st_mode) == 0o600, t("record 0600"))
+    check(stat.S_IMODE(os.stat(os.path.dirname(b.record)).st_mode) == 0o700, t("its folder 0700"))
+    check(stat.S_IMODE(os.stat(b.passdb).st_mode) == 0o600, t("passdb 0600"))
+    before = os.stat(b.record).st_mtime_ns
+    b.run(shell, "samba-sync")
+    check(os.stat(b.record).st_mtime_ns == before, t("the record is written only when it changes"))
+    check(all("smbpasswd" not in c for c in b.calls()), t("sync needs no smbpasswd"))
+
+    # set-password sets both
+    b = Shares()
+    r = b.run(shell, "set-password", stdin=OTHER + "\n")
+    check(r.returncode == 0 and out(r) == "ok\n" and err(r) == "", t("set both: %r" % err(r)))
+    made = account(nt_hash(OTHER), "12345678")
+    check(b.read(b.record) == "# root:%s\n%s\n" % (b.root_now(), made), t("record beside the new hash"))
+    check(b.read(b.passdb) == made + "\n", t("passdb has the new one"))
+    check(b.state(shell) == "sharing=ready", t("ready"))
+    check(all(OTHER not in c for c in b.calls()), t("not in any argv: %r" % b.calls()))
+    check(OTHER.encode() not in r.stdout + r.stderr + b.everything(), t("in no file"))
+    check(not os.path.exists(b.root + "/run/tern-ssh/new"), t("the work folder is gone"))
+
+    # smbpasswd fails, or the record can't be kept: neither changes
+    for how in ("tool", "record"):
+        b = Shares()
+        b.run(shell, "samba-sync")
+        if how == "record":
+            os.remove(b.record)
+            os.rmdir(os.path.dirname(b.record))
+            b.put(os.path.dirname(b.record), "in the way")
+        shadow_before, record_before = b.shadow_now(), b.read(b.record)
+        r = b.run(shell, "set-password", stdin=OTHER + "\n",
+                  env={"FAKE_SMBPASSWD_FAIL": "1"} if how == "tool" else {})
+        check(r.returncode == 1 and out(r) == "" and "nothing changed" in err(r), t("%s: %r" % (how, err(r))))
+        check(OTHER not in err(r), t("the password isn't in the error"))
+        check(b.shadow_now() == shadow_before and b.read(b.record) == record_before, t(how + ": unchanged"))
+        check(not os.path.exists(b.shadow + ".tern-new"), t("no temporary shadow"))
+    # a refused password touches neither
+    b = Shares()
+    check(b.run(shell, "set-password", stdin="short\n").returncode == 3, t("refused"))
+    check(b.calls() == [] and b.read(b.record) is None, t("refused: no smbpasswd"))
+
+    # changed by hand, or before file sharing had a password: nobody, never the default
+    for field in (crypt(OTHER), "*", "!" + DEFAULT_HASH, ""):
+        b = Shares(root_hash=field)
+        b.run(shell, "samba-sync")
+        check(b.read(b.passdb) == "\n", t("closed for %r" % field[:4]))
+        check(b.state(shell) == "sharing=password-needed", t("password-needed for %r" % field[:4]))
+        check(b.read(b.record) is None, t("nothing recorded"))
+    b = Shares()
+    b.run(shell, "set-password", stdin=OTHER + "\n")
+    b.put(b.shadow, shadow_text(crypt("changed by hand", "HANDSALT")))
+    b.run(shell, "samba-sync")
+    check(b.read(b.passdb) == "\n" and b.state(shell) == "sharing=password-needed", t("changed by hand"))
+
+    # a private build: a fresh flash has the image's hash; an update re-salts the image's
+    b = Shares(built="private one", private=True, root_hash=crypt("private one", "IMAGESALT"))
+    b.run(shell, "samba-sync")
+    check(b.read(b.passdb) == account(nt_hash("private one")) + "\n", t("private fresh flash"))
+    b.put(b.root + "/usr/cache/shadow", shadow_text(crypt("private one", "NEWSALT")))
+    b.run(shell, "samba-sync")
+    check(b.read(b.passdb) == account(nt_hash("private one")) + "\n", t("private, after an update"))
+    r = b.run(shell, "status")
+    check(out(r) == "ssh=off\npassword=unknown\nsharing=ready\n" and r.returncode == 1, t("private status"))
+    b = Shares(built="private one", private=True, root_hash=crypt("private one", "OLDSALT"))
+    b.run(shell, "samba-sync")
+    check(b.read(b.passdb) == "\n", t("a private box from before: closed"))
+
+    # a passdb that can't be written: none is left
+    b = Shares()
+    b.run(shell, "samba-sync")
+    os.makedirs(b.passdb + ".tern-new/x")
+    r = b.run(shell, "samba-sync")
+    check(r.returncode == 1 and not os.path.exists(b.passdb), t("fails closed"))
 
     # --- usage
     b = Box()

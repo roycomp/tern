@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Settings' weekly backups (System, Backup) through the front against the API's fake core:
-//! when the list and the marks are asked, the rows, a backup's parts chosen and restored with
-//! OK twice, what is said of it wherever Home is, refusals, old answers, and the message after
-//! a repair of the database. (No clock in the rig: the days say their year.)
+//! Settings' backups (System, Backup) through the front against the API's fake core: when the
+//! list and the marks are asked, the rows, a backup made now, the list to choose one from as it
+//! opens, changes and closes, a backup's parts chosen and restored with OK twice, what is said
+//! of it wherever Home is, refusals, old answers, and the message after a repair of the
+//! database. (No clock in the rig: the days say their year.)
 
 use tern_api::backup::{
-    BackupAt, BackupError, BackupEvent, BackupId, BackupRequest, Backups, EVERY, Held, Marks, Part,
-    PartDone, PartState,
+    Backup, BackupAt, BackupError, BackupEvent, BackupId, BackupRequest, Backups, EVERY, Held,
+    Marks, Part, PartDone, PartState,
 };
 use tern_api::fake::FAKE_BACKUP;
 
@@ -73,11 +74,61 @@ fn held_back(r: &mut Rig) -> Vec<BackupRequest> {
     out
 }
 
-/// The backup `at` opened, its marks' answer in.
+fn makes(r: &Rig) -> usize {
+    asked(r, |b| matches!(b, BackupRequest::Make { .. }))
+}
+
+/// The list to choose from as it shows: its items, the one with the focus.
+fn list(r: &Rig) -> Option<(Vec<String>, String)> {
+    let l = r.front.home.settings.popup_list()?;
+    let items: Vec<String> = l.items.iter().map(|i| i.label.clone()).collect();
+    let on = items[l.focus].clone();
+    Some((items, on))
+}
+
+/// The same with the focus on `on`, by days in words.
+fn shows(items: &[&str], on: &str) -> Option<(Vec<String>, String)> {
+    let items = items.iter().map(|i| i.to_string()).collect();
+    Some((items, on.to_string()))
+}
+
+/// The backups kept from now on, whole ones, and the core's word that they changed.
+fn keep(r: &mut Rig, at: &[BackupAt]) {
+    let parts = r.core.backups_mut().backups.kept.first().map_or_else(
+        || {
+            Part::ALL
+                .map(|p| (p, PartState::Ready { entries: 1 }))
+                .to_vec()
+        },
+        |b| b.parts.clone(),
+    );
+    r.core.backups_mut().backups.kept = at
+        .iter()
+        .map(|at| Backup {
+            at: *at,
+            parts: parts.clone(),
+        })
+        .collect();
+    news(r, BackupEvent::Changed);
+    r.turn();
+}
+
+/// The list open on the newest, then down to the backup `at` and OK.
+fn pick(r: &mut Rig, at: BackupAt) {
+    focus_row(r, &RowId::Backups);
+    press(r, Key::Select);
+    let kept = &r.core.backups_mut().backups.kept;
+    let down = kept.iter().position(|b| b.at == at).expect("kept");
+    for _ in 0..down {
+        press(r, Key::Down);
+    }
+    press(r, Key::Select);
+}
+
+/// The backup `at` opened from the section, its marks' answer in.
 fn open(r: &mut Rig, at: BackupAt) {
     settings_on(r, PLACE.0);
-    focus_row(r, &RowId::Backup(at));
-    press(r, Key::Select);
+    pick(r, at);
     r.turn();
 }
 
@@ -108,12 +159,20 @@ fn the_backups_are_listed_after_the_wizard_and_asked_as_the_section_shows_and_at
             "Setup",
             "Setup wizard",
             "Backup",
-            "Restore from 28 December 2026",
-            "Restore from 21 December 2026"
+            "Back up now",
+            "Restore a backup"
         ]
     );
-    let newest = row(&r, &RowId::Backup(FAKE_BACKUP));
-    assert_eq!((newest.note.as_str(), newest.dim), (words::NOTE, false));
+    let now = row(&r, &RowId::BackUpNow);
+    assert_eq!(
+        (now.value.as_str(), now.dim),
+        ("Last: 28 December 2026", false)
+    );
+    let one = row(&r, &RowId::Backups);
+    assert_eq!(
+        (one.value.as_str(), one.note.as_str(), one.control, one.dim),
+        ("2 kept", words::PICK_NOTE, Control::Opens, false)
+    );
     for _ in 0..5 {
         r.turn();
     }
@@ -135,21 +194,34 @@ fn the_backups_are_listed_after_the_wizard_and_asked_as_the_section_shows_and_at
 #[test]
 fn none_yet_none_to_be_had_and_a_new_one_held_back_are_said() {
     let mut r = Rig::new();
-    let at = r.front.home.settings.backup.first();
-    assert_eq!(at, RowId::NoBackup);
+    // the list on its way, then none in it: the row's own words, and OK opens nothing
     r.core.backups_mut().backups = Backups::default();
+    let looking = r.front.home.settings.backup.rows().swap_remove(1);
+    assert_eq!(
+        (looking.id, looking.value.as_str(), looking.dim),
+        (RowId::Backups, words::LOOKING, true)
+    );
     settings_on(&mut r, PLACE.0);
-    let none = row(&r, &RowId::NoBackup);
-    assert_eq!((none.label.as_str(), none.dim), ("No backup yet", true));
+    let none = row(&r, &RowId::Backups);
+    assert_eq!(
+        (none.label.as_str(), none.value.as_str(), none.dim),
+        ("Restore a backup", "No backup yet", true)
+    );
     assert_eq!(none.note, "The first one is made by itself soon.");
-    focus_row(&mut r, &RowId::NoBackup);
+    let now = row(&r, &RowId::BackUpNow);
+    assert_eq!((now.value.as_str(), now.dim), ("", false));
+    assert_eq!(
+        now.note,
+        "Tern also makes one by itself once a week and keeps two."
+    );
+    focus_row(&mut r, &RowId::Backups);
     press(&mut r, Key::Select);
-    assert_eq!(focused(&r).id, RowId::NoBackup, "OK does nothing");
-    // the first made: the focus goes from the row that went onto it
+    assert_eq!((focused(&r).id, list(&r)), (RowId::Backups, None));
+    // the first made
     r.core.backups_mut().backups = tern_api::fake::FakeBackups::default().backups;
     news(&mut r, BackupEvent::Changed);
     r.turn();
-    assert_eq!(focused(&r).id, RowId::Backup(FAKE_BACKUP));
+    assert_eq!(focused(&r).value, "2 kept");
     for (held, lines) in [
         (
             Held::StoreDamaged,
@@ -174,19 +246,291 @@ fn none_yet_none_to_be_had_and_a_new_one_held_back_are_said() {
         let all = rows(&r);
         let warned = all.iter().filter(|x| x.kind == RowKind::Warn);
         assert_eq!(warned.map(|x| x.label.as_str()).collect::<Vec<_>>(), lines);
-        assert_eq!(focused(&r).id, RowId::Backup(FAKE_BACKUP));
+        assert_eq!(focused(&r).id, RowId::Backups);
+        // under the two rows
+        let first = all.iter().position(|x| x.kind == RowKind::Warn);
+        assert_eq!(first, Some(r.front.home.settings.row + 1));
     }
     r.core.backups_mut().refuse = Some(BackupError::Unavailable);
     news(&mut r, BackupEvent::Changed);
     r.turn();
     let none = focused(&r);
     assert_eq!(
-        (none.label.as_str(), none.note.as_str()),
+        (none.value.as_str(), none.note.as_str(), none.dim),
         (
             "The backups can't be shown",
-            "The backups can't be read on this box."
+            "The backups can't be read on this box.",
+            true
         )
     );
+    press(&mut r, Key::Select);
+    assert_eq!((focused(&r).id, list(&r)), (RowId::Backups, None));
+}
+
+#[test]
+fn back_up_now_asks_once_at_the_first_ok_and_says_backing_up_until_it_is_answered() {
+    let mut r = Rig::new();
+    settings_on(&mut r, PLACE.0);
+    focus_row(&mut r, &RowId::BackUpNow);
+    let before = focused(&r);
+    assert_eq!(
+        before.note,
+        "Tern also makes one by itself once a week and keeps two. This replaces the one from \
+         21 December 2026."
+    );
+    r.front.take_lines();
+    r.key(Key::Select);
+    let ask = held_back(&mut r);
+    let [ask @ BackupRequest::Make { .. }] = ask.as_slice() else {
+        panic!("{ask:?}");
+    };
+    // again and again, and back in Settings: not a second one
+    for back in [false, true] {
+        if back {
+            press(&mut r, Key::Back);
+            press(&mut r, Key::Back);
+            settings_on(&mut r, PLACE.0);
+            focus_row(&mut r, &RowId::BackUpNow);
+        }
+        let now = focused(&r);
+        assert_eq!((now.id, now.dim), (RowId::BackUpNow, true));
+        assert_eq!(
+            (now.label.as_str(), now.note.as_str()),
+            ("Backing up\u{2026}", words::MEANWHILE)
+        );
+        press(&mut r, Key::Select);
+        press(&mut r, Key::Select);
+        assert_eq!(makes(&r), 0, "only the one held back here");
+    }
+    let answer = r.core.backups_mut().request(ask, false);
+    news(&mut r, answer.clone());
+    news(&mut r, BackupEvent::Changed);
+    r.turn();
+    assert_eq!(said(&r).as_deref(), Some("Backup saved."));
+    let lines = r.front.take_lines();
+    let has = |line: &str| lines.iter().any(|l| l == line);
+    assert!(has("home-ui: backup: one asked for now") && has("home-ui: backup: one made"));
+    let now = focused(&r);
+    assert_eq!((now.id, now.dim), (RowId::BackUpNow, false));
+    assert_eq!(now.label, "Back up now");
+    // the older of the two is gone for it; the next would take the weekly one's place
+    assert!(
+        now.note
+            .ends_with(" This replaces the one from 28 December 2026 at 03:00.")
+    );
+    // an old answer says nothing, and it can be asked again
+    r.front.home.toast = None;
+    news(&mut r, answer);
+    assert_eq!(said(&r), None);
+    press(&mut r, Key::Select);
+    assert_eq!((makes(&r), said(&r).as_deref()), (1, Some("Backup saved.")));
+}
+
+#[test]
+fn how_the_backup_asked_for_went_is_said_with_settings_closed_too() {
+    let mut r = Rig::new();
+    settings_on(&mut r, PLACE.0);
+    focus_row(&mut r, &RowId::BackUpNow);
+    r.key(Key::Select);
+    let ask = held_back(&mut r).swap_remove(0);
+    press(&mut r, Key::Back);
+    press(&mut r, Key::Back);
+    assert_eq!((r.front.home.overlay, said(&r)), (None, None));
+    let answer = r.core.backups_mut().request(&ask, false);
+    news(&mut r, answer);
+    assert_eq!(said(&r).as_deref(), Some("Backup saved."));
+    assert_eq!(r.front.home.overlay, None);
+}
+
+#[test]
+fn why_no_backup_was_made_is_said_and_it_can_be_asked_again() {
+    let mut r = Rig::new();
+    settings_on(&mut r, PLACE.0);
+    focus_row(&mut r, &RowId::BackUpNow);
+    for (e, why) in [
+        (
+            BackupError::Busy,
+            "Stop what is playing first. No backup was made.",
+        ),
+        (
+            BackupError::Scanning,
+            "The library is being updated, try again when it is done. No backup was made.",
+        ),
+        (
+            BackupError::NoClock,
+            "The time isn't known yet, try again in a moment. No backup was made.",
+        ),
+        (
+            BackupError::Backlog,
+            "Tern is busy, try again in a moment. No backup was made.",
+        ),
+        (
+            BackupError::Store,
+            "The library database can't be used. Check it in Media. No backup was made.",
+        ),
+        (
+            BackupError::Unavailable,
+            "The backups can't be read on this box. No backup was made.",
+        ),
+        (
+            BackupError::Held(Held::StoreDamaged),
+            "No new backup was made: the library database is damaged. Check it in Media.",
+        ),
+        (
+            BackupError::Held(Held::NoMarks),
+            "No new backup was made: nothing is marked as watched any more, but the last backup \
+             has marks. You can restore them in Settings, System.",
+        ),
+        (
+            BackupError::Held(Held::Failed),
+            "The backup couldn't be saved. You can try again.",
+        ),
+    ] {
+        r.core.backups_mut().refuse = Some(e);
+        let before = makes(&r);
+        press(&mut r, Key::Select);
+        r.core.backups_mut().refuse = None;
+        assert_eq!(said(&r).as_deref(), Some(why));
+        assert_eq!(makes(&r), before + 1);
+        let again = focused(&r);
+        assert_eq!((again.label.as_str(), again.dim), ("Back up now", false));
+    }
+}
+
+#[test]
+fn a_backup_and_a_restore_at_once_say_which_the_core_is_busy_with() {
+    let mut r = Rig::new();
+    open(&mut r, FAKE_BACKUP);
+    choose(&mut r, &[Part::Sources]);
+    r.key(Key::Select);
+    r.key(Key::Select);
+    let restore = held_back(&mut r).swap_remove(0);
+    press(&mut r, Key::Back);
+    focus_row(&mut r, &RowId::BackUpNow);
+    r.key(Key::Select);
+    let make = held_back(&mut r).swap_remove(0);
+    news(&mut r, make.refused(BackupError::Busy));
+    assert_eq!(
+        said(&r).as_deref(),
+        Some("A backup is being restored, try again when it is done. No backup was made.")
+    );
+    r.key(Key::Select);
+    assert_eq!(held_back(&mut r).len(), 1);
+    news(&mut r, restore.refused(BackupError::Busy));
+    assert_eq!(
+        said(&r).as_deref(),
+        Some("A backup is being made, try again when it is done. Nothing was restored.")
+    );
+}
+
+#[test]
+fn restore_a_backup_opens_the_list_on_the_newest_and_back_leaves_it() {
+    let mut r = Rig::new();
+    let (newer, older) = ("28 December 2026 at 03:00", "21 December 2026 at 03:00");
+    settings_on(&mut r, PLACE.0);
+    focus_row(&mut r, &RowId::Backups);
+    for back in [Key::Back, Key::Left] {
+        press(&mut r, Key::Select);
+        let l = r.front.home.settings.popup_list().expect("the list");
+        assert_eq!(
+            (l.title.as_str(), l.switches, l.dim),
+            ("Restore a backup", false, false)
+        );
+        assert!(l.items.iter().all(|i| !i.on));
+        assert_eq!(list(&r), shows(&[newer, older], newer));
+        // no further than its ends
+        for (key, on) in [
+            (Key::Up, newer),
+            (Key::Down, older),
+            (Key::Down, older),
+            (Key::Right, older),
+        ] {
+            press(&mut r, key);
+            assert_eq!(list(&r), shows(&[newer, older], on), "{key:?}");
+        }
+        press(&mut r, back);
+        assert_eq!((list(&r), focused(&r).id), (None, RowId::Backups));
+        assert_eq!(r.front.home.settings.pane, Pane::Rows);
+        assert_eq!(r.front.home.settings.backup.opened(), None);
+    }
+    // two of a day are told apart; one alone is a list too
+    keep(&mut r, &[BackupAt(FAKE_BACKUP.0 + 3600), FAKE_BACKUP]);
+    press(&mut r, Key::Select);
+    let later = "28 December 2026 at 04:00";
+    assert_eq!(list(&r), shows(&[later, newer], later));
+    press(&mut r, Key::Back);
+    keep(&mut r, &[FAKE_BACKUP]);
+    let one = focused(&r);
+    assert_eq!((one.id, one.value.as_str()), (RowId::Backups, "1 kept"));
+    let now = row(&r, &RowId::BackUpNow).note;
+    assert!(now.ends_with("keeps two."), "nothing is replaced: {now}");
+    press(&mut r, Key::Select);
+    assert_eq!(list(&r), shows(&[newer], newer));
+    press(&mut r, Key::Select);
+    assert_eq!(r.front.home.settings.backup.opened(), Some(FAKE_BACKUP));
+    // more than are kept, copied onto the box: what is over goes
+    let more = [0, 1, 2].map(|i| BackupAt(FAKE_BACKUP.0 - i * EVERY.as_secs()));
+    keep(&mut r, &more);
+    press(&mut r, Key::Back);
+    let now = row(&r, &RowId::BackUpNow).note;
+    assert!(now.ends_with(" This replaces the two oldest."), "{now}");
+    assert_eq!(focused(&r).value, "3 kept");
+}
+
+#[test]
+fn a_list_that_changes_while_it_is_open_keeps_its_focus_on_its_backup() {
+    let mut r = Rig::new();
+    let at = |n: u64| BackupAt(FAKE_BACKUP.0 + n * 3600);
+    let label = |n: u64| format!("28 December 2026 at {:02}:00", 3 + n);
+    let opened = |r: &Rig| r.front.home.settings.backup.opened();
+    settings_on(&mut r, PLACE.0);
+    // from the list `before` with the focus on its `down`th: what changes, and where it is then
+    for (before, down, after, then) in [
+        // one made: the same backup, further down
+        (vec![1, 0], 0, vec![2, 1], Some(1)),
+        // the one with the focus went for it: the one next to it
+        (vec![1, 0], 1, vec![2, 1], Some(1)),
+        // gone without a new one: the older one next to it, else the newer
+        (vec![2, 1, 0], 1, vec![2, 0], Some(0)),
+        (vec![1, 0], 1, vec![1], Some(1)),
+        (vec![1, 0], 0, vec![0], Some(0)),
+        // another went
+        (vec![2, 1, 0], 2, vec![1, 0], Some(0)),
+        // all: the list closes
+        (vec![1, 0], 1, vec![], None),
+    ] {
+        let of = |ns: &[u64]| ns.iter().map(|n| at(*n)).collect::<Vec<_>>();
+        keep(&mut r, &of(&before));
+        focus_row(&mut r, &RowId::Backups);
+        press(&mut r, Key::Select);
+        for _ in 0..down {
+            press(&mut r, Key::Down);
+        }
+        let lens = r.front.home.settings.popup_id();
+        keep(&mut r, &of(&after));
+        assert_eq!(focused(&r).id, RowId::Backups);
+        let labels: Vec<String> = after.iter().map(|n| label(*n)).collect();
+        assert_eq!(list(&r), then.map(|n| (labels, label(n))));
+        assert_ne!(r.front.home.settings.popup_id(), lens, "the lens snaps");
+        press(&mut r, Key::Select);
+        // what is opened is what showed under the focus
+        assert_eq!(opened(&r), then.map(at));
+        if then.is_some() {
+            let title = r.front.home.settings.backup.title().expect("open");
+            assert!(title.starts_with("Restore from 28 December 2026"));
+            press(&mut r, Key::Back);
+        }
+        assert_eq!((opened(&r), focused(&r).id), (None, RowId::Backups));
+    }
+    // it can't be read any more: closed too
+    keep(&mut r, &[at(1), at(0)]);
+    press(&mut r, Key::Select);
+    assert!(list(&r).is_some());
+    r.core.backups_mut().refuse = Some(BackupError::Unavailable);
+    news(&mut r, BackupEvent::Changed);
+    r.turn();
+    assert_eq!((list(&r), focused(&r).id), (None, RowId::Backups));
+    assert_eq!(focused(&r).value, words::UNREAD);
 }
 
 #[test]
@@ -230,7 +574,7 @@ fn a_backup_opens_its_parts_in_the_pane_and_back_or_left_return_to_it() {
              back if they do."
         );
         press(&mut r, back);
-        assert_eq!(focused(&r).id, RowId::Backup(OLDER));
+        assert_eq!((focused(&r).id, list(&r)), (RowId::Backups, None));
         assert_eq!(r.front.home.settings.pane, Pane::Rows);
     }
     // what was chosen is forgotten with it
@@ -243,7 +587,7 @@ fn a_backup_opens_its_parts_in_the_pane_and_back_or_left_return_to_it() {
     choose(&mut r, &[Part::Settings]);
     assert!(!focused(&r).dim);
     press(&mut r, Key::Back);
-    press(&mut r, Key::Select);
+    pick(&mut r, FAKE_BACKUP);
     assert!(row(&r, &RowId::BackupRestore).dim);
 }
 
@@ -417,7 +761,7 @@ fn a_busy_core_is_asked_for_the_list_and_the_marks_again() {
     r.core.backups_mut().refuse = Some(BackupError::Backlog);
     settings_on(&mut r, PLACE.0);
     assert_eq!(lists(&r), 1);
-    assert_eq!(row(&r, &RowId::NoBackup).label, words::LOOKING);
+    assert_eq!(row(&r, &RowId::Backups).value, words::LOOKING);
     r.core.backups_mut().refuse = None;
     r.display.advance(BUSY_AGAIN / 2);
     r.turn();
@@ -425,9 +769,8 @@ fn a_busy_core_is_asked_for_the_list_and_the_marks_again() {
     r.display.advance(BUSY_AGAIN / 2);
     r.turn();
     assert_eq!(lists(&r), 2);
-    focus_row(&mut r, &RowId::Backup(FAKE_BACKUP));
     r.core.backups_mut().refuse = Some(BackupError::Backlog);
-    press(&mut r, Key::Select);
+    pick(&mut r, FAKE_BACKUP);
     assert_eq!((looks(&r), focused(&r).note.as_str()), (1, words::COUNTING));
     r.core.backups_mut().refuse = Some(BackupError::Store);
     r.display.advance(BUSY_AGAIN);
@@ -455,19 +798,21 @@ fn answers_to_old_questions_are_dropped() {
         backups: Ok(Backups::default()),
     };
     news(&mut r, listed(first));
-    assert_eq!(row(&r, &RowId::Backup(FAKE_BACKUP)).control, Control::Opens);
+    assert_eq!(row(&r, &RowId::Backups).control, Control::Opens);
     news(&mut r, listed(second));
-    assert_eq!(row(&r, &RowId::NoBackup).label, words::NONE);
+    assert_eq!(row(&r, &RowId::Backups).value, words::NONE);
     // the marks of a backup left for another
     r.core.backups_mut().marks = Marks::default();
     settings_on(&mut r, "Interface");
     settings_on(&mut r, PLACE.0);
-    focus_row(&mut r, &RowId::Backup(OLDER));
-    r.key(Key::Select);
+    focus_row(&mut r, &RowId::Backups);
+    for k in [Key::Select, Key::Down, Key::Select] {
+        r.key(k);
+    }
     let older = held_back(&mut r)[0].id();
-    r.key(Key::Back);
-    focus_row(&mut r, &RowId::Backup(FAKE_BACKUP));
-    r.key(Key::Select);
+    for k in [Key::Back, Key::Select, Key::Select] {
+        r.key(k);
+    }
     let looked = |id| BackupEvent::Looked {
         id,
         marks: Ok(Marks {
@@ -497,7 +842,7 @@ fn a_backup_no_longer_kept_closes_its_parts_and_a_part_no_longer_whole_isn_t_cho
     news(&mut r, BackupEvent::Changed);
     r.turn();
     assert_eq!(r.front.home.settings.backup.opened(), None);
-    assert_eq!(focused(&r).id, RowId::Backup(OLDER));
+    assert_eq!(focused(&r).id, RowId::Backups);
 }
 
 #[test]

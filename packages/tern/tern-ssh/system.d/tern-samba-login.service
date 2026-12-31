@@ -1,0 +1,8 @@
+[Unit]
+Description=Tern: file sharing's login follows root's password
+# smbd.service runs the same before it starts; this is for a password changed while it runs
+# (tern-samba-login.path; passwd over SSH, a restored backup)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tern-ssh samba-sync

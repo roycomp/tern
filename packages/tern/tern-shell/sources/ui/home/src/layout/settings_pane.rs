@@ -66,6 +66,8 @@ pub const LINE_W: f32 = LIST_W - 56.0;
 const EDGE: f32 = 24.0;
 /// A list over the rows.
 const POP_W: f32 = 560.0;
+/// The room for the words of a list's item, with no switch in it.
+pub const POP_WORDS: f32 = POP_W - 58.0 - 30.0;
 const POP_ITEM: f32 = 56.0;
 pub const POP_MAX: usize = 8;
 const POP_PAD: f32 = 10.0;
@@ -1459,7 +1461,7 @@ fn popup(fonts: &Fonts, home: &Home, view: &View, rows: &[Row], dy: f32, a: f32)
             &item.label,
             x + 58.0,
             cy + 9.0,
-            POP_W - 58.0 - 30.0 - if list.switches { SWITCH_W + 20.0 } else { 0.0 },
+            POP_WORDS - if list.switches { SWITCH_W + 20.0 } else { 0.0 },
             ink,
         );
     }

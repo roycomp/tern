@@ -3,7 +3,7 @@
 
 //! Saving the settings store off the main loop: a flush to the SD card can take a while,
 //! and the loop answers the TV over CEC. The loop hands the store's text over; a thread
-//! writes it (`tern_core::store::save` on the Pi). Only the latest text waits: a newer one
+//! writes it (`tern_core::store::save_store` on the Pi). Only the latest text waits: a newer one
 //! replaces one not yet written, so the queue is one deep and the loop never waits on it.
 //! Dropping the saver writes what is waiting, then joins the thread.
 

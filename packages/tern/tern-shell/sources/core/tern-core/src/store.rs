@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The settings files: the user's store on the box's own storage ([`STORE_PATH`]) and the
-//! image's defaults ([`IMAGE_DEFAULTS_PATH`], read-only), both `key=value` text, one setting
-//! a line, `#` starting a comment line.
+//! The settings files: the box's own store on its storage ([`STORE_PATH`]) and the image's
+//! starting values ([`IMAGE_DEFAULTS_PATH`], [`KEYS_PATH`], read-only), all `key=value` text,
+//! one setting a line, `#` starting a comment line. The box keeps the image's values in its
+//! store at its first start with them (`prefs::Prefs::tidy`), so an update changes only what the
+//! image is, never what the box is set to.
 //!
-//! [`Store`] keeps every line it understood in order, so keys this version doesn't know (a
-//! newer one wrote them, or a cache entry) and comments survive a rewrite. A line it doesn't
+//! [`Store`] keeps every line it understood in order, comments among them; which lines this
+//! version reads, and what happens to the others, is `prefs`' (`prefs::known`). A line it doesn't
 //! understand (no `=`, a key with other characters than letters, digits and `._@-`, a value
 //! with control characters, text that isn't UTF-8) is skipped, and the whole file gets one
 //! warning that counts them. [`load`] reads a regular file only, never through a symbolic
@@ -40,7 +42,8 @@
 //!
 //! [`save_with_mode`] is `save` with the file's permission bits set exactly (the media
 //! sources' list and their passwords, ADR-0014): the temporary file made with them and set
-//! to them (`fchmod`) before the rename.
+//! to them (`fchmod`) before the rename. The settings hold keys: [`save_store`] writes them
+//! with [`STORE_MODE`], and [`keep_private`] gives it to a file of an older Tern's.
 //!
 //! [`save_checked`] is `save_with_mode` for the weekly backup (ADR-0023): the temporary file is
 //! read back from the card, past the kernel's cache, and renamed only once it holds what was
@@ -56,9 +59,11 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-/// The user's settings, on the box's own SD card (`/storage` is its second partition).
+/// The box's settings, on its own SD card (`/storage` is its second partition).
 pub const STORE_PATH: &str = "/storage/.config/tern-shell/settings.conf";
-/// The image's defaults (a build fills it; read-only, optional).
+/// The store's mode: it holds keys and passwords. Only root's programs read it.
+pub const STORE_MODE: u32 = 0o600;
+/// The image's defaults (a build fills it; read-only, optional): starting values.
 pub const IMAGE_DEFAULTS_PATH: &str = "/usr/share/tern-shell/defaults.conf";
 /// The image's library keys (`library.tmdb_key=…`, `library.mdblist_key=…`), written at
 /// build time from the developer's options when set (read-only, optional): the keys' layer
@@ -366,9 +371,42 @@ fn refuse(path: &Path, why: &str) -> io::Error {
 /// Writes `text` to `path` atomically: `<path>.tmp` written and flushed to the device, then
 /// renamed over `path`, then the directory flushed. The directory is made if missing.
 /// Refuses a path [`writable_path`] refuses, a directory reached through a symbolic link,
-/// and a store that is a link or not a regular file (the module's top comment).
+/// and a store that is a link or not a regular file (the module's top comment). The settings
+/// themselves go through [`save_store`].
 pub fn save(path: &Path, text: &str) -> io::Result<()> {
     save_bytes(path, text.as_bytes())
+}
+
+/// Writes the settings `text` to `path` as [`save`] does, with [`STORE_MODE`].
+pub fn save_store(path: &Path, text: &str) -> io::Result<()> {
+    save_with_mode(path, text.as_bytes(), STORE_MODE)
+}
+
+/// Gives the settings' file `path` [`STORE_MODE`] when others than its owner may do anything
+/// with it, its text as it is; whether they could. No file there is no error; anything but a
+/// regular file, or a folder [`save`] refuses, is.
+pub fn keep_private(path: &Path) -> io::Result<bool> {
+    let (true, Some(dir), Some(name)) = (writable_path(path), path.parent(), path.file_name())
+    else {
+        return Err(refuse(path, "a relative path or one under the shares"));
+    };
+    if !dir.exists() {
+        return Ok(false);
+    }
+    let file = match open_to_read(&inside(&hold_dir(dir)?, name), 0) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let about = file.metadata()?;
+    if !about.is_file() {
+        return Err(refuse(path, "not a regular file"));
+    }
+    if about.mode() & 0o077 == 0 {
+        return Ok(false);
+    }
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(STORE_MODE))?;
+    Ok(true)
 }
 
 /// Writes `bytes` to `path` as [`save`] writes a store, with the same checks: for the
@@ -998,6 +1036,32 @@ mod tests {
         );
         assert!(!dir.join("cfg").join("list.secrets.tmp").exists());
         assert!(save_with_mode(Path::new("/storage/network/a/x.conf"), b"", 0o600).is_err());
+        std::fs::remove_dir_all(&dir).expect("cleaned up");
+    }
+
+    /// The settings hold keys: only their owner's, a file of an older Tern's too.
+    #[test]
+    fn the_settings_are_for_their_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch(line!());
+        let path = dir.join("tern-shell").join("settings.conf");
+        let mode = |p: &Path| std::fs::metadata(p).expect("there").permissions().mode() & 0o777;
+        assert_eq!(keep_private(&path).ok(), Some(false), "no file, no folder");
+        assert!(!dir.join("tern-shell").exists());
+        save_with_mode(&path, b"a=1\n", 0o644).expect("saved");
+        assert_eq!(keep_private(&path).ok(), Some(true));
+        assert_eq!((mode(&path), load(&path).0.get("a")), (0o600, Some("1")));
+        assert_eq!(keep_private(&path).ok(), Some(false), "once");
+        save_with_mode(&path, b"a=1\n", 0o644).expect("saved");
+        save_store(&path, "a=2\n").expect("saved");
+        assert_eq!((mode(&path), load(&path).0.get("a")), (0o600, Some("2")));
+        // through no link, and nothing on a share
+        let link = dir.join("tern-shell").join("link.conf");
+        std::os::unix::fs::symlink(&path, &link).expect("a link");
+        assert!(keep_private(&link).is_err());
+        assert!(keep_private(&dir.join("tern-shell")).is_err());
+        assert!(keep_private(Path::new("/storage/network/films/settings.conf")).is_err());
+        assert!(save_store(Path::new("/storage/network/films/settings.conf"), "").is_err());
         std::fs::remove_dir_all(&dir).expect("cleaned up");
     }
 

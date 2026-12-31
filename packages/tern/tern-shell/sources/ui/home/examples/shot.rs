@@ -17,7 +17,7 @@
 //!      settings-old-<network|services>|
 //!      wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|
 //!      phone-refused|phone-closed>|
-//!      backup-<list|held|none|parts|sure|damaged|restored>|
+//!      backup-<list|making|saved|choose|held|none|parts|sure|damaged|restored>|
 //!      slide-<movies|tile|recent|series|search|explore|title|show|poster|collection|member|
 //!      six|long|endless|sixdetails|longdetails>-
 //!      <open|close>-<percent>|
@@ -363,7 +363,7 @@ fn main() -> ExitCode {
              settings-network-<end|none>|settings-old-<network|services>|\
              wireguard-<none|connecting|connected|failed|ignored|remove|phone|phone-saved|\
              phone-refused|phone-closed>|\
-             backup-<list|held|none|parts|sure|damaged|restored>|\
+             backup-<list|making|saved|choose|held|none|parts|sure|damaged|restored>|\
              hero-<movies|request|popular|popular-own|top|top-own|downloading|more|seasons>|\
              versions-hero-<pct>|versions-detail-<pct>|collection-card|collection-view|\
              collection-view-<n>|collection-hero|collection-info|\

@@ -1544,12 +1544,13 @@ fn on_setting(home: &mut Home, id: &crate::settings::RowId) {
 
 /// SSH's state as the core answers it: on with the image's password, or off.
 fn ssh_state(on: bool) -> tern_api::setup::SetupEvent {
-    use tern_api::setup::{SetupEvent, SetupId, SshPassword, SshStatus};
+    use tern_api::setup::{SetupEvent, SetupId, SshPassword, SshSharing, SshStatus};
     SetupEvent::Ssh {
         id: SetupId(900),
         status: Ok(SshStatus {
             on,
             password: SshPassword::Default,
+            sharing: SshSharing::Ready,
         }),
     }
 }

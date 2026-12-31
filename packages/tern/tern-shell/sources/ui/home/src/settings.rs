@@ -37,8 +37,10 @@
 //! in the line under the rows). After it, the last: the check and the repair of the library's
 //! database ([`crate::store`]).
 //!
-//! System, Backup, after the wizard's button, has the weekly backups ([`crate::backup`]): a row
-//! each; OK on one puts its parts and "Restore" in the rows' place, Left or Back return.
+//! System, Backup, after the wizard's button, has the backups ([`crate::backup`]): "Back up
+//! now", where OK asks for one at once, and "Restore a backup", where OK opens the list of those
+//! kept ([`PopupOf::Backups`], a list of no setting); OK on one of them puts its parts and
+//! "Restore" in the rows' place, Left or Back return to "Restore a backup".
 //!
 //! A change asked shows at once while its answer is on its way (so a held key steps on), and
 //! the snapshot governs again once the core has answered; a refusal goes back and says why.
@@ -70,7 +72,7 @@ pub mod words;
 use std::borrow::Cow;
 use std::time::Duration;
 
-use tern_api::backup::{BackupAt, BackupEvent, BackupRequest, Part};
+use tern_api::backup::{BackupEvent, BackupRequest, Part};
 use tern_api::library::LibraryRequest;
 use tern_api::settings::{
     AutoGroup, Kind, Lock, Refusal, Setting, SettingKey, SettingsId, Snapshot, TextRule, Value,
@@ -166,10 +168,10 @@ pub enum RowId {
     Hook(Arr),
     /// Settings › System's "Setup wizard": the wizard again.
     SetupWizard,
-    /// A backup kept (System › Backup): OK opens its parts.
-    Backup(BackupAt),
-    /// No backup to choose: why.
-    NoBackup,
+    /// System › Backup's "Back up now".
+    BackUpNow,
+    /// "Restore a backup": OK opens the list of those kept.
+    Backups,
     /// A part of the backup opened, chosen or not.
     BackupPart(Part),
     /// The chosen parts restored (OK twice).
@@ -249,13 +251,42 @@ pub enum Pane {
     Rows,
 }
 
-/// A list open over the rows: a choice's options, a text's suggestions, the allowed modes.
+/// What a list over the rows is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PopupOf {
+    /// One of the core's settings, by its key.
+    Setting(String),
+    /// The backups kept, one to restore: no setting (`crate::backup`).
+    Backups,
+}
+
+/// A list open over the rows: a choice's options, a text's suggestions, the allowed modes, the
+/// backups kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Popup {
-    pub key: String,
+    pub of: PopupOf,
     pub focus: usize,
     /// The time zone's list: the region whose zones show; none for the first step.
     pub region: Option<String>,
+}
+
+impl Popup {
+    /// The list of the setting under `key`.
+    fn setting(key: &str, focus: usize) -> Popup {
+        Popup {
+            of: PopupOf::Setting(key.to_string()),
+            focus,
+            region: None,
+        }
+    }
+
+    /// The setting it is of, if it is of one.
+    fn key(&self) -> Option<&str> {
+        match &self.of {
+            PopupOf::Setting(key) => Some(key),
+            PopupOf::Backups => None,
+        }
+    }
 }
 
 /// The on-screen keyboard open for a setting.
@@ -343,7 +374,7 @@ pub struct Outcome {
     /// The library's database checked, or repaired (OK twice): the request, as it goes to the
     /// core.
     pub store: Option<LibraryRequest>,
-    /// Parts of a backup restored (OK twice): the request, as it goes to the core.
+    /// A backup now, or parts of one restored (OK twice): the request, as it goes to the core.
     pub backup: Option<BackupRequest>,
     /// Tern's entry on an instance: its preview, or the user's Add, Update or Remove.
     pub hook: Option<(Arr, HookAsk)>,
@@ -1222,8 +1253,9 @@ impl SettingsView {
     }
 
     /// The core's news of the backups, at `now`: whether what shows changed, and a message to
-    /// say. Rows that came or went leave the focus on its row, or on the newest backup when its
-    /// own went (the backup opened no longer kept).
+    /// say. Rows that came or went leave the focus on its row, or on "Restore a backup" when its
+    /// own went (the backup opened no longer kept). The list open keeps its focus on its backup,
+    /// or on the one next to it when that went; with none left it closes.
     pub fn backup_answered(
         &mut self,
         e: &BackupEvent,
@@ -1231,21 +1263,33 @@ impl SettingsView {
         live: Frost,
     ) -> (bool, Option<String>) {
         let before = self.on_backups().then(|| self.rows(live));
+        let list = self.popup_list();
+        let choosing = self
+            .popup
+            .as_ref()
+            .filter(|p| p.of == PopupOf::Backups)
+            .and_then(|p| self.backup.nth(p.focus));
         let said = self.backup.answered(e, now);
-        let changed = before.is_some_and(|b| self.keep_focus(&b, &self.backup.first(), live));
+        if let (Some(at), Some(p)) = (choosing, self.popup.as_mut()) {
+            p.focus = self.backup.place(at);
+        }
+        let mut changed = before.is_some_and(|b| self.keep_focus(&b, &RowId::Backups, live));
+        let now_listed = self.popup_list();
+        if choosing.is_some() && now_listed.is_none() {
+            self.popup = None;
+        }
+        changed |= now_listed != list;
         (changed || said.is_some(), said)
     }
 
-    /// The parts of the backup opened closed: the section's rows, the focus on that backup.
+    /// The parts of the backup opened closed: the section's rows, the focus on "Restore a
+    /// backup".
     fn close_backup(&mut self, live: Frost) {
-        let Some(at) = self.backup.opened() else {
-            return;
-        };
         self.backup.close();
         let rows = self.rows(live);
         self.row = rows
             .iter()
-            .position(|r| r.id == RowId::Backup(at))
+            .position(|r| r.id == RowId::Backups)
             .unwrap_or_else(|| Self::first_row(&rows));
     }
 
@@ -1284,8 +1328,8 @@ impl SettingsView {
         true
     }
 
-    /// SSH's rows: its switch, the warning while it is on with the image's password, the
-    /// password's change.
+    /// SSH's rows: its switch, the warning while something opens with the image's password or
+    /// the shared folders wait for one, the password's change.
     fn ssh_rows(&self) -> Vec<Row> {
         let v = &self.ssh;
         let pending = v.pending.map(|(_, c)| c);
@@ -1306,17 +1350,14 @@ impl SettingsView {
             indent: false,
             note: v.failed.clone().unwrap_or_else(|| ssh::ABOUT.to_string()),
         }];
-        if v.warn() {
+        let warnings = [
+            ("ssh-warn", v.warn(), ssh::WARN),
+            ("ssh-sharing", v.sharing_closed(), ssh::SHARING_CLOSED),
+        ];
+        for (id, _, line) in warnings.into_iter().filter(|(_, shows, _)| *shows) {
             out.push(Row {
-                id: RowId::Heading("ssh-warn".to_string()),
-                kind: RowKind::Warn,
-                label: ssh::WARN.to_string(),
-                value: String::new(),
-                detail: String::new(),
-                control: Control::None,
-                dim: false,
-                indent: false,
-                note: String::new(),
+                id: RowId::Heading(id.to_string()),
+                ..Row::heading(RowKind::Warn, line, String::new())
             });
         }
         out.push(Row {
@@ -1332,11 +1373,7 @@ impl SettingsView {
             control: Control::Opens,
             dim: pending.is_some(),
             indent: false,
-            note: v.failed.clone().unwrap_or_else(|| {
-                "The login is root; Tern's default password is tern, which anyone can look \
-                 up. OK types a new one, twice"
-                    .to_string()
-            }),
+            note: (v.failed.clone()).unwrap_or_else(|| ssh::PASSWORD_NOTE.to_string()),
         });
         out
     }
@@ -1473,7 +1510,11 @@ impl SettingsView {
     /// The list open, as it shows.
     pub fn popup_list(&self) -> Option<PopupList> {
         let p = self.popup.as_ref()?;
-        let s = self.shown(&p.key)?;
+        let key = match &p.of {
+            PopupOf::Setting(key) => key,
+            PopupOf::Backups => return self.backup.list(p.focus),
+        };
+        let s = self.shown(key)?;
         if let Some(pick) = self.pick_open() {
             let items = pick.items(&text_of(&s));
             return Some(PopupList {
@@ -1484,7 +1525,7 @@ impl SettingsView {
                 dim: s.lock != Lock::Open,
             });
         }
-        let title = words::label(&p.key);
+        let title = words::label(key);
         let dim = s.lock != Lock::Open;
         match (&s.kind, &s.value) {
             (Kind::List { .. }, Value::List(items)) => Some(PopupList {
@@ -1541,7 +1582,7 @@ impl SettingsView {
                         .iter()
                         .enumerate()
                         .map(|(i, o)| PopupItem {
-                            label: words::option(&p.key, o),
+                            label: words::option(key, o),
                             on: at == Some(i),
                             kind: ItemKind::Choice,
                         })
@@ -1556,12 +1597,13 @@ impl SettingsView {
     }
 
     /// The list open, as the springs know it: its setting and, for the time zone, its step
-    /// (a new one snaps the list's lens and scroll).
+    /// (a new one snaps the list's lens and scroll); the backups', which ones they are.
     pub fn popup_id(&self) -> Option<String> {
         let p = self.popup.as_ref()?;
-        Some(match &p.region {
-            Some(r) => format!("{}/{r}", p.key),
-            None => p.key.clone(),
+        Some(match (&p.of, &p.region) {
+            (PopupOf::Setting(key), Some(r)) => format!("{key}/{r}"),
+            (PopupOf::Setting(key), None) => key.clone(),
+            (PopupOf::Backups, _) => self.backup.list_id(),
         })
     }
 
@@ -1640,6 +1682,7 @@ impl SettingsView {
         }
         if self.pane != Pane::Rows || !self.on_backups() {
             self.backup.close();
+            self.popup.take_if(|p| p.of == PopupOf::Backups);
         }
         if self.pane != Pane::Rows
             || self
@@ -1734,7 +1777,7 @@ impl SettingsView {
             };
         }
         if self.popup.is_some() {
-            return self.key_popup(nav);
+            return self.key_popup(nav, live);
         }
         let mut out = Outcome::default();
         match self.pane {
@@ -1815,7 +1858,7 @@ impl SettingsView {
                             self.wireguard.sure = self.wireguard.pending.is_none();
                         }
                     }
-                    Nav::Ok => out = self.act(row, live),
+                    Nav::Ok => out = self.act(row),
                 }
             }
         }
@@ -1856,8 +1899,8 @@ impl SettingsView {
             | RowId::ArrState(_)
             | RowId::Hook(_)
             | RowId::SetupWizard
-            | RowId::Backup(_)
-            | RowId::NoBackup
+            | RowId::BackUpNow
+            | RowId::Backups
             | RowId::BackupPart(_)
             | RowId::BackupRestore
             | RowId::Ssh
@@ -1920,7 +1963,7 @@ impl SettingsView {
     }
 
     /// OK on a row that isn't a number: a switch toggles, a list opens.
-    fn act(&mut self, row: &Row, live: Frost) -> Outcome {
+    fn act(&mut self, row: &Row) -> Outcome {
         let mut out = Outcome::default();
         match &row.id {
             RowId::Auto(g) => {
@@ -1934,11 +1977,7 @@ impl SettingsView {
                 match s.kind {
                     // the allowed modes open even while Auto governs them, to be seen
                     Kind::List { .. } => {
-                        self.popup = Some(Popup {
-                            key: key.clone(),
-                            focus: 0,
-                            region: None,
-                        });
+                        self.popup = Some(Popup::setting(key, 0));
                         return out;
                     }
                     Kind::Info => return out,
@@ -1978,11 +2017,7 @@ impl SettingsView {
                             | Kind::Info
                             | Kind::Secret => 0,
                         };
-                        self.popup = Some(Popup {
-                            key: key.clone(),
-                            focus,
-                            region: None,
-                        });
+                        self.popup = Some(Popup::setting(key, focus));
                     }
                     // an instance's profile or folder: its choices, fetched now
                     (Kind::Text { .. }, Value::Text(v)) if PickOf::of_key(key).is_some() => {
@@ -1990,20 +2025,12 @@ impl SettingsView {
                             let pick = Pick::open(arr, of);
                             let focus = Pick::start(&pick.items(v), v);
                             self.pick = Some(pick);
-                            self.popup = Some(Popup {
-                                key: key.clone(),
-                                focus,
-                                region: None,
-                            });
+                            self.popup = Some(Popup::setting(key, focus));
                         }
                     }
                     (Kind::Choice { .. } | Kind::Text { .. }, _) => match options(&s) {
                         Some((options, at)) if !options.is_empty() => {
-                            self.popup = Some(Popup {
-                                key: key.clone(),
-                                focus: at.unwrap_or(0),
-                                region: None,
-                            });
+                            self.popup = Some(Popup::setting(key, at.unwrap_or(0)));
                         }
                         // a text with nothing to suggest is typed
                         _ => {
@@ -2030,9 +2057,14 @@ impl SettingsView {
             RowId::AddSource => self.sources.edit(None),
             RowId::Hook(arr) => return self.open_hook(*arr, row),
             RowId::SetupWizard => out.wizard = true,
-            RowId::Backup(at) => {
-                self.backup.open(*at);
-                self.row = Self::first_row(&self.rows(live));
+            RowId::BackUpNow => out.backup = self.backup.make(),
+            // (nothing opens with none kept)
+            RowId::Backups => {
+                self.popup = self.backup.nth(0).map(|_| Popup {
+                    of: PopupOf::Backups,
+                    focus: 0,
+                    region: None,
+                });
             }
             RowId::BackupPart(part) => self.backup.toggle(*part),
             RowId::WizardNext => out.next = true,
@@ -2072,7 +2104,6 @@ impl SettingsView {
             | RowId::Heading(_)
             | RowId::ResetArtwork
             | RowId::Store
-            | RowId::NoBackup
             | RowId::BackupRestore
             | RowId::ArrState(_)
             | RowId::WireGuardServer
@@ -2081,7 +2112,7 @@ impl SettingsView {
         out
     }
 
-    fn key_popup(&mut self, nav: Nav) -> Outcome {
+    fn key_popup(&mut self, nav: Nav, live: Frost) -> Outcome {
         let mut out = Outcome::default();
         let Some(list) = self.popup_list() else {
             self.popup = None;
@@ -2102,7 +2133,19 @@ impl SettingsView {
             Nav::Back | Nav::Left => self.popup = None,
             Nav::Right | Nav::Char(_) => {}
             Nav::Ok => {
-                let (key, focus) = (p.key.clone(), p.focus);
+                let focus = p.focus;
+                let key = match &p.of {
+                    PopupOf::Setting(key) => key.clone(),
+                    // a backup: its parts in the rows' place
+                    PopupOf::Backups => {
+                        self.popup = None;
+                        if let Some(at) = self.backup.nth(focus) {
+                            self.backup.open(at);
+                            self.row = Self::first_row(&self.rows(live));
+                        }
+                        return out;
+                    }
+                };
                 let Some(s) = self.shown(&key) else {
                     self.popup = None;
                     return out;
@@ -2150,7 +2193,7 @@ impl SettingsView {
     fn pick_open(&self) -> Option<&Pick> {
         let p = self.popup.as_ref()?;
         let pick = self.pick.as_ref()?;
-        (PickOf::of_key(&p.key) == Some((pick.arr, pick.of))).then_some(pick)
+        (PickOf::of_key(p.key()?) == Some((pick.arr, pick.of))).then_some(pick)
     }
 
     /// A key in a pick list: Up and Down move over what OK acts on, OK picks (the default
@@ -2160,7 +2203,9 @@ impl SettingsView {
         let (Some(p), Some(pick)) = (self.popup.as_ref(), self.pick.as_ref()) else {
             return out;
         };
-        let key = p.key.clone();
+        let Some(key) = p.key().map(str::to_string) else {
+            return out;
+        };
         let Some(s) = self.shown(&key) else {
             self.close_popup();
             return out;
@@ -2250,10 +2295,10 @@ impl SettingsView {
         if !pick.answered(app, choices, now) {
             return false;
         }
-        let Some(key) = self.popup.as_ref().map(|p| p.key.clone()) else {
+        let Some(key) = self.popup.as_ref().and_then(Popup::key) else {
             return false;
         };
-        let value = self.shown(&key).map(|s| text_of(&s)).unwrap_or_default();
+        let value = self.shown(key).map(|s| text_of(&s)).unwrap_or_default();
         if let (Some(pick), Some(p)) = (self.pick.as_ref(), self.popup.as_mut()) {
             p.focus = Pick::start(&pick.items(&value), &value);
         }
@@ -2264,7 +2309,7 @@ impl SettingsView {
     fn shown_zone(&self) -> bool {
         self.popup
             .as_ref()
-            .and_then(|p| self.snap.get(&p.key))
+            .and_then(|p| self.snap.get(p.key()?))
             .is_some_and(is_zone)
     }
 
@@ -2274,7 +2319,7 @@ impl SettingsView {
         let Some(p) = self.popup.clone() else {
             return out;
         };
-        let Some(s) = self.shown(&p.key) else {
+        let Some(s) = p.key().and_then(|key| self.shown(key)) else {
             self.popup = None;
             return out;
         };

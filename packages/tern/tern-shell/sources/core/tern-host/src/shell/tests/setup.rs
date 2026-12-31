@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use tern_api::setup::{
     EndReason, PasswordProblem, Section, SectionResult, SetupError, SetupEvent, SetupId,
-    SetupRequest, SshError, SshPassword, SshStatus,
+    SetupRequest, SshError, SshPassword, SshSharing, SshStatus,
 };
 use tern_api::sources::{SecretText, SourcesEvent};
 
@@ -433,6 +433,7 @@ fn ssh_s_requests_go_through_the_helper_and_no_password_is_told() {
     let default = SshStatus {
         on: true,
         password: SshPassword::Default,
+        sharing: SshSharing::Ready,
     };
     assert_eq!(
         setup_told(&r),
@@ -456,7 +457,8 @@ fn ssh_s_requests_go_through_the_helper_and_no_password_is_told() {
                 id: SetupId(4),
                 status: Ok(SshStatus {
                     on: false,
-                    password: SshPassword::Changed
+                    password: SshPassword::Changed,
+                    sharing: SshSharing::Ready
                 })
             },
         ]

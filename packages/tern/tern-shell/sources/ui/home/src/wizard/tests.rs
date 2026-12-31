@@ -9,7 +9,7 @@ use std::time::Duration;
 use tern_api::setup::fake::fake_qr;
 use tern_api::setup::{
     CheckFailure, EndReason, Section, SectionResult, SetupError, SetupEvent, SetupId, SetupRequest,
-    SetupSession, SshError, SshPassword, SshStatus,
+    SetupSession, SshError, SshPassword, SshSharing, SshStatus,
 };
 
 use super::*;
@@ -280,9 +280,14 @@ fn answer(w: &mut Wizard, out: &Out, status: Result<SshStatus, SshError>, ids: &
 }
 
 #[test]
-fn ssh_on_asks_about_the_password_unless_changed_off_goes_to_the_summary() {
+fn the_password_is_asked_about_unless_changed_or_nothing_opens_with_it() {
     let mut ids = SetupIds::default();
-    let on = |password| SshStatus { on: true, password };
+    let ssh = |on, password, sharing| SshStatus {
+        on,
+        password,
+        sharing,
+    };
+    let on = |password| ssh(true, password, SshSharing::None);
     for (press, status, then) in [
         (
             vec![Press::Down, Press::Ok],
@@ -301,10 +306,18 @@ fn ssh_on_asks_about_the_password_unless_changed_off_goes_to_the_summary() {
         ),
         (
             vec![Press::Ok],
-            SshStatus {
-                on: false,
-                password: SshPassword::Default,
-            },
+            ssh(false, SshPassword::Default, SshSharing::None),
+            Step::Summary,
+        ),
+        // the shared folders open with the same password, SSH off or not
+        (
+            vec![Press::Ok],
+            ssh(false, SshPassword::Default, SshSharing::Ready),
+            Step::SshChange,
+        ),
+        (
+            vec![Press::Ok],
+            ssh(false, SshPassword::Changed, SshSharing::Ready),
             Step::Summary,
         ),
     ] {

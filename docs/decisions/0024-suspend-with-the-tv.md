@@ -13,10 +13,10 @@ default. Replaces the user's word of 2026-12-12 that the box stays awake with th
    kernel's file: a sleep while `tern-cec-wake` writes the bootloader would be a restart, and
    systemd refuses it then.
 3. **Held back,** looked at every 5 s, each reason once in the journal: a file is open; the
-   library's database is checked or repaired; a backup is restored; the phone's setup page is
-   open; settings aren't saved; the box or the program is ending; somebody is connected over SSH,
-   or was in the last minute (an update is copied over several connections). A weekly backup that
-   is due is made first, waited for 15 s at most.
+   library's database is checked or repaired; a backup is restored, or made on asking; the phone's
+   setup page is open; settings aren't saved; the box or the program is ending; somebody is
+   connected over SSH, or was in the last minute (an update is copied over several connections). A
+   weekly backup that is due is made first, waited for 15 s at most.
 4. **It doesn't sleep** (refused, or no sign of a sleep within 30 s; the journal says what the
    kernel gives for it): once more after 60 s unless the TV or a key came since, then not until
    the TV's next standby.

@@ -4003,3 +4003,25 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   audit tool, a `~/.libreelec/options` stops it, and the names end in `-generic`.
 - `tools/tern/tests/test-libreelec-options.sh` (11 checks). In LibreELEC's real configuration the nine personal options are
   set for `make image` and none for `make generic`. No generic image has been built yet.
+- Built at the user's word (`a2cddfd-home-generic`, 2026-12-31) and searched, every file of its `SYSTEM`, boot partition and
+  update: no value of `build-options`, none of the three files, checksums right; the same search finds them all in the last
+  personal image. What is left is known (considerations, "Build paths in the image"): 93 files name the build folder, so the
+  builder's home directory. An image to publish wants a neutral build folder.
+
+## 2026-12-31 — Settings kept on the box, file sharing with the SSH login, back up now
+
+- **Settings** (ADR-0010, "Kept through updates"): at each start the store is put in order (`tern-core/src/prefs/tidy.rs`,
+  `tern-host/src/start.rs`): renamed lines moved, lines this version doesn't use or whose value it can't take removed,
+  what only the image had (keys, defaults, media sources) kept as the box's own. An older Tern never prunes a newer one's
+  (`settings.version`). `settings.conf` is 0600. A restore goes the same way, and a backup now has the keys. Run on a copy
+  of a real box's settings: all lines kept with their values, six adopted, a generic image after it changes nothing.
+- **File sharing** (ADR-0025): LibreELEC's Samba let any guest on the LAN read and write `/storage/.config` and
+  `/storage/.update`. It stays on, for `root` with SSH's password alone, held by smbd's command line; `tern-ssh` sets both
+  passwords at once. A password changed before this version has to be set once more: Settings, the wizard and the phone's
+  page say so, and warn of the default password with SSH off too. Found on the way: the phone's page dropped a new
+  password when SSH was set to Off; it is set now.
+- **Backup:** "Back up now" and "Restore a backup" (a list, day and time) in Settings › System. The weekly backup no longer
+  runs beside a file that began while it waited for the store.
+- Checks: every crate's tests, `tern-ssh` 608, a real smbd and smbclient in a container 343. Not on a box yet: the first
+  start after the update, smbd's aarch64 build, Windows and macOS clients. An existing build folder needs `make
+  clean-package PKG=samba` once (done here).

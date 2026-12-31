@@ -13,7 +13,8 @@
 use std::time::Duration;
 
 use tern_api::setup::{
-    PasswordProblem, SecretText, SetupId, SshError, SshPassword, SshStatus, check_ssh_password,
+    PasswordProblem, SecretText, SetupId, SshError, SshPassword, SshSharing, SshStatus,
+    check_ssh_password,
 };
 
 use crate::keyboard::{self, Keyboard, Press, Step};
@@ -21,12 +22,19 @@ use crate::keyboard::{self, Keyboard, Press, Step};
 /// What SSH is, in the wizard and on its row.
 pub const ABOUT: &str = "SSH lets a computer on your network control this box. Most people \
                          don't need it.";
-/// The question once SSH is on.
-pub const CHANGE_ASK: &str = "SSH's login is root / tern, which anyone can look up. Change the \
-                              password? (strongly recommended)";
-/// The warning while SSH is on with the image's password (Settings, the wizard's summary).
+/// The question after SSH's choice, while something opens with the image's password.
+pub const CHANGE_ASK: &str = "SSH and the box's shared folders open with root / tern, which \
+                              anyone can look up. Change the password? (strongly recommended)";
+/// The warning while SSH or the shared folders open with the image's password (Settings, the
+/// wizard's summary).
 pub const WARN: &str = "Anyone on your network can log in with Tern's default password. \
                         Change it.";
+/// While the shared folders open for nobody (`SshSharing::PasswordNeeded`).
+pub const SHARING_CLOSED: &str = "Shared folders stay closed until you set the password again. \
+                                  It can be the same one.";
+/// The line under the password's row.
+pub const PASSWORD_NOTE: &str = "The login is root, for SSH and for the box's shared folders. \
+                                 Tern's default password is tern, which anyone can look up.";
 /// Settings' place for SSH: in Network, after WireGuard.
 pub const SECTION: &str = crate::settings::words::NETWORK;
 pub const CATEGORY: &str = "SSH";
@@ -99,9 +107,14 @@ impl SshView {
         })
     }
 
-    /// Whether to warn: on with the image's password.
+    /// Whether to warn: something opens with the image's password.
     pub fn warn(&self) -> bool {
         self.status.is_some_and(|s| s.warn())
+    }
+
+    /// Whether the shared folders wait for the password to be set once more.
+    pub fn sharing_closed(&self) -> bool {
+        (self.status).is_some_and(|s| s.sharing == SshSharing::PasswordNeeded)
     }
 }
 
@@ -278,6 +291,7 @@ mod tests {
         let on = SshStatus {
             on: true,
             password: SshPassword::Default,
+            sharing: SshSharing::Ready,
         };
         assert_eq!(v.answered(SetupId(3), &Ok(on)), None);
         assert!(v.warn());

@@ -179,6 +179,15 @@ const CACHE_PREFERRED: &str = "cache.preferred";
 const CACHE_HDR: &str = "cache.hdr";
 const CACHE_AUDIO: &str = "cache.audio";
 const CACHE_CHANNELS: &str = "cache.channels";
+/// Every line of the cache.
+pub(super) const CACHE: [&str; 6] = [
+    CACHE_SINK,
+    CACHE_MODES,
+    CACHE_PREFERRED,
+    CACHE_HDR,
+    CACHE_AUDIO,
+    CACHE_CHANNELS,
+];
 
 impl Detected {
     /// Writes the detection into `store` as the cache. Returns whether anything changed.

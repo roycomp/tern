@@ -2123,7 +2123,7 @@ fn wireguard_s_words_are_whole_on_the_rows_and_on_the_phone_s_screen() {
 #[test]
 fn the_wizard_never_draws_a_password_and_the_summary_warns_while_the_default_stands() {
     use tern_api::input::Key as K;
-    use tern_api::setup::{SetupEvent, SetupId, SshPassword, SshStatus};
+    use tern_api::setup::{SetupEvent, SetupId, SshPassword, SshSharing, SshStatus};
     let f = fonts();
     let mut h = home(4);
     h.open_wizard(false);
@@ -2157,6 +2157,7 @@ fn the_wizard_never_draws_a_password_and_the_summary_warns_while_the_default_sta
             status: Ok(SshStatus {
                 on: true,
                 password: SshPassword::Default,
+                sharing: SshSharing::Ready,
             }),
         },
         NOW,

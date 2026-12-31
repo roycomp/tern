@@ -1,0 +1,8 @@
+[Unit]
+Description=Tern: watch root's password for file sharing's login
+
+[Path]
+PathChanged=/storage/.cache/shadow
+
+[Install]
+WantedBy=multi-user.target

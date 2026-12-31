@@ -23,7 +23,9 @@ mounts itself.
 2. **The image's seed.** `TERN_MEDIA_MOUNT` now writes `/usr/share/tern-shell/sources.conf`
    (same format, names from the last path component as before) instead of units. The
    effective list is the user's file when it exists (even empty), else the seed. The first
-   change made in Settings writes the whole effective list to the user's file.
+   change made in Settings writes the whole effective list to the user's file. Since 2026-12-31
+   `tern-shell` writes it at its first start with a seed, line for line as it is, so that a
+   later image without those sources takes none away; nothing is mounted anew for it.
 3. **A root helper, `tern-sources`** (package `tern-sources`, like `tern-timezone`): a oneshot
    service at boot and whenever `tern-sources.conf`/`.secrets` change (a `.path` unit). It
    validates the list, writes `storage-network-<name>.mount` / `.automount` into

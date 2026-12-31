@@ -185,6 +185,7 @@ impl Rig {
             next: now,
             held: None,
             reads: None,
+            made: None,
         };
         let mut rig = Rig {
             keeper,
@@ -248,7 +249,8 @@ impl Rig {
 
     fn list(&mut self) -> Listed {
         self.told();
-        self.keeper.answer(&BackupRequest::List { id: BackupId(9) });
+        self.keeper
+            .answer(&BackupRequest::List { id: BackupId(9) }, Instant::now());
         match self.told().pop() {
             Some(BackupEvent::Listed {
                 id: BackupId(9),
@@ -266,11 +268,12 @@ impl Rig {
 
     fn restore(&mut self, at: i64, parts: &[Part]) -> Result<Restored, BackupError> {
         self.told();
-        self.keeper.answer(&BackupRequest::Restore {
+        let request = BackupRequest::Restore {
             id: BackupId(3),
             backup: BackupAt(at as u64),
             parts: parts.to_vec(),
-        });
+        };
+        self.keeper.answer(&request, Instant::now());
         match self.told().pop() {
             Some(BackupEvent::Restored {
                 id: BackupId(3),
@@ -282,10 +285,11 @@ impl Rig {
 
     fn looks(&mut self, at: i64) -> Result<Marks, BackupError> {
         self.told();
-        self.keeper.answer(&BackupRequest::Look {
+        let request = BackupRequest::Look {
             id: BackupId(4),
             backup: BackupAt(at as u64),
-        });
+        };
+        self.keeper.answer(&request, Instant::now());
         match self.told().pop() {
             Some(BackupEvent::Looked {
                 id: BackupId(4),
@@ -293,6 +297,28 @@ impl Rig {
             }) => marks,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// One asked for at `asked`: its answer, and whether a UI was told that the list changed.
+    fn make_at(&mut self, asked: Instant) -> (Result<BackupAt, BackupError>, bool) {
+        self.told();
+        let request = BackupRequest::Make { id: BackupId(5) };
+        self.keeper.answer(&request, asked);
+        let mut told = self.told();
+        match told.pop() {
+            Some(BackupEvent::Made {
+                id: BackupId(5),
+                made,
+            }) => {
+                assert!(told.len() < 2 && told.iter().all(|e| *e == BackupEvent::Changed));
+                (made, !told.is_empty())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn make(&mut self) -> (Result<BackupAt, BackupError>, bool) {
+        self.make_at(Instant::now())
     }
 
     fn file(&self, at: i64) -> PathBuf {
@@ -358,6 +384,128 @@ fn one_a_week_and_the_last_two_stay() {
     assert_eq!(r.order(), [NOW + 2 * WEEK + 5, NOW + WEEK]);
     assert!(r.dir.join("notes.txt").exists());
     no_secret(&format!("{listed:?}"));
+}
+
+#[test]
+fn one_asked_for_is_made_however_old_the_newest_is() {
+    let Some(mut r) = Rig::new(line!()) else {
+        return;
+    };
+    let ok = |at: i64| (Ok(BackupAt(at as u64)), true);
+    r.look();
+    // a minute old: both stay
+    r.at(NOW + 60);
+    assert_eq!(r.make(), ok(NOW + 60));
+    assert_eq!(r.kept(), [NOW, NOW + 60]);
+    // within the same second it has a name of its own, and the oldest goes
+    assert_eq!(r.make(), ok(NOW + 61));
+    assert_eq!(r.kept(), [NOW + 60, NOW + 61]);
+    assert_eq!(r.order(), [NOW + 61, NOW + 60]);
+    let states: Vec<PartState> = r.list().kept[0].parts.iter().map(|p| p.1).collect();
+    assert!(!states.contains(&PartState::Damaged) && !states.contains(&PartState::Empty));
+    // the weekly one is due a week after the newest, whichever was made how
+    r.at(NOW + 61 + WEEK - 1);
+    assert_eq!(r.look(), [NOW + 60, NOW + 61]);
+    r.at(NOW + 61 + WEEK);
+    assert_eq!(r.look(), [NOW + 61, NOW + 61 + WEEK]);
+    // and the first one of a box may be one asked for
+    for at in r.kept() {
+        std::fs::remove_file(r.file(at)).expect("removed");
+    }
+    assert_eq!(r.make(), ok(NOW + 61 + WEEK));
+    assert_eq!(r.look(), [NOW + 61 + WEEK]);
+    let said = SAID.lock().unwrap_or_else(|p| p.into_inner()).join("\n");
+    assert!(said.contains("backup: asked for, made in "));
+    no_secret("");
+}
+
+#[test]
+fn one_asked_for_and_refused_leaves_the_others_as_they_were() {
+    let Some(mut r) = Rig::new(line!()) else {
+        return;
+    };
+    r.look();
+    r.at(NOW + 60);
+    assert!(r.make().0.is_ok());
+    let kept = |r: &Rig| {
+        let mut files: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(&r.dir)
+            .expect("the folder")
+            .map(|e| e.expect("read").path())
+            .map(|p| (p.clone(), std::fs::read(p).expect("read")))
+            .collect();
+        files.sort();
+        files
+    };
+    let was = kept(&r);
+    r.at(NOW + 3 * DAY);
+    let hold = |r: &Rig, playing, scanning| {
+        let hold = r.keeper.library.as_ref().expect("a library");
+        hold.set_busy(playing, scanning);
+    };
+    for (playing, scanning, why) in [
+        (true, false, BackupError::Busy),
+        (true, true, BackupError::Busy),
+        (false, true, BackupError::Scanning),
+    ] {
+        hold(&r, playing, scanning);
+        assert_eq!(r.make(), (Err(why), false));
+    }
+    hold(&r, false, false);
+    // asked for as the last one was being made
+    let before = Instant::now();
+    r.keeper.made = Some(before + Duration::from_nanos(1));
+    assert_eq!(r.make_at(before), (Err(BackupError::Busy), false));
+    // the clock is behind the newest backup
+    r.at(NOW - DAY);
+    assert_eq!(r.make(), (Err(BackupError::NoClock), false));
+    r.at(NOW + 3 * DAY);
+    assert_eq!(r.list().held, None);
+    // it can't be written: said as the weekly one's is, told once
+    let in_the_way = PathBuf::from(format!("{}.tmp", r.file(NOW + 3 * DAY).display()));
+    std::fs::create_dir_all(in_the_way.join("deep")).expect("made");
+    let failed = Err(BackupError::Held(Held::Failed));
+    assert_eq!(r.make(), (failed, true));
+    assert_eq!(r.make(), (failed, false));
+    assert_eq!(r.list().held, Some(Held::Failed));
+    std::fs::remove_dir_all(&in_the_way).expect("removed");
+    // the marks lost
+    let marked = r.states();
+    for i in 0..FILES.len() {
+        r.mark(i, State::default());
+    }
+    let lost = Err(BackupError::Held(Held::NoMarks));
+    assert_eq!(r.make(), (lost, true));
+    assert_eq!(r.list().held, Some(Held::NoMarks));
+    // none is due, so none is held back at the next look
+    r.look();
+    assert_eq!(r.list().held, None);
+    // a scan asked for, not begun yet
+    let library = r.keeper.library.as_ref().expect("a library");
+    library.restored(true);
+    assert_eq!(r.make(), (Err(BackupError::Scanning), false));
+    assert!(kept(&r) == was, "nothing written or removed");
+    // the database damaged, though that scan never runs
+    let sound = std::fs::read(r.scratch.db()).expect("read");
+    put(&r.scratch.db(), &[41; 9000]);
+    let damaged = Err(BackupError::Held(Held::StoreDamaged));
+    assert_eq!(r.make(), (damaged, true));
+    put(&r.scratch.db(), &sound);
+    // the program ends
+    r.keeper.library = Some(Hold::alone(&r.scratch.db(), Arc::new(|_| {})));
+    for (i, state) in marked.into_iter().enumerate() {
+        r.mark(i, state);
+    }
+    r.keeper.stop.store(true, Ordering::SeqCst);
+    assert_eq!(r.make(), (Err(BackupError::Busy), false));
+    r.keeper.stop.store(false, Ordering::SeqCst);
+    assert!(kept(&r) == was, "nothing written or removed");
+    // no library in this run
+    let library = r.keeper.library.take();
+    assert_eq!(r.make(), (Err(BackupError::Store), false));
+    r.keeper.library = library;
+    // and with nothing in its way any more: what was held back is over
+    assert_eq!(r.make(), (Ok(BackupAt((NOW + 3 * DAY) as u64)), true));
+    assert_eq!(r.list().held, None);
 }
 
 #[test]
@@ -780,6 +928,41 @@ fn a_look_asked_for_makes_the_one_that_is_due_at_once() {
         }
         assert_eq!(made(), 1);
     }
+}
+
+/// The box about to sleep as one asked for is made: the look is answered after it, and makes
+/// no second one.
+#[test]
+fn a_look_behind_one_asked_for_is_answered_too() {
+    let Some(mut r) = Rig::new(line!()) else {
+        return;
+    };
+    let looped = r.looped.clone();
+    let b = Backups::start(
+        BackupsConfig {
+            first_look: Duration::from_secs(3600),
+            ..r.keeper.cfg
+        },
+        r.keeper.library.take(),
+        None,
+        r.keeper.post.clone(),
+    )
+    .expect("a thread");
+    b.ask(BackupRequest::Make { id: BackupId(1) })
+        .expect("asked");
+    assert!(b.look_now());
+    let end = Instant::now() + Duration::from_secs(10);
+    while looped.looked.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < end, "an answer");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let told = std::mem::take(&mut *looped.told.lock().expect("told"));
+    let made = BackupEvent::Made {
+        id: BackupId(1),
+        made: Ok(BackupAt(NOW as u64)),
+    };
+    assert_eq!(told, [BackupEvent::Changed, made]);
+    assert_eq!(std::fs::read_dir(&r.dir).map_or(0, Iterator::count), 1);
 }
 
 #[test]

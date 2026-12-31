@@ -62,6 +62,23 @@ fn a_backup_is_named_by_its_day_where_the_box_is() {
         "28 December 2026"
     );
     assert!(!day_words(BackupAt(u64::MAX), &[], None).is_empty());
+    // in the list to choose from the time is always said, on the row never
+    let today = |now: u64, tz: &str| Today::at(now as i64, Arc::new(Zone::of_rule(tz)));
+    for (now, tz, date, time) in [
+        (AT + DAY, "UTC0", "28 December", "28 December at 03:00"),
+        (AT + DAY, "EST5", "27 December", "27 December at 22:00"),
+        (
+            AT + 30 * DAY,
+            "CET-1",
+            "28 December 2026",
+            "28 December 2026 at 04:00",
+        ),
+    ] {
+        let today = today(now, tz);
+        assert_eq!(date_words(BackupAt(AT), Some(&today)), date);
+        assert_eq!(day_time(BackupAt(AT), Some(&today)), time);
+    }
+    assert_eq!(day_time(BackupAt(AT), None), "28 December 2026 at 03:00");
 }
 
 #[test]

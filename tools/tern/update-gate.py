@@ -52,6 +52,7 @@ PRIVATE_FILES = {
     "usr/cache/shadow": {0o000, 0o600},  # root's hash; seeded into /storage/.cache at first boot
     "usr/share/tern-shell/keys.conf": {0o600},  # a personal image's library keys
     "usr/share/tern-ssh/default-password": {0o600},  # Tern's public default password
+    "usr/share/tern-ssh/default-nt-hash": {0o600},  # the build's password, for file sharing
 }
 # Set-id files that are meant to be: path -> mode
 SETID_FILES = {

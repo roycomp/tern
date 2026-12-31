@@ -19,7 +19,7 @@
 use tern_api::settings::{SettingsEvent, SettingsId, SettingsRequest, Snapshot, changes};
 use tern_core::mode::{ModeKey, UiModeOutcome};
 use tern_core::prefs::{
-    Applies, Detected, INTERFACE_TIME_ZONE, NETWORK_WAIT_AT_BOOT, Prefs, Refusal,
+    Applies, Detected, INTERFACE_TIME_ZONE, NETWORK_WAIT_AT_BOOT, Prefs, Refusal, Tidied,
 };
 use tern_core::settings::Settings;
 use tern_core::store::Store;
@@ -153,13 +153,14 @@ impl Keeper {
     /// A backup's settings in place of today's (docs/decisions/0023-weekly-backup.md;
     /// `Prefs::restored`), all of them or none: `apply` is given the time zone and the network
     /// wait they leave, first, and its refusal is the restore's. Told as a change of the
-    /// core's; and whether some of it is taken at the next start only.
+    /// core's; and whether some of it is taken at the next start only, and what was done to put
+    /// it in order, for the journal.
     pub(crate) fn restore(
         &mut self,
         backup: Store,
         apply: &mut dyn FnMut(OnTheBox<'_>) -> Result<(), Refusal>,
-    ) -> Result<(Outcome, bool), Refusal> {
-        let next = self.prefs.restored(backup);
+    ) -> Result<(Outcome, bool, Tidied), Refusal> {
+        let (next, tidied) = self.prefs.restored(backup);
         apply(OnTheBox::TimeZone(&next.time_zone()))?;
         if let Err(refusal) = apply(OnTheBox::NetworkWait(next.network_wait_at_boot())) {
             // as it was; one that can't be put back shows at the next look at the zone
@@ -178,7 +179,7 @@ impl Keeper {
         let stored = next.store() != self.prefs.store();
         self.prefs = next;
         let ui_mode = self.ui_mode_changed();
-        Ok((self.changed(stored, ui_mode, None), later))
+        Ok((self.changed(stored, ui_mode, None), later, tidied))
     }
 
     /// A TV was found (at each connection): the Auto groups follow it, the store's cache of

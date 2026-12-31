@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tern_api::setup::{PasswordProblem, SetupEvent, SshError, SshPassword, SshStatus};
+use tern_api::setup::{PasswordProblem, SetupEvent, SshError, SshPassword, SshSharing, SshStatus};
 
 use crate::helper::{self, NotAsked, NotRun, Worker};
 
@@ -169,6 +169,8 @@ fn said(err: &str, secret: Option<&[u8]>) -> String {
 pub(crate) fn parse_status(out: &str) -> Option<SshStatus> {
     let mut on = None;
     let mut password = None;
+    // an image without file sharing says nothing of it
+    let mut sharing = SshSharing::None;
     for line in out.lines() {
         match line.trim() {
             "ssh=on" => on = Some(true),
@@ -176,12 +178,15 @@ pub(crate) fn parse_status(out: &str) -> Option<SshStatus> {
             "password=default" => password = Some(SshPassword::Default),
             "password=changed" => password = Some(SshPassword::Changed),
             "password=unknown" => password = Some(SshPassword::Unknown),
+            "sharing=ready" => sharing = SshSharing::Ready,
+            "sharing=password-needed" => sharing = SshSharing::PasswordNeeded,
             _ => {}
         }
     }
     Some(SshStatus {
         on: on?,
         password: password?,
+        sharing,
     })
 }
 

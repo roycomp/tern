@@ -685,8 +685,9 @@ impl Wizard {
                 }
                 self.waiting = None;
                 match (wait, status) {
-                    (Wait::Switch(on), Ok(s)) => {
-                        let next = if on && s.password != SshPassword::Changed {
+                    (Wait::Switch(_), Ok(s)) => {
+                        // with SSH off too: the shared folders open with the same password
+                        let next = if s.opens() && s.password != SshPassword::Changed {
                             Step::SshChange
                         } else {
                             Step::Summary

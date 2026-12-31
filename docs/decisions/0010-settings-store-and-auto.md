@@ -29,14 +29,39 @@ variable wins and the page shows the setting as fixed by configuration. Test-onl
 
 ### The store
 
-Plain `key=value` text, one setting a line, comments and unknown keys kept, so a newer or
-older program reads it and a person can read it. Bad lines are skipped with one warning; a
+Plain `key=value` text, one setting a line, comments kept, so a newer or older program reads
+it and a person can read it (unknown keys: "Kept through updates", below). Bad lines are skipped with one warning; a
 damaged file falls back to the defaults, never stops the program. It is written whole and
 atomically (a temporary file, `fsync`, `rename`, the directory's `fsync`), by one function at
 one fixed path on the box's own card, which refuses anything under `/storage/network`: the
 rule that Tern never writes to a network share stands, and the write guard allows exactly
 this one module. The write happens on a thread of its own, latest text wins, so the main loop
 never waits on the card.
+
+### Kept through updates
+
+Added 2026-12-31, asked for by the user: what the box is set to is on the box, apart from the
+system and the files an update replaces. At each start, in this order, and written once if it
+changed:
+
+1. **Renamed** settings get their new name (a table in `tern-core`'s `prefs/tidy.rs`).
+2. **Pruned:** lines this version doesn't use, and values a setting can never take, are removed;
+   the default counts, as it did while they were there. A value isn't judged by the TV or
+   anything else that is there at the time.
+3. **Kept from the image:** the image's defaults, keys and media sources are starting values. What
+   the box has no value of its own for is written into its store (the sources into its own
+   list), and from then on the box's counts, whatever a later image has or lacks. "Reset to
+   default" takes the line out, so the image's value is kept again at the next start.
+
+A new box is still one without settings and sources of its own: that is decided first, and the
+image's sources are kept only once the answer is on the card.
+
+**An older Tern** on a box after a newer one leaves what it doesn't know. The store says which set
+of settings it was last put in order by (`settings.version`, a number that grows with each change
+to the settings; a test asks for it), and a store of a higher number isn't pruned. Not the
+build's date: an older commit built today would be the newer one by it.
+
+The store holds the keys now, so it is root's alone (`0600`).
 
 ### Auto groups
 

@@ -2592,19 +2592,23 @@ fn a_restored_store_is_the_backup_s_but_for_the_box_s_own() {
     let prefs =
         |text: &str| Prefs::new(Settings::default(), &|_| None, Store::new(), store(text)).0;
     let then = prefs(
-        "# by hand\naudio.dts=on\nsetup.done=on\ncache.sink=old\nsome.future=1\nlibrary.tmdb_key=k\n",
+        "# by hand\naudio.auto=off\naudio.dts=on\nsetup.done=on\ncache.sink=old\nsome.old=1\n\
+         library.tmdb_key=k\n",
     );
     let kept = then.store_to_back_up();
     assert_eq!(
         kept.to_text(),
-        "# by hand\naudio.dts=on\nsome.future=1\nlibrary.tmdb_key=k\n"
+        format!(
+            "# by hand\naudio.auto=off\naudio.dts=on\nlibrary.tmdb_key=k\n{VERSION_KEY}={VERSION}\n"
+        )
     );
     let now = prefs("audio.dts=off\naudio.ac3=off\nsetup.done=off\ncache.sink=new\ncache.hdr=pq\n");
     // one written by hand can't say what the box is either
     let mut backup = kept.clone();
     backup.set("setup.done", "on");
     backup.set("cache.audio", "ac3");
-    let after = now.restored(backup);
+    let (after, done) = now.restored(backup);
+    assert_eq!(done, Tidied::default());
     assert_eq!(
         after.store_text(),
         format!(
@@ -2618,8 +2622,9 @@ fn a_restored_store_is_the_backup_s_but_for_the_box_s_own() {
     assert_eq!(after.store().get("audio.ac3"), None, "its default");
     // detect.rs's names are all of the box
     assert!(
-        ["cache.modes", "cache.channels", SETUP_DONE]
+        detect::CACHE
             .into_iter()
+            .chain([SETUP_DONE])
             .all(of_the_box)
     );
     assert!(!of_the_box("video.auto"));

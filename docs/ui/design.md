@@ -1079,25 +1079,42 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   button, "Runs the first-start setup again: from your phone or on the TV". OK opens
   the wizard; Back from its Welcome returns to Settings. The box stays set up meanwhile
   (`setup.done`), so left early it doesn't come back at the next start (the user, 2026-12-31).
-- **Backup** (System, category Backup, after Setup; ADR-0023, `crate::backup`; 2026-12-31): a
-  row per weekly backup kept, the newest first, "Restore from 28 December" (its day where the
-  box is; the year when it isn't this one's, the time when both are of one day), or an inactive
-  "No backup yet"; under them in the warm red why no new one was made, when the core holds it
-  back. OK on one puts its parts in the rows' place under its name as the pane's title, Back or
-  Left return: a switch a part, all off at first ("Not in this backup" and "Can't be read" are
-  dimmed), then **Restore**, dimmed until one is on, which needs OK twice. The line under the
-  watched marks says what restoring them does now (how many titles go back, how many added since
-  keep theirs, how many are no longer in the library). How it went is said as a message wherever
-  Home is by then, for 8 s or longer by its length; a message too long for one line takes up to
-  four, growing up from its place (down, over the video). After a repair of the library's
-  database that lost marks its message also says that a backup has them, when one does.
+- **Backup** (System, category Backup, after Setup; ADR-0023, `crate::backup`; 2026-12-31): two
+  rows, and under them in the warm red why no new backup was made, when the core holds it back.
+  - **Back up now** (the user, 2026-12-31): OK asks for one at once, no second OK. Until the core
+    answers it says "Backing up…", dimmed, and OK does nothing. At its right the day of the
+    newest ("Last: 28 December", the year when it isn't this one's), nothing with none. Its line:
+    Tern also makes one by itself once a week and keeps two, and with that many kept which one
+    this replaces. How it went is a message wherever Home is by then: "Backup saved.",
+    or why not (what is playing, the library being updated, the time not known, or what holds
+    the weekly one back).
+  - **Restore a backup** (the user, 2026-12-31: a selector, in place of a row a backup), "2 kept"
+    at its right: OK opens the list a choice has, under the row's name, with one backup too: the
+    newest first and focused, each by its day and time ("28 December at 03:00"), so two of a day
+    are told apart. Back or Left close it. A list that changes meanwhile keeps the focus on its
+    backup, the lens there at once; when that one went, on the one next to it; with none left it
+    closes. With none kept, the list on its way or not to be read, the row is dimmed and says so
+    at its right ("No backup yet"), and OK opens nothing.
+
+  OK on a backup in the list puts its parts in the rows' place under its day as the pane's title
+  ("Restore from 28 December", the time only when both are of one day), Back or Left return to
+  "Restore a backup": a switch a part, all off at first ("Not in this backup" and "Can't be
+  read" are dimmed), then **Restore**, dimmed until one is on, which needs OK twice. The line
+  under the watched marks says what restoring them does now (how many titles go back, how many
+  added since keep theirs, how many are no longer in the library). How it went is said as a
+  message wherever Home is by then, for 8 s or longer by its length; a message too long for one
+  line takes up to four, growing up from its place (down, over the video). After a repair of the
+  library's database that lost marks its message also says that a backup has them, when one does.
 - **SSH** (Network, category SSH, after WireGuard; LibreELEC's "Enable SSH" and "SSH
   Password" rows, which it replaces, left the catalogue, its "Disable SSH Password" stays
   among LibreELEC: Services' inactive rows): **SSH**, a switch (`SetupRequest::SshSwitch`;
   "Turning on…" while asked, "Checking…" before the core's first answer), its line "SSH
   lets a computer on your network control this box. Most people don't need it."; while it
-  is on with the image's password a warning line in the warm red, "Anyone on your network
-  can log in with Tern's default password. Change it."; then **Change SSH password** (its
+  is on or the box has shared folders (ADR-0025: they open with the same login), with the
+  image's password, a warning line in the warm red, "Anyone on your network can log in with
+  Tern's default password. Change it."; another while the folders open for nobody
+  (`SshSharing::PasswordNeeded`), "Shared folders stay closed until you set the password again.
+  It can be the same one."; then **Change SSH password** (its
   value "Tern's default", "Changed" or "Unknown"): OK opens the keyboard (a source's
   layout, masked, no character ever in the clear), the password typed twice, the first
   checked as the helper checks it (`check_ssh_password`: "Too short: at least 8
@@ -1191,7 +1208,8 @@ first start it does nothing; opened from Settings it returns there). The steps:
    box. Most people don't need it." and "SSH is on now." (or off), **Off** (focused) or
    **On**. While the core answers, "A moment…" and the buttons dimmed; a refusal is said in
    the warm red at the pane's foot and the step stays.
-6. On, with the password not changed: **SSH's password**, "SSH's login is root / tern, which
+6. With the password not changed, and SSH on or shared folders on the box (ADR-0025):
+   **The box's password**, "SSH and the box's shared folders open with root / tern, which
    anyone can look up. Change the password? (strongly recommended)", **Change password
    (recommended)** (focused, "Typed twice on the on-screen keyboard") or **Keep the
    default** ("root / tern: anyone on your network could log in"). Keeping it is allowed,
@@ -1201,8 +1219,8 @@ first start it does nothing; opened from Settings it returns there). The steps:
    afresh and says why.
 8. **Ready**: what is set and what was skipped, a line each (label grey, value white when set,
    grey when skipped: "None yet: Settings > Media sources", "Not set: Explore and the pictures
-   need it", "Off (optional)", "On, with Tern's default password"); while SSH is on with the
-   default password the warning line in the warm red and where to change it ("Settings >
+   need it", "Off (optional)", "On, with Tern's default password"); while SSH or the
+   shared folders open with the default password the warning line in the warm red and where to change it ("Settings >
    Network > Change SSH password"); **Finish** (`SetupRequest::Finish`): the wizard closes on
    the core's answer and "Tern is set up" shows for a moment.
 

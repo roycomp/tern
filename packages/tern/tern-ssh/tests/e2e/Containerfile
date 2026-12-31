@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+# What run.sh runs e2e.py in: Samba's server and client (Arch, close to the box's version),
+# busybox for the box's shell and cryptpw, and openssl for root's hashes.
+FROM docker.io/library/archlinux:latest
+RUN pacman -Syu --noconfirm --needed samba smbclient python busybox openssl util-linux \
+ && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*

@@ -56,7 +56,8 @@ To update an installed box, copy the `.tar` into its `/storage/.update/` and reb
 developer's helper `tools/tern/pi.sh update <file.tar>` does that over SSH.
 
 SSH can be turned on or off in the first-boot wizard. Its default login is `root` / `tern`:
-change the password (the wizard offers to) if SSH stays on.
+change the password (the wizard offers to). The box's file shares take the same login and no
+guests, whether SSH is on or off.
 
 ## Documentation
 

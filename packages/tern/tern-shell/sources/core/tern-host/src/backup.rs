@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The weekly backup and its restore in parts (docs/decisions/0023-weekly-backup.md;
+//! The weekly backup, one made on asking, and the restore in parts
+//! (docs/decisions/0023-weekly-backup.md;
 //! `tern_api::backup` is what a UI sees of it), on a thread of their own, `backups`: the box's
 //! card can hold a read or a write for many seconds, and nothing on the screen waits for this
 //! one. The loop gives it the UI's requests ([`Backups::ask`]) and hands on its answers
@@ -30,6 +31,10 @@
 //! those of which nothing reads first. What a power cut left half written goes at the next
 //! look.
 //!
+//! **On asking** ([`Keeper::make_asked`]): the same one by the same rules, but for the newest's
+//! age. One asked for while another is being made is refused, not made after it: two in a row
+//! would leave nothing of the weeks before.
+//!
 //! **A restore** goes part by part in [`Part::ALL`]'s order, each whole or not at all by the
 //! means of who keeps it: a transaction for the marks and one for the choices, the settings'
 //! and the sources' keepers on the loop ([`Call`]), WireGuard's helper. All the parts asked for
@@ -57,7 +62,7 @@ use tern_library::store::Library;
 use tern_library::store::backup::{Counts, titles_marked};
 use tern_library::store::repair::Health;
 
-use crate::library::{Hold, WallClock};
+use crate::library::{Busy, Hold, WallClock};
 use crate::sources::{OwnSources, SourcesConfig};
 use crate::ssh::Wiped;
 use crate::threads;
@@ -158,7 +163,8 @@ pub(crate) enum Reply {
 
 /// What the thread does next.
 enum Job {
-    Ask(BackupRequest),
+    /// And when it was asked.
+    Ask(BackupRequest, Instant),
     /// [`Backups::look_now`].
     Look,
 }
@@ -207,6 +213,7 @@ impl Backups {
             stop: stop.clone(),
             held: None,
             reads: None,
+            made: None,
         };
         let thread = threads::spawn("backups", move || keeper.run(&rx))?;
         Ok(Backups {
@@ -221,13 +228,13 @@ impl Backups {
         let Some(jobs) = &self.jobs else {
             return Err(request.refused(BackupError::Unavailable));
         };
-        let (job, error) = match jobs.try_send(Job::Ask(request)) {
+        let (job, error) = match jobs.try_send(Job::Ask(request, Instant::now())) {
             Ok(()) => return Ok(()),
             Err(TrySendError::Full(job)) => (job, BackupError::Backlog),
             Err(TrySendError::Disconnected(job)) => (job, BackupError::Unavailable),
         };
         match job {
-            Job::Ask(r) => Err(r.refused(error)),
+            Job::Ask(r, _) => Err(r.refused(error)),
             Job::Look => Ok(()),
         }
     }
@@ -288,6 +295,8 @@ struct Keeper {
     held: Option<Held>,
     /// The backup of this week, once it was seen to read.
     reads: Option<u64>,
+    /// When the last one of this run was done.
+    made: Option<Instant>,
 }
 
 fn open(file: &Kept) -> Opened {
@@ -321,7 +330,7 @@ impl Keeper {
         loop {
             match jobs.recv_timeout(self.next.saturating_duration_since(Instant::now())) {
                 Ok(_) if self.stopping() => return,
-                Ok(Job::Ask(request)) => self.answer(&request),
+                Ok(Job::Ask(request, asked)) => self.answer(&request, asked),
                 Ok(Job::Look) => {
                     self.look_and_plan();
                     (self.post)(BackupNote::Looked);
@@ -445,22 +454,29 @@ impl Keeper {
             Ok(due) => due,
             Err(e) => {
                 log!("backup: the folder can't be read: {}", e.kind());
-                self.hold(Some(Held::Failed));
+                self.hold_due(Held::Failed);
                 return self.cfg.try_again;
             }
         };
-        if !due || !self.library.as_ref().is_some_and(Hold::quiet) {
+        if !due {
+            // (one asked for was held back, and the weekly one isn't)
+            self.hold(None);
+            return every;
+        }
+        let busy = |k: &Keeper| k.library.as_ref().is_none_or(|l| l.busy().is_some());
+        if busy(self) {
             return every;
         }
         let mut lib = match self.store() {
             Ok(lib) => lib,
             Err(_) if self.stopping() => return every,
             Err(held) => {
-                self.hold(Some(held));
+                self.hold_due(held);
                 return self.cfg.try_again;
             }
         };
-        if !self.clock_is_set(&mut lib) {
+        // (again: a file may have begun while the store was waited for)
+        if !self.clock_is_set(&mut lib) || busy(self) {
             return every;
         }
         let began = Instant::now();
@@ -469,27 +485,87 @@ impl Keeper {
             return every;
         }
         match made {
-            Ok(said) => {
+            Ok((_, said)) => {
                 log!("backup: made in {} ms: {said}", began.elapsed().as_millis());
-                self.held = None;
-                self.tell(BackupEvent::Changed);
+                self.is_made();
                 every
             }
             Err(held) => {
-                self.hold(Some(held));
+                self.hold_due(held);
                 self.cfg.try_again
             }
         }
     }
 
-    fn hold(&mut self, held: Option<Held>) {
-        if self.held != held {
-            if let Some(why) = held {
-                log!("backup: one is due but held back ({why:?}); those kept stay");
-            }
+    /// One asked for ([`BackupRequest::Make`]) at `asked`, however old the newest is; said once
+    /// in the journal, made or not.
+    fn make_asked(&mut self, asked: Instant) -> Result<BackupAt, BackupError> {
+        let began = Instant::now();
+        let made = self.make_now(asked);
+        match &made {
+            Ok((_, said)) => log!(
+                "backup: asked for, made in {} ms: {said}",
+                began.elapsed().as_millis()
+            ),
+            Err(why) => log!("backup: asked for, none made ({why:?}); those kept stay"),
+        }
+        made.map(|(at, _)| at)
+    }
+
+    fn make_now(&mut self, asked: Instant) -> Result<(BackupAt, String), BackupError> {
+        if self.made.is_some_and(|made| asked < made) {
+            // the weekly one was being made as it was asked for
+            return Err(BackupError::Busy);
+        }
+        if self.library.is_none() {
+            return Err(BackupError::Store);
+        }
+        // (first: a scan asked for of a store that can't be opened never runs)
+        let mut lib = self.store().map_err(|held| self.not_made(held))?;
+        match self.library.as_ref().and_then(Hold::busy) {
+            Some(Busy::Playing) => return Err(BackupError::Busy),
+            Some(Busy::Scanning) => return Err(BackupError::Scanning),
+            None => {}
+        }
+        if !self.clock_is_set(&mut lib) {
+            return Err(BackupError::NoClock);
+        }
+        let made = self.make(&mut lib).map_err(|held| self.not_made(held))?;
+        self.is_made();
+        Ok(made)
+    }
+
+    /// Why one asked for isn't made: held back as one that is due is, or the program ends.
+    fn not_made(&mut self, held: Held) -> BackupError {
+        if self.stopping() {
+            return BackupError::Busy;
+        }
+        self.hold(Some(held));
+        BackupError::Held(held)
+    }
+
+    /// One is on the card and reads.
+    fn is_made(&mut self) {
+        self.made = Some(Instant::now());
+        self.held = None;
+        self.tell(BackupEvent::Changed);
+    }
+
+    /// One is due and held back.
+    fn hold_due(&mut self, why: Held) {
+        if self.hold(Some(why)) {
+            log!("backup: one is due but held back ({why:?}); those kept stay");
+        }
+    }
+
+    /// Whether that is news.
+    fn hold(&mut self, held: Option<Held>) -> bool {
+        let news = self.held != held;
+        if news {
             self.held = held;
             self.tell(BackupEvent::Changed);
         }
+        news
     }
 
     /// Whether the newest is a week old, or as far ahead of the clock, or there is none. One of
@@ -549,8 +625,8 @@ impl Keeper {
         known.is_none_or(|k| now >= k - 60)
     }
 
-    /// What a backup made now has in it, said in numbers; or why there is none.
-    fn make(&mut self, lib: &mut Library) -> Result<String, Held> {
+    /// The backup made now, and what it has in it, said in numbers; or why there is none.
+    fn make(&mut self, lib: &mut Library) -> Result<(BackupAt, String), Held> {
         let damaged = |e: &tern_library::store::Error| match e.damage() {
             true => Held::StoreDamaged,
             false => {
@@ -632,11 +708,12 @@ impl Keeper {
             PartState::Ready { entries } => format!("{p:?} {entries}"),
             PartState::Empty | PartState::Damaged => format!("{p:?} none"),
         });
-        Ok(format!(
+        let said = format!(
             "{} ({} bytes)",
             said.collect::<Vec<_>>().join(", "),
             bytes.0.len()
-        ))
+        );
+        Ok((BackupAt(at), said))
     }
 
     /// The backup `new` is on the card and reads: of the others, the newest [`KEEP`] less one
@@ -694,7 +771,7 @@ impl Keeper {
 
     // --- a UI's requests ---
 
-    fn answer(&mut self, request: &BackupRequest) {
+    fn answer(&mut self, request: &BackupRequest, asked: Instant) {
         let event = match request {
             BackupRequest::List { id } => BackupEvent::Listed {
                 id: *id,
@@ -707,6 +784,10 @@ impl Keeper {
             BackupRequest::Restore { id, backup, parts } => BackupEvent::Restored {
                 id: *id,
                 done: self.restore(*backup, parts),
+            },
+            BackupRequest::Make { id } => BackupEvent::Made {
+                id: *id,
+                made: self.make_asked(asked),
             },
         };
         self.tell(event);

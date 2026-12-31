@@ -198,6 +198,8 @@ pub(crate) enum Hold {
     Store,
     /// A backup is being restored.
     Restore,
+    /// A backup a UI asked for is being made.
+    Backup,
     /// The phone's setup page is open.
     Setup,
     /// Settings aren't on the card yet.
@@ -214,6 +216,7 @@ impl Hold {
             Hold::File => "a file is open",
             Hold::Store => "the library's store is checked or repaired",
             Hold::Restore => "a backup is being restored",
+            Hold::Backup => "a backup that was asked for is being made",
             Hold::Setup => "the phone's setup page is open",
             Hold::Settings => "the settings aren't saved yet",
             Hold::Ending => "the box or the program is ending",

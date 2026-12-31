@@ -43,12 +43,17 @@ defaults there, and Tern's generated options refuse it.
   the environment's `TERN_*` only `TERN_UI`, `TERN_AUDIT` and `TERN_AUDIT_BEFORE` count; a
   `~/.libreelec/options`, which LibreELEC reads after Tern's, stops the build. The names end
   in `-generic` (`…-home-generic.img.gz`). In it `/usr/share/tern-shell/` has no `keys.conf`,
-  `defaults.conf` or `sources.conf`. Don't install its `.tar` on a box that was set up by a
-  personal image: what that box has only from the image (a key, a share) is gone with it.
+  `defaults.conf` or `sources.conf`. Its `.tar` can go on a box that was set up by a personal
+  image: the box keeps that image's values as its own. Only not on one that hasn't started yet
+  with a version that does so (2026-12-31 on): what it has from its image alone (a key, a share)
+  would be gone.
 - **Personal images** (private settings preset): put them in the gitignored
   `build-options` at the repository root, never in git or the knowledge base. The build
   reads it in place (see [Options](#options)). An image built with one contains it, so it is
-  for its owner only. A change takes effect at the next `make image`.
+  for its owner only. A change takes effect at the next `make image`. The settings, keys and
+  shares are **starting values**: a box keeps them as its own at its first start with them
+  ([Settings](../tern-shell/architecture.md#settings)), and a later image's others don't replace
+  them: change them on the box, or reset the setting there.
   - `TERN_MEDIA_MOUNT="nfs://host/path smb://host/share/path …"`: the test media
     shares, one or more, separated by spaces: the image's seed of media sources (see
     [Test media](#test-media-milestone-0)).
@@ -60,7 +65,7 @@ defaults there, and Tern's generated options refuse it.
     in the image), with the line `player.audio_language=<value>`
     ([settings layers](../tern-shell/architecture.md#settings)); unset, no file, and the
     program has no preference. It is a default, not a fixed value: the Settings page
-    still changes it (the user's store is the layer above), whereas `TERN_AUDIO_LANG` in a
+    still changes it (the box's store is the layer above), whereas `TERN_AUDIO_LANG` in a
     box's `/storage/.config/tern-shell.conf` fixes it. No systemd drop-in is written. Like
     the shares, it is written at install (`post_install`), so it shows in an image, not in
     `install_pkg/`.
@@ -515,8 +520,9 @@ With no settings screen yet, the image is for development:
   called directly, one command per run, not through a file and a `.path` unit, because the
   new password must arrive on standard input and never sit in a file or on a command line.
   The interface is in the header of `/usr/bin/tern-ssh`:
-  - `tern-ssh status`: prints `ssh=on|off` then `password=default|changed` (exit 0; the
-    second line is `password=unknown` and the exit code 1 when the shadow file has no
+  - `tern-ssh status`: prints `ssh=on|off`, `password=default|changed` and, where the image
+    has the file server, `sharing=ready|password-needed` ([File sharing](#file-sharing)) (exit
+    0; the second line is `password=unknown` and the exit code 1 when the shadow file has no
     root entry, or the image has no default-password file). `on` means
     `/storage/.cache/services/sshd.conf` exists. `default` means root's hash is the one of
     Tern's public default password (`/usr/share/tern-ssh/default-password`, mode 0600) made
@@ -531,7 +537,8 @@ With no settings screen yet, the image is for development:
     `tern-sshd-defaults.service` honours) and stop it. Print `ok`; exit 1 on failure.
   - `tern-ssh set-password`: the new password on standard input only, one line (8 to 128
     bytes, no control character, no newline but the last); only its salted hash goes into
-    root's line of `/storage/.cache/shadow` (renamed over the file, mode 000). Prints `ok`;
+    root's line of `/storage/.cache/shadow` (renamed over the file, mode 000), and file
+    sharing's hash is set in the same step. Prints `ok`;
     exit 3 with `tern-ssh: refused: too-short|too-long|bad-character` on stderr and
     nothing changed. Exit 2 is a wrong command line.
   - busybox in this build has `cryptpw` (SHA-512) and `passwd` but not `chpasswd`
@@ -563,9 +570,44 @@ With no settings screen yet, the image is for development:
   `/storage/.cache/tern-sources/created`; when a source is removed, that folder is removed too,
   but only if it is on the record, nothing is mounted there and it is empty (a folder Tern
   didn't make, or one with anything in it, stays).
-- Wi-Fi, Bluetooth and the Samba server are built as in LibreELEC, with no screen to set them
-  up. The Samba server is on unless switched off, with its `Videos` share at
-  `/storage/videos`.
+- Wi-Fi and Bluetooth are built as in LibreELEC, with no screen to set them up.
+
+## File sharing
+
+LibreELEC's Samba server is on unless switched off (`/storage/.cache/services/samba.disabled`),
+with **SSH's login and no other**
+([ADR-0025](../decisions/0025-file-sharing-with-the-ssh-login.md)): user `root`, the password
+SSH takes (`tern` until changed). Nothing is open to a guest, the list of shares included, and
+that holds whether SSH is on or off.
+
+- **Shares:** `Update` (`/storage/.update`), `Videos` (`/storage/videos`), `Configfiles`
+  (`/storage/.config`, which holds the keys), `Logfiles`, `Backup`, and one for each USB drive.
+  All writable. The names are announced over mDNS, WSD and NetBIOS as before.
+- **On the wire:** SMB2 or later, signing required, encryption where the client can. A client
+  that only speaks SMB1, or that only connects as a guest, can't connect.
+- **How it is held:** `tern-ssh` installs a drop-in for `smbd.service` whose `--option`s
+  override every `smb.conf`, per share too. LibreELEC's `samba-config` still writes guest
+  shares (its `SAMBA_SECURE="false"`, in every box's `/storage/.cache/services/samba.conf`); it
+  has no effect, nor do `SAMBA_USERNAME` and `SAMBA_PASSWORD`, nor `SAMBA_MINPROTOCOL="SMB1"`.
+- **An owner's own `/storage/.config/samba.conf`** (LibreELEC's way; start from
+  `samba.conf.sample`) still decides which shares there are, their names, paths and whether
+  they are read-only. It can't open one to guests, change the login or weaken the wire settings.
+- **The password** is set for both at once by Tern's change (Settings, the phone's page, the
+  wizard: `tern-ssh set-password`). File sharing keeps its own hash (the NT hash) in
+  `/storage/.cache/tern-ssh/smbpasswd`. **Nobody can log in to the shares** (`tern-ssh status`:
+  `sharing=password-needed`) on a box whose password was changed before file sharing had one,
+  or by hand with `passwd` over SSH, until it is set once with Tern's change; after `passwd`,
+  `tern-samba-login.path` closes the shares by itself. An updated box still on `tern` needs
+  nothing.
+- **A private `ROOT_PASSWORD`:** file sharing takes it on a freshly flashed box (the image
+  carries its NT hash, mode 0600) and keeps it over updates; a box from before needs it set
+  once.
+- **Tern's `smb.conf`** is `distributions/Tern/packages/samba/config/smb.conf`, in place of
+  LibreELEC's. After changing it, `make clean-package PKG=samba`: the build doesn't notice a
+  distribution's package files by itself. The same once in a build directory from before it.
+- Tests: `python3 -I -B packages/tern/tern-ssh/tests/test_tern_ssh.py`, and
+  `packages/tern/tern-ssh/tests/e2e/run.sh` (a real `smbd` and `smbclient` in a rootless
+  podman container).
 
 ## Test media (milestone 0)
 
@@ -573,7 +615,7 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
 
 | Path | What | How it gets there |
 |---|---|---|
-| `/storage/videos` | files on the SD card | `scp`, or the Samba share `Videos` |
+| `/storage/videos` | files on the SD card | `scp`, or the [file share](#file-sharing) `Videos` |
 | `/var/media/<label>` (also `/media`) | USB drives | udevil mounts each one as it is plugged in |
 | `/storage/network/<name>` | network shares, one folder each | the media sources: `/storage/.config/tern-sources.conf`, else the image's seed (`TERN_MEDIA_MOUNT` at build time) |
 
@@ -759,7 +801,7 @@ works: *Select file* → the `.img.gz`.
 ## Update an installed Tern
 
 Copy the `.tar` (or the `.img.gz`) into `/storage/.update/` on the Pi (over SSH/`scp`, or the
-Samba `Update` share if the Samba server is on), then reboot. The initramfs applies it.
+[file share](#file-sharing) `Update`), then reboot. The initramfs applies it.
 From this machine, `TERN_HOST=<address> tools/tern/pi.sh update target/<image>.tar` does both
 (root with Tern's default password; `pi.sh ssh '<command>'` runs a command there), **behind the
 pre-install gate** ([ADR-0019](../decisions/0019-update-gate.md)):
@@ -770,7 +812,7 @@ pre-install gate** ([ADR-0019](../decisions/0019-update-gate.md)):
   nothing there. `pi.sh update` runs it and copies only if every check passes. The checks
   (`tools/tern/update-gate.py`): tar sha256, KERNEL/SYSTEM md5; SYSTEM readable; permissions
   (no owner-only file outside the allow-list `usr/cache/shadow`, `usr/share/tern-shell/keys.conf`,
-  `usr/share/tern-ssh/default-password`; dirs and `/usr/bin`, `/usr/lib`, `/etc` readable and
+  `usr/share/tern-ssh/default-password` and `default-nt-hash`; dirs and `/usr/bin`, `/usr/lib`, `/etc` readable and
   runnable; set-id only busybox and dbus's helper); the 61 paths and units of boot, SSH, connman,
   dbus and `tern-shell`; every ELF's libraries; sshd's config, host-key path, root's hash,
   users and groups; Tern, `RPi5.aarch64`; against the running system: nothing removed or

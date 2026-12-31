@@ -75,6 +75,8 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
      phone, or the TV's keyboard).
    - While SSH is on with the default password, Settings › Network shows a warning line
      and the action to change it; the wizard's summary says so too.
+   - Since 2026-12-31 (ADR-0025) the box's shared folders open with the same login, SSH on or
+     off: the change is offered, and the warning shown, with SSH off too.
    - The user and default stay root / tern (`ROOT_PASSWORD`); the image's SSH default stays
      as it is until the wizard's choice.
    - Applied by a root helper, `tern-ssh` (package `tern-ssh`, like `tern-timezone` and

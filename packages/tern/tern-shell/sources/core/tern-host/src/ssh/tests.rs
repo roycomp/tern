@@ -28,6 +28,7 @@ impl Default for FakeState {
             status: SshStatus {
                 on: true,
                 password: SshPassword::Default,
+                sharing: SshSharing::Ready,
             },
             fail: None,
             fail_password: None,
@@ -79,9 +80,18 @@ fn the_helper_s_output_and_refusals_are_read() {
         parse_status("ssh=on\npassword=default\n"),
         Some(SshStatus {
             on: true,
-            password: SshPassword::Default
+            password: SshPassword::Default,
+            sharing: SshSharing::None
         })
     );
+    for (line, sharing) in [
+        ("sharing=ready", SshSharing::Ready),
+        ("sharing=password-needed", SshSharing::PasswordNeeded),
+        ("sharing=later", SshSharing::None),
+    ] {
+        let out = format!("ssh=on\npassword=changed\n{line}\n");
+        assert_eq!(parse_status(&out).map(|s| s.sharing), Some(sharing));
+    }
     assert_eq!(
         parse_status("ssh=off\npassword=unknown\n").map(|s| s.password),
         Some(SshPassword::Unknown)
@@ -165,7 +175,7 @@ fn the_box_s_helper_is_run_by_its_verbs_and_exit_codes() {
         line!(),
         r#"dir=${0%/*}
 case "$1" in
-status) echo ssh=on; echo password=default ;;
+status) echo ssh=on; echo password=default; echo sharing=ready ;;
 enable) echo ok ;;
 disable) echo "tern-ssh: systemctl failed" >&2; exit 1 ;;
 set-password)
@@ -181,7 +191,8 @@ esac"#,
         h.status(),
         Ok(SshStatus {
             on: true,
-            password: SshPassword::Default
+            password: SshPassword::Default,
+            sharing: SshSharing::Ready
         })
     );
     assert_eq!(h.switch(true), Ok(()));
@@ -205,12 +216,16 @@ fn a_status_that_can_t_tell_is_unknown_not_a_failure() {
     if !std::path::Path::new("/bin/sh").exists() {
         return;
     }
-    let s = Script::new(line!(), "echo ssh=off; echo password=unknown; exit 1");
+    let s = Script::new(
+        line!(),
+        "echo ssh=off; echo password=unknown; echo sharing=password-needed; exit 1",
+    );
     assert_eq!(
         s.helper().status(),
         Ok(SshStatus {
             on: false,
-            password: SshPassword::Unknown
+            password: SshPassword::Unknown,
+            sharing: SshSharing::PasswordNeeded
         })
     );
     let s = Script::new(line!(), "echo ssh=on; exit 1");
@@ -258,14 +273,16 @@ fn a_password_is_checked_before_the_helper_and_the_worker_answers_each_request()
                 id: SetupId(1),
                 status: Ok(SshStatus {
                     on: true,
-                    password: SshPassword::Changed
+                    password: SshPassword::Changed,
+                    sharing: SshSharing::Ready
                 })
             },
             SetupEvent::Ssh {
                 id: SetupId(2),
                 status: Ok(SshStatus {
                     on: false,
-                    password: SshPassword::Changed
+                    password: SshPassword::Changed,
+                    sharing: SshSharing::Ready
                 })
             },
         ]

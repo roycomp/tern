@@ -1154,8 +1154,9 @@ impl Server {
         })
     }
 
-    /// SSH on or off, and root's password when one is given (typed twice). The password is
-    /// set first, and SSH switched on only once it is: a password that fails leaves SSH as it
+    /// SSH on or off, and root's password when one is given (typed twice), with SSH off too:
+    /// the shared folders open with it (docs/decisions/0025-file-sharing-with-the-ssh-login.md).
+    /// The password is set first, and SSH switched on only once it is: a password that fails leaves SSH as it
     /// was (never on with the old one because of this form).
     fn ssh(&mut self, form: &Form) -> SectionResult {
         let refused = |e| SectionResult::Refused(SectionRefusal::Ssh(e));
@@ -1164,7 +1165,7 @@ impl Server {
         };
         let on = form.get("ssh") == Some("on");
         let password = form.get("password").unwrap_or("");
-        if on && !password.is_empty() {
+        if !password.is_empty() {
             if !same_bytes(
                 password.as_bytes(),
                 form.get("password2").unwrap_or("").as_bytes(),
@@ -1175,7 +1176,7 @@ impl Server {
                 return refused(SshError::Refused(p));
             }
         }
-        if on && !password.is_empty() {
+        if !password.is_empty() {
             let secret = Wiped::from_str(password);
             if let Err(e) = gate.set_password(&secret) {
                 return refused(e);

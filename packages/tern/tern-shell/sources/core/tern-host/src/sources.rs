@@ -8,7 +8,8 @@
 //! what the system says.
 //!
 //! - **The list** ([`CONF`]; else the image's seed, [`SEED`], when the box has no list of its
-//!   own, even an empty one): INI, a `[name]` section per source with `type=nfs|smb`,
+//!   own, even an empty one; the program's first start with a seed keeps it as the box's own,
+//!   [`SourcesConfig::adopt`]): INI, a `[name]` section per source with `type=nfs|smb`,
 //!   `host=`, `path=` and SMB's optional `user=`; a value the rest of the line, trimmed;
 //!   blank lines and lines starting with `#` or `;` are comments. Read as the helper reads it
 //!   ([`Ini::parse`]). The first change writes the whole effective list as the box's own;
@@ -138,6 +139,22 @@ impl SourcesConfig {
             had = now;
         }
         Err("the media sources change all the time".into())
+    }
+
+    /// A box that still goes by the image's list gets it as its own, as the first change on it
+    /// would write it: a later image has another, or none. The sources, their folders and their
+    /// mounts are the same (`tern-sources` finds nothing changed). A list of the box's own stays
+    /// as it is, an empty one too. A write that fails is in the journal, and the next start
+    /// tries again.
+    pub(crate) fn adopt(&self) {
+        let (list, from_image) = match self.effective() {
+            Ok(effective) => effective,
+            Err(why) => return log!("sources: {why}"),
+        };
+        let named = list.blocks.iter().filter(|b| b.name.is_some()).count();
+        if from_image && named > 0 && write_list(&self.conf, &list.to_text()).is_ok() {
+            log!("sources: {named} of the image's kept as the box's own list");
+        }
     }
 
     pub(crate) fn on_the_box() -> SourcesConfig {
@@ -769,10 +786,7 @@ impl SourcesKeeper {
     }
 
     fn write_list(&self, text: &str) -> Result<(), SourcesError> {
-        store::save_with_mode(&self.cfg.conf, text.as_bytes(), CONF_MODE).map_err(|e| {
-            log!("sources: writing the list failed: {e}");
-            SourcesError::Failed(e.to_string())
-        })
+        write_list(&self.cfg.conf, text)
     }
 
     fn write_secrets(&self, text: &str) -> Result<(), SourcesError> {
@@ -781,6 +795,13 @@ impl SourcesKeeper {
             SourcesError::Failed(e.to_string())
         })
     }
+}
+
+fn write_list(conf: &Path, text: &str) -> Result<(), SourcesError> {
+    store::save_with_mode(conf, text.as_bytes(), CONF_MODE).map_err(|e| {
+        log!("sources: writing the list failed: {e}");
+        SourcesError::Failed(e.to_string())
+    })
 }
 
 fn fail(why: String) -> SourcesError {

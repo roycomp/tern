@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Home and the weekly backups (docs/decisions/0023-weekly-backup.md): what Settings' Backup
+//! Home and the backups (docs/decisions/0023-weekly-backup.md): what Settings' Backup
 //! asks of the core as time goes on, and the core's news handed to it (`crate::backup`).
 
 use std::time::Duration;
@@ -22,8 +22,8 @@ impl Home {
         asks.into_iter().map(Action::Backup).collect()
     }
 
-    /// The core's news of the backups: whether what shows changed. How a restore went is said
-    /// wherever Home is.
+    /// The core's news of the backups: whether what shows changed. How a backup asked for, or a
+    /// restore, went is said wherever Home is.
     pub fn on_backup(&mut self, e: &BackupEvent, now: Duration) -> bool {
         let live = self.frost_now();
         let (changed, said) = self.settings.backup_answered(e, now, live);

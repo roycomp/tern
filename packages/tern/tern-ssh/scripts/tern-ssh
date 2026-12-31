@@ -3,13 +3,19 @@
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 #
 # tern-ssh: switches SSH on or off and changes root's password, for the program (ADR-0017,
-# point 4). Run as root (tern-shell does); busybox sh, so the new password only ever lives
-# in a shell variable, in the shell's own printf (a builtin: no process, no command line)
-# and on busybox's cryptpw's standard input.
+# point 4); the file shares open with the same login (ADR-0025). Run as root (tern-shell
+# does); busybox sh, so the new password only ever lives in a shell variable, in the shell's
+# own printf (a builtin: no process, no command line) and on the standard input of
+# busybox's cryptpw and Samba's smbpasswd.
 #
-#   tern-ssh status        stdout, two lines, in this order, then exit 0:
+#   tern-ssh status        stdout, these lines, in this order, then exit 0:
 #                              ssh=on|off
 #                              password=default|changed|unknown
+#                              sharing=ready|password-needed    (only where the image has
+#                                                               Samba's smbd)
+#                          sharing=ready when file sharing knows root's password as it is
+#                          now (below), else password-needed: nobody can log in to the
+#                          shares until a password is set with set-password.
 #                          ssh=on when /storage/.cache/services/sshd.conf exists (what
 #                          LibreELEC's sshd.service starts on), else off. password=default
 #                          when root's hash in /storage/.cache/shadow is the hash of the
@@ -37,15 +43,34 @@
 #   tern-ssh set-password  reads the new password from the standard input only: the
 #                          password, then at most one newline, then end of input. Never
 #                          from the command line or the environment; it is never printed,
-#                          logged or stored (only its salted SHA-512 hash, in the shadow
-#                          file's root line, replaced whole through a file renamed over
-#                          it after a sync, mode 000 as LibreELEC keeps it). A running
-#                          sshd needs no restart. Prints "ok". Exit 0.
+#                          logged or stored (only its hashes: the salted SHA-512 one in
+#                          the shadow file's root line, replaced whole through a file
+#                          renamed over it after a sync, mode 000 as LibreELEC keeps it,
+#                          and the file shares' one, below). Sets SSH's and file
+#                          sharing's: when the second can't be made or kept, neither
+#                          changes; when the shadow file then can't be written, the shares
+#                          refuse everyone until a password is set. A running sshd or
+#                          smbd needs no restart; who is connected stays. Prints "ok".
+#                          Exit 0.
 #                          Refused with nothing changed (exit 3, one line on stderr,
 #                          "tern-ssh: refused: " and the reason): too-short (fewer than 8
 #                          bytes), too-long (more than 128 bytes), bad-character (a
 #                          control character, a tab or a carriage return included, or a
 #                          newline anywhere but the end).
+#   tern-ssh samba-sync    for the units (smbd.service before it starts, and
+#                          tern-samba-login.path when the shadow file changes): writes the
+#                          passdb smbd reads. No output. Exit 0; 1 on failure, the passdb
+#                          then absent.
+#
+# File sharing's password: Samba can't check a crypt hash and needs its own (the NT hash,
+# unsalted, as good as the password to an SMB client). It is kept in
+# /storage/.cache/tern-ssh/smbpasswd (mode 0600, in no share), in Samba's smbpasswd format,
+# after a comment with the root hash it was made beside. smbd reads
+# /run/tern-ssh/smbpasswd, which holds the account only while root's hash is still that one
+# (a password changed with passwd over SSH, or before this file sharing had one, is not
+# known), or is the build's own password, whose NT hash the image carries in
+# /usr/share/tern-ssh/default-nt-hash (mode 0600): root's hash is then the public default's
+# (password=default) or the one in the image's own /usr/cache/shadow (a fresh flash).
 #
 # Exit codes: 0 done; 1 failed (a file or command failed, or password=unknown; a line on
 # stderr says what, never the password); 2 unknown command or arguments; 3 password
@@ -69,6 +94,12 @@ SERVICES=$ROOT/storage/.cache/services
 SHADOW=$ROOT/storage/.cache/shadow
 DEFAULT_CONF=$ROOT/usr/share/services/sshd.conf
 DEFAULT_PASSWORD=$ROOT/usr/share/tern-ssh/default-password
+DEFAULT_NT=$ROOT/usr/share/tern-ssh/default-nt-hash
+IMAGE_SHADOW=$ROOT/usr/cache/shadow
+SMBD=$ROOT/usr/sbin/smbd
+SMB_RECORD=$ROOT/storage/.cache/tern-ssh/smbpasswd
+SMB_RUN=$ROOT/run/tern-ssh
+SMB_PASSDB=$SMB_RUN/smbpasswd
 
 MIN=8
 MAX=128
@@ -142,10 +173,126 @@ password_state() {
   if [ "$again" = "$hash" ]; then echo default; else echo changed; fi
 }
 
+# one at a time: the record and the passdb are read and written together
+smb_lock() {
+  mkdir -p "$SMB_RUN" || fail "cannot create $SMB_RUN"
+  exec 9>"$SMB_RUN/lock" || fail "cannot write $SMB_RUN/lock"
+  flock 9 || fail "cannot lock $SMB_RUN/lock"
+}
+
+# the record's two lines into $beside and $kept, both empty without one
+smb_record() {
+  beside=
+  kept=
+  [ -r "$SMB_RECORD" ] || return 0
+  {
+    IFS= read -r beside
+    IFS= read -r kept
+  } <"$SMB_RECORD"
+}
+
+# the smbpasswd line file sharing logs in with while root's hash is $1; fails when nobody
+# knows that password
+smb_account() {
+  case $1 in
+  '$'*) ;;
+  *) return 1 ;;
+  esac
+  # made beside this very hash
+  smb_record
+  if [ "$beside" = "# root:$1" ]; then
+    case $kept in
+    root:*)
+      printf '%s\n' "$kept"
+      return 0
+      ;;
+    esac
+  fi
+  # or the build's own password, whose NT hash the image has
+  [ -r "$DEFAULT_NT" ] || return 1
+  [ "$(password_state)" = default ] || [ "$(root_hash "$IMAGE_SHADOW")" = "$1" ] ||
+    return 1
+  nt=
+  IFS= read -r nt <"$DEFAULT_NT" || [ -n "$nt" ] || return 1
+  # LCT is when the password was set: 0 would ask for a new one at the next login
+  printf 'root:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:%s:[U          ]:LCT-00000001:\n' "$nt"
+}
+
+# the smbpasswd line for the password $1, made by Samba's own tool against a passdb of its
+# own in memory
+smb_make() {
+  work=$SMB_RUN/new
+  rm -rf "$work"
+  mkdir "$work" || return 1
+  {
+    echo '[global]'
+    echo "  passdb backend = smbpasswd:$work/smbpasswd"
+    echo "  private dir = $work"
+    echo "  lock directory = $work"
+    echo "  state directory = $work"
+    echo "  cache directory = $work"
+    echo "  pid directory = $work"
+    echo "  ncalrpc dir = $work"
+  } >"$work/smb.conf"
+  printf '%s\n%s\n' "$1" "$1" |
+    smbpasswd -c "$work/smb.conf" -s -a root >/dev/null 2>&1
+  made=
+  if [ -f "$work/smbpasswd" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case $line in
+      root:*) made=$line ;;
+      esac
+    done <"$work/smbpasswd"
+  fi
+  rm -rf "$work"
+  [ -n "$made" ] && printf '%s\n' "$made"
+}
+
+# the account $2 kept beside root's hash $1; written only when it differs
+smb_keep() {
+  smb_record
+  if [ "$beside" = "# root:$1" ] && [ "$kept" = "$2" ]; then
+    return 0
+  fi
+  mkdir -p "${SMB_RECORD%/*}" &&
+    printf '# root:%s\n%s\n' "$1" "$2" >"$SMB_RECORD.tern-new" &&
+    sync &&
+    mv "$SMB_RECORD.tern-new" "$SMB_RECORD"
+}
+
+# the passdb smbd reads (smb_lock held): the account $1, or nobody when empty
+smb_passdb() {
+  printf '%s\n' "$1" >"$SMB_PASSDB.tern-new" && mv "$SMB_PASSDB.tern-new" "$SMB_PASSDB"
+}
+
+# the passdb as root's password is now (smb_lock held): closed until it is known
+smb_publish() {
+  rm -f "$SMB_PASSDB" || return 1
+  now=$(root_hash "$SHADOW") || now=
+  account=$(smb_account "$now") || account=
+  if [ -n "$account" ]; then
+    smb_keep "$now" "$account" || return 1
+  fi
+  smb_passdb "$account"
+}
+
+cmd_samba_sync() {
+  [ -x "$SMBD" ] || return 0
+  smb_lock
+  smb_publish || fail "cannot write file sharing's passdb"
+}
+
 cmd_status() {
   echo "ssh=$(ssh_state)"
   state=$(password_state)
   echo "password=$state"
+  if [ -x "$SMBD" ]; then
+    if smb_account "$(root_hash "$SHADOW")" >/dev/null; then
+      echo sharing=ready
+    else
+      echo sharing=password-needed
+    fi
+  fi
   [ "$state" != unknown ]
 }
 
@@ -193,7 +340,6 @@ cmd_set_password() {
 
   [ -f "$SHADOW" ] || fail "no shadow file"
   hash=$(printf '%s\n' "$pw" | cryptpw -m sha512 2>/dev/null)
-  pw=
   case $hash in
   '$6$'*) ;;
   *) fail "could not hash the password" ;;
@@ -201,6 +347,14 @@ cmd_set_password() {
   case $hash in
   *[!A-Za-z0-9./\$]*) fail "unexpected hash" ;;
   esac
+  # file sharing's too, made before anything is changed
+  shared=
+  if [ -x "$SMBD" ]; then
+    smb_lock
+    shared=$(smb_make "$pw") ||
+      fail "file sharing's password could not be made; nothing changed"
+  fi
+  pw=
 
   tmp=$SHADOW.tern-new
   found=
@@ -222,16 +376,28 @@ cmd_set_password() {
     rm -f "$tmp"
     fail "cannot protect the shadow file"
   }
+  # file sharing's first: if it can't be kept, neither changes; if the shadow file then
+  # can't be replaced, the record isn't beside root's hash and the shares refuse everyone
+  if [ -n "$shared" ]; then
+    smb_keep "$hash" "$shared" || {
+      rm -f "$tmp"
+      fail "file sharing's password could not be kept; nothing changed"
+    }
+  fi
   sync
   mv "$tmp" "$SHADOW" || {
     rm -f "$tmp"
     fail "cannot replace the shadow file"
   }
+  if [ -n "$shared" ]; then
+    smb_passdb "$shared" ||
+      echo "tern-ssh: file sharing takes the new password at the next restart" >&2
+  fi
   echo ok
 }
 
 usage() {
-  echo "usage: tern-ssh status|enable|disable|set-password (password on stdin)" >&2
+  echo "usage: tern-ssh status|enable|disable|set-password (password on stdin)|samba-sync" >&2
   exit 2
 }
 
@@ -241,5 +407,6 @@ status) cmd_status ;;
 enable) cmd_enable ;;
 disable) cmd_disable ;;
 set-password) cmd_set_password ;;
+samba-sync) cmd_samba_sync ;;
 *) usage ;;
 esac

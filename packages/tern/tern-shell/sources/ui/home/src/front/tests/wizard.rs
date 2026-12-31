@@ -8,7 +8,8 @@
 use std::time::Duration;
 
 use tern_api::setup::{
-    EndReason, SESSION_FOR, Section, SectionResult, SetupRequest, SshPassword, SshStatus,
+    EndReason, SESSION_FOR, Section, SectionResult, SetupRequest, SshPassword, SshSharing,
+    SshStatus,
 };
 
 use super::*;
@@ -361,7 +362,8 @@ fn settings_ssh_rows_warn_switch_and_change_the_password() {
         r.front.home.settings.ssh.status,
         Some(SshStatus {
             on: false,
-            password: SshPassword::Changed
+            password: SshPassword::Changed,
+            sharing: SshSharing::Ready
         })
     );
     // a helper that fails: said, the state kept

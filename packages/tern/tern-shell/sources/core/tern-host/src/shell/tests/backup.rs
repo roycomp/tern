@@ -41,6 +41,10 @@ struct TheBox {
 
 impl TheBox {
     fn new(line: u32) -> Option<TheBox> {
+        TheBox::with(line, Options::default())
+    }
+
+    fn with(line: u32, options: Options) -> Option<TheBox> {
         if no_sqlite() {
             return None;
         }
@@ -57,6 +61,9 @@ impl TheBox {
         let mut store = tern_core::store::Store::new();
         store.set("library.opensubtitles_key", "planted-key");
         store.set("ui.glass_frost", "30");
+        // (as after a start)
+        let version = tern_core::prefs::VERSION.to_string();
+        store.set(tern_core::prefs::VERSION_KEY, &version);
         store.set("setup.done", "on");
         let clock = Arc::new(AtomicI64::new(0));
         let mut r = Rig::new(Options {
@@ -65,7 +72,7 @@ impl TheBox {
             sources: Some(sources),
             wireguard: Some(WireGuardGate::new(Box::new(vpn.clone()))),
             store,
-            ..Options::default()
+            ..options
         });
         r.ready();
         r.until("the first scan", |r| {
@@ -116,7 +123,8 @@ impl TheBox {
             CoreEvent::Backup(b) => match b {
                 BackupEvent::Listed { id: i, .. }
                 | BackupEvent::Looked { id: i, .. }
-                | BackupEvent::Restored { id: i, .. } => (*i == id).then(|| b.clone()),
+                | BackupEvent::Restored { id: i, .. }
+                | BackupEvent::Made { id: i, .. } => (*i == id).then(|| b.clone()),
                 BackupEvent::Changed => None,
             },
             _ => None,
@@ -293,6 +301,125 @@ fn a_restore_waits_for_no_film_and_no_backup_is_made_beside_one() {
     assert!(b.restore(NOW, &[Part::Watched]).is_ok(), "over: free again");
 }
 
+impl TheBox {
+    /// The answers to the requests to make one whose ids are `ids`, in the order they came.
+    fn makes(&self, ids: std::ops::Range<u64>) -> Vec<(u64, Result<BackupAt, BackupError>)> {
+        let told = self.told().into_iter();
+        told.filter_map(|e| match e {
+            BackupEvent::Made { id, made } if ids.contains(&id.0) => Some((id.0, made)),
+            _ => None,
+        })
+        .collect()
+    }
+}
+
+fn make(id: u64) -> Request {
+    BackupRequest::Make { id: BackupId(id) }.into()
+}
+
+#[test]
+fn two_asked_for_at_once_give_one_backup_and_the_sleep_waits_for_it() {
+    let (asked, slept) = (Arc::new(AtomicU32::new(0)), Duration::ZERO);
+    let system = asked.clone();
+    let sleep = crate::sleep::SleepConfig {
+        suspend: Box::new(move || {
+            system.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+        slept: Box::new(move || slept),
+        count: Box::new(|| Some(0)),
+        failures: Box::new(crate::sleep::Failures::default),
+        ssh: Box::new(|| false),
+        shares: Box::new(Vec::new),
+    };
+    let with = Options {
+        cec: Some(0x1000),
+        sleep: Some(sleep),
+        ..Options::default()
+    };
+    let Some(mut b) = TheBox::with(line!(), with) else {
+        return;
+    };
+    b.made(NOW);
+    b.clock.store(NOW + 60, Ordering::SeqCst);
+    // while a film is open, though it is paused
+    let session = b.r.play(0);
+    b.r.ask(PlaybackRequest::Pause { session });
+    b.r.until("the pause", |r| r.state() == PlayerState::Paused);
+    assert_eq!(
+        b.ask(|id| BackupRequest::Make { id }),
+        BackupEvent::Made {
+            id: BackupId(b.ids),
+            made: Err(BackupError::Busy)
+        }
+    );
+    b.r.ask(PlaybackRequest::Stop { session });
+    b.r.until("its end", |r| r.shell.sessions.current_open().is_none());
+
+    let kernel = b.r.cec.clone().expect("an adapter");
+    kernel.lock().expect("the adapter").bus(&[0x0f, 0x36]);
+    b.r.turn();
+    b.r.wait(crate::sleep::AFTER - Duration::from_millis(1));
+    // the thread needs the settings of the loop, so it isn't done within the pass
+    let core = b.r.ui.core();
+    core.ask(make(500));
+    core.ask(make(501));
+    core.ask(LibraryRequest::RepairStore.into());
+    b.r.wait(Duration::from_millis(1));
+    assert!(b.r.shell.backup_job.is_some());
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "it is waited for");
+    b.r.until("both answers", |r| {
+        let events = r.core_events().into_iter();
+        let made = |e: &CoreEvent| {
+            matches!(e, CoreEvent::Backup(BackupEvent::Made { id, .. }) if id.0 >= 500)
+        };
+        events.filter(made).count() == 2
+    });
+    assert_eq!(
+        b.makes(500..502),
+        [
+            (501, Err(BackupError::Busy)),
+            (500, Ok(BackupAt(NOW as u64 + 60)))
+        ]
+    );
+    assert!(b.r.core_events().iter().any(|e| matches!(
+        e,
+        CoreEvent::Library(LibraryEvent::Refused {
+            request: LibraryRequest::RepairStore,
+            refusal: LibraryError::Busy,
+        })
+    )));
+    match b.ask(|id| BackupRequest::List { id }) {
+        BackupEvent::Listed { backups: Ok(l), .. } => {
+            let at: Vec<u64> = l.kept.iter().map(|k| k.at.0).collect();
+            assert_eq!(at, [NOW as u64 + 60, NOW as u64], "the older one stays");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    // then it sleeps, once the look for the weekly one is over
+    b.r.wait(crate::sleep::LOOK_AGAIN);
+    b.r.until("the sleep", |_| asked.load(Ordering::SeqCst) == 1);
+    no_secret(&format!("{:?}", b.told()));
+}
+
+#[test]
+fn one_asked_for_as_the_program_ends_is_answered_once() {
+    let Some(mut b) = TheBox::new(line!()) else {
+        return;
+    };
+    b.made(NOW);
+    b.clock.store(NOW + 60, Ordering::SeqCst);
+    b.r.ask(BackupRequest::Make { id: BackupId(500) });
+    b.r.shell.shutdown();
+    // the UI read it before its stop
+    let seen = b.r.ui.lock().seen.clone();
+    let made = |e: &Next| matches!(e, Next::Event(CoreEvent::Backup(BackupEvent::Made { .. })));
+    let answers: Vec<Next> = seen.into_iter().filter(made).collect();
+    let refused = BackupRequest::Make { id: BackupId(500) }.refused(BackupError::Busy);
+    assert_eq!(answers, [Next::Event(refused.into())]);
+}
+
 #[test]
 fn without_backups_their_requests_are_unavailable() {
     let mut r = Rig::new(Options::default());
@@ -301,4 +428,9 @@ fn without_backups_their_requests_are_unavailable() {
     let wanted = CoreEvent::Backup(list.refused(BackupError::Unavailable));
     r.ask(list);
     r.until("the refusal", |r| r.core_events().contains(&wanted));
+    let one = BackupRequest::Make { id: BackupId(2) };
+    let wanted = CoreEvent::Backup(one.refused(BackupError::Unavailable));
+    r.ask(one);
+    r.until("the refusal", |r| r.core_events().contains(&wanted));
+    assert!(r.shell.backup_job.is_none());
 }

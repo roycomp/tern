@@ -5,8 +5,8 @@
 //! is answered at once by the core's rules; a restore changes nothing else of the fake's.
 
 use super::{
-    Backup, BackupAt, BackupError, BackupEvent, BackupRequest, Backups, Marks, Part, PartDone,
-    PartState, Restored,
+    Backup, BackupAt, BackupError, BackupEvent, BackupRequest, Backups, KEEP, Marks, Part,
+    PartDone, PartState, Restored,
 };
 
 /// When the fake's newer backup was made (2026-12-28 03:00 UTC); the older a week before.
@@ -21,6 +21,8 @@ pub struct FakeBackups {
     pub done: Vec<(Part, PartDone)>,
     /// What every request is refused with, when set.
     pub refuse: Option<BackupError>,
+    /// When the next one asked for is made: an hour after the newest each time.
+    pub next: BackupAt,
 }
 
 impl Default for FakeBackups {
@@ -59,6 +61,7 @@ impl Default for FakeBackups {
             },
             done: Vec::new(),
             refuse: None,
+            next: BackupAt(FAKE_BACKUP.0 + 3600),
         }
     }
 }
@@ -74,7 +77,7 @@ impl FakeBackups {
     }
 
     /// The answer to `r`; `playing`: a file is open.
-    pub fn request(&self, r: &BackupRequest, playing: bool) -> BackupEvent {
+    pub fn request(&mut self, r: &BackupRequest, playing: bool) -> BackupEvent {
         if let Some(e) = self.refuse {
             return r.refused(e);
         }
@@ -89,7 +92,28 @@ impl FakeBackups {
                     marks: Ok(self.marks),
                 }
             }
-            BackupRequest::Restore { .. } if playing => r.refused(BackupError::Busy),
+            BackupRequest::Restore { .. } | BackupRequest::Make { .. } if playing => {
+                r.refused(BackupError::Busy)
+            }
+            BackupRequest::Make { id } => {
+                let at = self.next;
+                self.next = BackupAt(at.0 + 3600);
+                let parts = self.backups.kept.first().map_or_else(
+                    || {
+                        Part::ALL
+                            .map(|p| (p, PartState::Ready { entries: 1 }))
+                            .to_vec()
+                    },
+                    |b| b.parts.clone(),
+                );
+                self.backups.kept.insert(0, Backup { at, parts });
+                self.backups.kept.truncate(KEEP);
+                self.backups.held = None;
+                BackupEvent::Made {
+                    id: *id,
+                    made: Ok(at),
+                }
+            }
             BackupRequest::Restore { id, backup, parts }
                 if !parts.is_empty() && parts.iter().all(|p| self.ready(*backup, *p)) =>
             {
@@ -160,5 +184,26 @@ mod tests {
         ] {
             assert_eq!(f.request(&r, false), r.refused(BackupError::NotThere));
         }
+    }
+
+    #[test]
+    fn one_asked_for_takes_the_oldests_place() {
+        let mut f = FakeBackups::default();
+        let make = |n| BackupRequest::Make { id: BackupId(n) };
+        assert_eq!(
+            f.request(&make(1), true),
+            make(1).refused(BackupError::Busy)
+        );
+        assert_eq!(f.backups.kept[0].at, FAKE_BACKUP);
+        let at = BackupAt(FAKE_BACKUP.0 + 3600);
+        assert_eq!(
+            f.request(&make(2), false),
+            BackupEvent::Made {
+                id: BackupId(2),
+                made: Ok(at)
+            }
+        );
+        let kept: Vec<BackupAt> = f.backups.kept.iter().map(|b| b.at).collect();
+        assert_eq!(kept, [at, FAKE_BACKUP]);
     }
 }

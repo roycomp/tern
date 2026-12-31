@@ -1207,3 +1207,13 @@ enable/disable 'suspend with cec'. default on."
 ## 2026-12-31 — `make generic`
 
 "how can i build but in a generic way not using any of my build options? as someone would do when they clone the repo and built it themselves", then "yes, add the make generic command" (ignores `build-options`, `-generic` in the file name).
+
+"yes" (2026-12-31: run `make generic` and check that the image holds nothing personal).
+
+## 2026-12-31 — Back up now, a selector for restoring
+
+"an update should install on tern regardless of if its generic or not right?" (yes; answered). Then: "add a setting to make a backup now. also for restoring backups, open a selector for the user. do backups go into the backup folder in the home/root dir?"
+
+"fix the keys problem too. settings should be kept on the pi separate from the os, and files which get updated. new os updates should read the settings, applying all those which still apply. any which are no longer present should be ignored and pruned as to keep the settings tidy, and not let it bloat and cause issues later." (2026-12-31: the settings a box has only from its image, `keys.conf` and `defaults.conf`, kept in the box's own store; unknown ones pruned.)
+
+"file sharing should remain on but only with the admin credentials. just like are needed for ssh. it should not be browsable as a guest" (2026-12-31, after hearing that LibreELEC's Samba server shares the settings folder with no login).

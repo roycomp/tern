@@ -392,11 +392,24 @@ pub(crate) struct Hold {
     notify: Notify,
 }
 
+/// What the library is busy with ([`Hold::busy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Busy {
+    /// A file plays (a scan may wait for its end).
+    Playing,
+    /// A scan runs, or one that was asked for is about to.
+    Scanning,
+}
+
 impl Hold {
-    /// Whether neither a file plays nor a scan runs.
-    pub(crate) fn quiet(&self) -> bool {
+    /// What no backup is made beside; none: neither a file plays nor a scan runs.
+    pub(crate) fn busy(&self) -> Option<Busy> {
         let wish = self.shared.lock();
-        !(wish.playing || wish.scanning || wish.requested)
+        if wish.playing {
+            return Some(Busy::Playing);
+        }
+        // (a scan asked for is taken from `requested` a moment before it runs)
+        (wish.scanning || wish.requested || wish.full_round).then_some(Busy::Scanning)
     }
 
     /// The store, once [`Hold::ready`] has said it is open.

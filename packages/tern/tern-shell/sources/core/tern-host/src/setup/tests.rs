@@ -4,7 +4,7 @@
 use super::*;
 use crate::ssh::tests::FakeHelper;
 use crate::wireguard::tests::{CONFIG, FakeWireGuard, SECRETS};
-use tern_api::setup::{SSH_PASSWORD_MIN, SshPassword, SshStatus};
+use tern_api::setup::{SSH_PASSWORD_MIN, SshPassword, SshSharing, SshStatus};
 use tern_api::setup::{
     WireGuardConfig, WireGuardProblem, WireGuardState, WireGuardStatus, WireGuardTrouble,
 };
@@ -179,6 +179,7 @@ fn sample() -> PageData {
         ssh: Some(SshStatus {
             on: true,
             password: SshPassword::Default,
+            sharing: SshSharing::Ready,
         }),
         wireguard: Some(WireGuardStatus {
             config: WireGuardConfig::Ok,
@@ -204,6 +205,27 @@ fn the_page_is_small_self_contained_and_shows_secrets_only_as_set() {
     assert!(body.contains("set (…6789)"));
     assert!(body.contains("http://10.77.0.9:7878"));
     assert!(body.contains("default password"));
+    // what the shared folders need is said with SSH off too
+    let says = |password, sharing| {
+        let mut d = sample();
+        d.ssh = Some(SshStatus {
+            on: false,
+            password,
+            sharing,
+        });
+        let body = page::page(&d, "123456", "");
+        (
+            body.contains("default password"),
+            body.contains("Shared folders stay closed"),
+        )
+    };
+    use tern_api::setup::SshSharing as Sharing;
+    assert_eq!(says(SshPassword::Default, Sharing::Ready), (true, false));
+    assert_eq!(says(SshPassword::Default, Sharing::None), (false, false));
+    assert_eq!(
+        says(SshPassword::Changed, Sharing::PasswordNeeded),
+        (false, true)
+    );
     // every form goes to the page with the code: posted, but for the look at WireGuard's
     // state
     let forms = body.matches("<form ").count();
@@ -750,6 +772,29 @@ fn ssh_is_switched_on_only_after_its_new_password() {
             SectionResult::Saved
         ]
     );
+}
+
+/// SSH off with a new password: set all the same, the shared folders open with it. Without
+/// one, only the switch.
+#[test]
+fn a_new_password_is_set_with_ssh_off_too() {
+    const PASSWORD: &str = "a+new+root+password";
+    let helper = Arc::new(FakeHelper::default());
+    let s = stand(config(), Some(SshGate::new(Box::new(helper.clone()))));
+    for (password, calls) in [
+        (PASSWORD, &["set-password (19 bytes)", "switch false"][..]),
+        ("", &["switch false"][..]),
+    ] {
+        helper.state.lock().expect("helper").calls.clear();
+        let form =
+            format!("code=482916&section=ssh&ssh=off&password={password}&password2={password}");
+        assert_eq!(post(s.port(), &form).0, "HTTP/1.0 200 OK");
+        let h = helper.state.lock().expect("helper");
+        let asked = h.calls.iter().map(String::as_str);
+        let order: Vec<&str> = asked.filter(|c| *c != "status").collect();
+        assert_eq!(order, calls);
+        assert!(!h.status.on && h.status.password == SshPassword::Changed);
+    }
 }
 
 /// A form as a browser writes one with a file: each part's name, its file's name, its bytes.
