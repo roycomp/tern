@@ -5,6 +5,8 @@
 # tools/tern/libreelec.sh (docs/workflows/build.md):
 #
 #   make image                       the SD card image and the update .tar, in target/
+#   make generic                     the same without your own build-options, as a fresh clone
+#                                    builds it: nothing personal in it
 #   make release | system | noobs    LibreELEC's other image targets
 #   make package PKG=tern-shell      build one package (and what it needs)
 #   make clean-package PKG=tern-shell
@@ -13,11 +15,11 @@
 
 LE := tools/tern/libreelec.sh
 
-.PHONY: all release system image noobs package clean-package run prepare status
+.PHONY: all release system image generic noobs package clean-package run prepare status
 
 all: release
 
-release system image noobs prepare status:
+release system image generic noobs prepare status:
 	$(LE) $@
 
 package:

@@ -8,6 +8,8 @@
 # directories copied in, patches/libreelec/ applied; then runs LibreELEC's script there.
 #
 #   tools/tern/libreelec.sh image              the SD card image and update (= make image)
+#   tools/tern/libreelec.sh generic            the same without the developer's own options, as
+#                                              a fresh clone builds it (= make generic)
 #   tools/tern/libreelec.sh release|system|noobs
 #                                              LibreELEC's other image targets
 #   tools/tern/libreelec.sh build <pkg>[:host]...
@@ -69,7 +71,7 @@ msg() {
 }
 
 usage() {
-  sed -n '9,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '9,22p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -353,7 +355,8 @@ sync_tern() {
 
 # LibreELEC reads libreelec/.libreelec/options after the project's and device's options
 # (config/options): Tern's late options first, then the developer's own build-options
-# from the repository root, read in place; then TERN_UI's check and the image's name.
+# from the repository root, read in place (a generic build leaves them out); then TERN_UI's
+# check and the image's name.
 write_options() {
   local file="${checkout}/.libreelec/options" text
 
@@ -373,9 +376,25 @@ fi
 if [ -f \"\${DISTRO_DIR}/\${DISTRO}/late-options\" ]; then
   . \"\${DISTRO_DIR}/\${DISTRO}/late-options\"
 fi
+# make generic (TERN_GENERIC=yes): the image a fresh clone builds. The developer's options
+# aren't read, and of the environment's TERN_ values only those that choose what is built are
+# kept, so that a personal option added later is left out too.
+if [ \"\${TERN_GENERIC}\" = \"yes\" ]; then
+  if [ -f \"\${HOME}/.libreelec/options\" ]; then
+    die \"make generic: LibreELEC would read \${HOME}/.libreelec/options too: move it away first\"
+  fi
+  for tern_value in \"\${!TERN_@}\"; do
+    case \"\${tern_value}\" in
+      TERN_GENERIC | TERN_LIBREELEC_SH | TERN_UI | TERN_AUDIT | TERN_AUDIT_BEFORE) ;;
+      *) unset \"\${tern_value}\" ;;
+    esac
+  done
+  unset tern_value
 # the developer's own options (gitignored, private), read where they are
-if [ -f \"${repo}/build-options\" ]; then
+elif [ -f \"${repo}/build-options\" ]; then
   . \"${repo}/build-options\"
+  # with them read it isn't generic, whatever they say
+  TERN_GENERIC=\"no\"
 fi
 # The front end, TERN_UI (from the environment or the developer's options; Home when unset
 # or empty): the values of tern-shell's package.mk, which says what each brings. Checked here
@@ -395,7 +414,8 @@ case \"\${TERN_AUDIT:-no}\" in
   *) die \"TERN_AUDIT: yes or no (docs/workflows/build.md, The audit tool)\" ;;
 esac
 # every image is named after its front end, so that no two can be confused:
-# Tern-…-home.img.gz, -text, -spike, -probe; with the audit tool, …-home-audit.img.gz
+# Tern-…-home.img.gz, -text, -spike, -probe; with the audit tool, …-home-audit.img.gz; a
+# generic one, …-home-generic.img.gz
 case \"-\${IMAGE_SUFFIX}-\" in
   *\"-\${TERN_UI:-home}-\"*) ;;
   *) IMAGE_SUFFIX=\"\${IMAGE_SUFFIX:+\${IMAGE_SUFFIX}-}\${TERN_UI:-home}\" ;;
@@ -404,6 +424,12 @@ if [ \"\${TERN_AUDIT:-no}\" = \"yes\" ]; then
   case \"-\${IMAGE_SUFFIX}-\" in
     *\"-audit-\"*) ;;
     *) IMAGE_SUFFIX=\"\${IMAGE_SUFFIX:+\${IMAGE_SUFFIX}-}audit\" ;;
+  esac
+fi
+if [ \"\${TERN_GENERIC}\" = \"yes\" ]; then
+  case \"-\${IMAGE_SUFFIX}-\" in
+    *\"-generic-\"*) ;;
+    *) IMAGE_SUFFIX=\"\${IMAGE_SUFFIX:+\${IMAGE_SUFFIX}-}generic\" ;;
   esac
 fi"
   if [ -L "${checkout}/.libreelec" ]; then
@@ -492,6 +518,12 @@ case "${cmd}" in
     prepare
     ;;
   image)
+    prepare
+    cd "${checkout}"
+    exec ./scripts/image mkimage "$@"
+    ;;
+  generic)
+    export TERN_GENERIC="yes"
     prepare
     cd "${checkout}"
     exec ./scripts/image mkimage "$@"

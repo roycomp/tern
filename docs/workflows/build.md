@@ -14,12 +14,13 @@ and updating of the Pi**; nothing here is run against the user's Pi.
 ```bash
 cd tern
 make image                       # the SD card image and the update .tar, in target/
+make generic                     # the same without your build-options: nothing personal
 make package PKG=tern-shell      # one package and what it needs (scripts/build_mt)
 make clean-package PKG=tern-shell
 make run CMD="tools/pkgcheck tern-shell"   # any of LibreELEC's scripts or tools
 ```
 
-`make` calls `tools/tern/libreelec.sh` (`image`, `release`, `system`, `noobs`, `build <pkg>`,
+`make` calls `tools/tern/libreelec.sh` (`image`, `generic`, `release`, `system`, `noobs`, `build <pkg>`,
 `clean <pkg>`, `run <script> [args]`, `prepare`, `status`), which first prepares LibreELEC's
 checkout (next section), then runs LibreELEC's script there with `DISTRO=Tern PROJECT=RPi
 DEVICE=RPi5 ARCH=aarch64` and `BUILD_DIR`, `SOURCES_DIR`, `TARGET_DIR` set to the repository
@@ -37,6 +38,13 @@ defaults there, and Tern's generated options refuse it.
   if it matches, move it to `sources/<pkg>/` and write `<file>.sha256` (the hash) and
   `<file>.url` (where it came from) next to it, then re-run. (`get` trusts the `.sha256` file
   without re-hashing, so never skip the check.)
+- **A generic image** (`make generic`): the one a fresh clone builds, from the same build
+  directory, so it takes minutes. `build-options` stays where it is and isn't read, and of
+  the environment's `TERN_*` only `TERN_UI`, `TERN_AUDIT` and `TERN_AUDIT_BEFORE` count; a
+  `~/.libreelec/options`, which LibreELEC reads after Tern's, stops the build. The names end
+  in `-generic` (`…-home-generic.img.gz`). In it `/usr/share/tern-shell/` has no `keys.conf`,
+  `defaults.conf` or `sources.conf`. Don't install its `.tar` on a box that was set up by a
+  personal image: what that box has only from the image (a key, a share) is gone with it.
 - **Personal images** (private settings preset): put them in the gitignored
   `build-options` at the repository root, never in git or the knowledge base. The build
   reads it in place (see [Options](#options)). An image built with one contains it, so it is
@@ -139,7 +147,7 @@ LibreELEC's distro options), `projects/RPi/options`, `projects/RPi/devices/RPi5/
 - `distributions/Tern/late-options`: the few values Tern must set over the project's or the
   device's (today: no `dvb-firmware` in `FIRMWARE`);
 - then the developer's own `build-options` from Tern's root, in place: never copied,
-  never printed.
+  never printed (not read by `make generic`).
 
 ### The patches
 
@@ -281,7 +289,7 @@ wins over the environment. Unset or empty, it is `home`: a plain `make image` bu
 with its Home UI, and `TERN_UI=text make image` the minimal one (until 2026-12-22 the
 default was `text`). Any other value stops the build (`TERN_UI: text, spike, probe or
 home`). A change rebuilds `tern-shell` (its `PKG_STAMP`). Every image's and update's name
-ends in its front end.
+ends in its front end, then `-audit` and `-generic` where they apply.
 
 ```
 make image                  # Home

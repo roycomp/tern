@@ -117,6 +117,8 @@ line it printed):
     one set is in `sys/usr/share/tern-shell/keys.conf` exactly once (count), that file is mode
     600, uid/gid 0, one line per set key; neither is in any other file under `sys/`, the FAT
     partition's files, `KERNEL` or the build dir's `initramfs/`. Neither set: no `keys.conf`.
+    An image named `-generic` (`make generic`): none of `keys.conf`, `defaults.conf` and
+    `sources.conf`, whatever `build-options` sets.
     Either in the image: `SYSTEM` is compressed, so a plain search of the `.img.gz` or the
     `.tar` finds nothing, but both carry the key: say it is a personal image, not to be
     shared.

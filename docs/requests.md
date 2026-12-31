@@ -1203,3 +1203,7 @@ off and sends a cec signal to tern to state so. tern should then wake through ce
 change as the command is simply `systemctl suspend`. to wake, im not sure, but hopefully also simple. add a setting to
 enable/disable 'suspend with cec'. default on."
 (The yes: also fewer saves of the tunnel's handshake, and one film's wrong match put right; the box not updated yet.)
+
+## 2026-12-31 — `make generic`
+
+"how can i build but in a generic way not using any of my build options? as someone would do when they clone the repo and built it themselves", then "yes, add the make generic command" (ignores `build-options`, `-generic` in the file name).

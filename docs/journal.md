@@ -3995,3 +3995,11 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   with the clock stepped on was built and taken out: with the router slower than the box the clock would run ahead.)
 - 2,448 tests, clippy, fmt, target-check. **Nothing has run on the box.** First there: one sleep with a timed wake, the user
   near (steps in the log); the journal's "sleep: awake again after …"; remote keys after it; the picture; the card.
+
+## 2026-12-31 — `make generic`
+
+- Asked: a build without the developer's own options, as a fresh clone makes it. `make generic` (`TERN_GENERIC=yes` in the
+  generated options file): `build-options` isn't read, the environment's `TERN_*` are dropped but for the front end and the
+  audit tool, a `~/.libreelec/options` stops it, and the names end in `-generic`.
+- `tools/tern/tests/test-libreelec-options.sh` (11 checks). In LibreELEC's real configuration the nine personal options are
+  set for `make image` and none for `make generic`. No generic image has been built yet.
