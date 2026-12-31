@@ -1156,3 +1156,16 @@ reboot it later to apply the update."
 After a restart the library's database had two damaged pages (its list of pictures). "yes, repair
 it and replace it on the pi. build in a check and repair database function into tern in the
 settings."
+
+## 2026-12-30 — A collection as the Movies view
+
+"the ui in a collection should look like the ui in the home view. ie no text under the posters,
+hero view of the highlighted title with the same play etc... bubbles, selecting a title slides
+things down to focus on the play bubble in the hero view. etc. etc. make it the same as the
+movies home view. after that build it and update the pi"
+
+## 2026-12-31 — A film in progress only in Continue
+
+"before you build it, fix the movies home view in the same way that tv was done to not show
+in-progress titles both in continue and in recently added. if a movie is in the continue area,
+it should not show in the recently added area too."

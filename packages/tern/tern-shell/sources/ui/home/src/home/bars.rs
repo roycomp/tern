@@ -51,9 +51,6 @@ impl Home {
             let elsewhere = v.art.is_some() || v.menu.is_some() || v.chooser || v.bubble || v.more;
             return (!elsewhere).then_some(ListId::Episodes);
         }
-        if self.collection.is_some() {
-            return None;
-        }
         if let Some(a) = &self.all {
             return a.chooser.is_none().then_some(ListId::Full);
         }

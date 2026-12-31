@@ -10,7 +10,7 @@ use tern_api::playback::{End, Failure, FailureKind};
 
 use super::*;
 use crate::frost::HERO_DEFAULT;
-use crate::testing::{films, home_with, started, stock};
+use crate::testing::{fake_core, fake_home, films, home_with, started, stock, two_versions};
 
 const NOW: Duration = Duration::from_secs(50);
 
@@ -1747,8 +1747,8 @@ fn the_hero_s_play_says_resume_for_a_film_in_progress_and_plays_it() {
     assert_eq!(h.hero_play().map(|(w, _)| w), Some(PLAY));
 }
 
-/// OK on a film in progress, in Continue or among the recently added, brings its hero down
-/// with Resume lit (the user, 2026-12-30); the Play key on its tile resumes it at once.
+/// OK on a film in progress, in Continue, brings its hero down with Resume lit (the user,
+/// 2026-12-30); the Play key on its tile resumes it at once.
 #[test]
 fn ok_on_a_film_in_progress_brings_its_hero_down_and_play_resumes_it() {
     let movies = || {
@@ -1758,40 +1758,41 @@ fn ok_on_a_film_in_progress_brings_its_hero_down_and_play_resumes_it() {
         stock(&mut h, Kind::Films, vec![recent[4].clone()], recent, None);
         h
     };
-    let lead = movies().content[0].rows[0].lead;
-    assert_eq!(lead, 1);
-    for col in [0, lead + 4] {
-        for followed in [true, false] {
-            let mut h = movies();
-            let at = Focus::Row { row: 0, col };
-            h.focus = at;
-            if followed {
-                h.tick(NOW);
-                h.tick(NOW + HERO_FOLLOWS_AFTER);
-            } else {
-                // the hero still another's
-                h.content[0].hero = Some(ItemId(1));
-            }
-            assert!(only_its_file(&press(&mut h, &[Key::Select])), "{at:?}");
-            assert!(h.playing.is_none());
-            let d = h.detail.as_ref().expect("the film's hero");
-            assert_eq!((d.item.id, d.open), (ItemId(5), false));
-            assert_eq!(d.slides, followed, "{at:?}");
-            assert_eq!(h.play_of(&d.item).0, RESUME);
-            assert_eq!(h.lit_button(), Some(HeroButton::Play));
-            // Back: the tile it was opened from
-            assert!(press(&mut h, &[Key::Back]).is_empty());
-            assert!(h.detail.is_none());
-            assert_eq!(h.focus, at);
-            // OK twice resumes it
-            let out = press(&mut h, &[Key::Select, Key::Select]);
-            assert_eq!(played_item(&out), Some(ItemId(5)));
-        }
+    // in Continue alone, not among the recently added too
+    assert_eq!(
+        row_of(&movies(), 0),
+        (vec![5], vec![1, 2, 3, 4, 6, 7, 8, 9, 10])
+    );
+    let at = Focus::Row { row: 0, col: 0 };
+    for followed in [true, false] {
         let mut h = movies();
-        h.focus = Focus::Row { row: 0, col };
-        assert_eq!(played_item(&press(&mut h, &[Key::Play])), Some(ItemId(5)));
+        h.focus = at;
+        if followed {
+            h.tick(NOW);
+            h.tick(NOW + HERO_FOLLOWS_AFTER);
+        } else {
+            // the hero still another's
+            h.content[0].hero = Some(ItemId(1));
+        }
+        assert!(only_its_file(&press(&mut h, &[Key::Select])), "{at:?}");
+        assert!(h.playing.is_none());
+        let d = h.detail.as_ref().expect("the film's hero");
+        assert_eq!((d.item.id, d.open), (ItemId(5), false));
+        assert_eq!(d.slides, followed, "{at:?}");
+        assert_eq!(h.play_of(&d.item).0, RESUME);
+        assert_eq!(h.lit_button(), Some(HeroButton::Play));
+        // Back: the tile it was opened from
+        assert!(press(&mut h, &[Key::Back]).is_empty());
         assert!(h.detail.is_none());
+        assert_eq!(h.focus, at);
+        // OK twice resumes it
+        let out = press(&mut h, &[Key::Select, Key::Select]);
+        assert_eq!(played_item(&out), Some(ItemId(5)));
     }
+    let mut h = movies();
+    h.focus = at;
+    assert_eq!(played_item(&press(&mut h, &[Key::Play])), Some(ItemId(5)));
+    assert!(h.detail.is_none());
 }
 
 #[test]
@@ -1831,17 +1832,22 @@ fn a_series_part_watched_continues_with_the_next_episode() {
     assert_eq!(played_item(&out), Some(ItemId(503)));
 }
 
-/// The tiles of TV's joined row, what is in progress and the recently added, by their ids.
-fn tv_row(h: &Home) -> (Vec<u64>, Vec<u64>) {
-    let r = &h.content[1].rows[0];
+/// The tiles of shelf `k`'s joined row, what is in progress and the recently added, by their
+/// ids.
+fn row_of(h: &Home, k: usize) -> (Vec<u64>, Vec<u64>) {
+    let r = &h.content[k].rows[0];
     let ids = |i: &[lib::Item]| i.iter().map(|i| i.id.0).collect();
     (ids(&r.items[..r.lead]), ids(&r.items[r.lead..]))
 }
 
-/// A series in progress shows in Continue alone, whichever row is answered first, and is
-/// back among the recently added once Continue lets it go; films show in both, as ever.
+fn tv_row(h: &Home) -> (Vec<u64>, Vec<u64>) {
+    row_of(h, 1)
+}
+
+/// A title in progress shows in Continue alone, whichever row is answered first, and is back
+/// among the recently added once Continue lets it go: a series, and a film.
 #[test]
-fn a_series_in_progress_isnt_among_the_recently_added_too() {
+fn a_title_in_progress_isnt_among_the_recently_added_too() {
     let recent = || vec![episode(505, 7, 5), episode(601, 8, 1), episode(702, 9, 2)];
     let mut h = home_with(0, 0);
     stock(
@@ -1870,10 +1876,80 @@ fn a_series_in_progress_isnt_among_the_recently_added_too() {
     // watched to its end, nothing to come
     on(&mut h, vec![episode(602, 8, 2)]);
     assert_eq!(tv_row(&h), (vec![602], vec![505, 702]));
-    // a film in progress stays among the recently added
+    // a film the same (the user, 2026-12-31), whichever answer comes first
     let mut h = home_with(0, 0);
-    stock(&mut h, Kind::Films, films(3, 1), films(1, 5), None);
-    assert_eq!(h.content[0].rows[0].items.len(), 6);
+    h.rows_answered(Kind::Films, lib::Row::RecentlyAdded, Ok(films(1, 5)));
+    assert_eq!(row_of(&h, 0), (vec![], vec![1, 2, 3, 4, 5]));
+    let on = |h: &mut Home, begun| h.rows_answered(Kind::Films, lib::Row::Resume, Ok(begun));
+    on(&mut h, films(3, 1));
+    assert_eq!(row_of(&h, 0), (vec![3], vec![1, 2, 4, 5]));
+    // every one of them begun: Continue alone, and the hero one of them
+    on(&mut h, films(1, 5));
+    assert_eq!(row_of(&h, 0), (vec![1, 2, 3, 4, 5], vec![]));
+    assert!(h.hero().is_some());
+    // watched to its end, or its place cleared: back in its place
+    on(&mut h, films(5, 1));
+    assert_eq!(row_of(&h, 0), (vec![5], vec![1, 2, 3, 4]));
+    on(&mut h, Vec::new());
+    assert_eq!(row_of(&h, 0), (vec![], vec![1, 2, 3, 4, 5]));
+    // of two versions, another of them in each row: still the one film
+    let extended = two_versions();
+    let mut plain = extended.clone();
+    plain.id = extended.versions()[0].item;
+    assert_ne!(plain.id, extended.id);
+    for (begun, recent) in [(&extended, &plain), (&plain, &extended)] {
+        let mut h = home_with(0, 0);
+        let all = vec![films(1, 1).remove(0), recent.clone()];
+        stock(&mut h, Kind::Films, vec![begun.clone()], all, None);
+        assert_eq!(row_of(&h, 0), (vec![begun.id.0], vec![1]));
+    }
+    // a film of a collection: Continue has the film itself, the card stays for its others
+    let mut core = fake_core();
+    let loft = tern_api::library::fake::loft_item();
+    let entry = core.library().item(loft).expect("the collection");
+    let member = entry.collection().expect("one").members[0].clone();
+    let mut h = fake_home(&mut core);
+    on(&mut h, vec![member.clone()]);
+    let (begun, own) = row_of(&h, 0);
+    assert_eq!(begun, [member.id.0]);
+    assert!(own.contains(&loft.0) && !own.contains(&member.id.0));
+}
+
+/// A film played from the recently added goes to Continue as a series does: the hero and the
+/// focus go with it, by whichever of its versions the core then gives.
+#[test]
+fn a_film_begun_takes_the_hero_and_the_focus_with_it_to_continue() {
+    let extended = two_versions();
+    let mut plain = extended.clone();
+    plain.id = extended.versions()[0].item;
+    for (played, begun) in [
+        (films(3, 1).remove(0), films(3, 1).remove(0)),
+        (plain, extended),
+    ] {
+        let mut recent = films(1, 5);
+        recent[2] = played.clone();
+        let mut h = home_with(0, 0);
+        stock(&mut h, Kind::Films, films(90, 1), recent, None);
+        h.focus = Focus::Row { row: 0, col: 3 };
+        h.content[0].rows[0].col = 3;
+        h.content[0].hero = Some(played.id);
+        let next = vec![begun.clone(), films(90, 1).remove(0)];
+        h.rows_answered(Kind::Films, lib::Row::Resume, Ok(next));
+        assert_eq!(row_of(&h, 0), (vec![begun.id.0, 90], vec![1, 2, 4, 5]));
+        assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+        assert_eq!(h.content[0].rows[0].col, 0);
+        assert_eq!(h.hero().map(|i| i.id), Some(begun.id));
+    }
+    // watched to its end: back in its place among the recently added, the row scrolled there
+    let mut h = home_with(0, 0);
+    stock(&mut h, Kind::Films, films(20, 1), films(1, 30), None);
+    h.focus = Focus::Row { row: 0, col: 0 };
+    h.content[0].hero = Some(ItemId(20));
+    h.rows_answered(Kind::Films, lib::Row::Resume, Ok(Vec::new()));
+    let r = &h.content[0].rows[0];
+    assert_eq!((h.focus, r.col), (Focus::Row { row: 0, col: 19 }, 19));
+    assert!((r.first..r.first + VISIBLE).contains(&19), "{}", r.first);
+    assert_eq!(h.hero().map(|i| i.id), Some(ItemId(20)));
 }
 
 /// A series played from the recently added goes to Continue: the hero and the focus go with

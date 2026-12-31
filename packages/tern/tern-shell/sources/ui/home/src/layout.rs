@@ -5,7 +5,8 @@
 //! (docs/ui/design.md). Top to bottom: the bar (Search, Movies, TV, Explore at the left; Settings and
 //! Power at the right), then the tab: on Movies and TV the hero (an item's title, its details,
 //! Play and Details) and the library's rows of tiles, or what the shelf waits for; on Search
-//! a pane, on Explore the places. A shelf's full list (`full`) or the folder browser
+//! a pane, on Explore the places. A collection's view is a page as Movies', with one row and no
+//! bars. A shelf's full list (`full`) or the folder browser
 //! (`browser`) in place of the tab when open. Over them the Power menu, Settings, a message.
 //! While a file plays only the player (`player`: its overlay, a list, the thin bar, what an
 //! episode offers) and messages, over the video.
@@ -21,8 +22,8 @@ use tern_api::plane::Transfer;
 use tern_api::library::{self as lib, Kind as Shelf, PictureId};
 
 use crate::home::{
-    Content, ExploreAt, Focus, HeroButton, Home, Item, LEAD_WINDOW, Overlay, PowerItem, ROWS,
-    ShelfState, Tab,
+    COLLECTION, Content, ExploreAt, Focus, HeroButton, Home, Item, LEAD_WINDOW, Overlay, PowerItem,
+    ROWS, ShelfState, Tab,
 };
 use crate::library::words;
 use crate::pictures::Pictures;
@@ -69,7 +70,7 @@ const BACKDROP_FOOT: f32 = 0.55;
 /// The library's rows: the first's top; a column (a poster and the gap after it), a
 /// poster, a wide tile (two columns, 16:9: the TV's Resume); a row's title band above its
 /// tiles, the room under a row of posters (for the focused one's caption, where it has one:
-/// the full list's, a collection's), and between rows.
+/// the full list's), and between rows.
 const ROW_TOP: f32 = 620.0;
 pub const COL: f32 = 250.0;
 pub const POSTER_W: f32 = 224.0;
@@ -976,8 +977,8 @@ fn poster_picture(layer: &mut Layer, art: Art, item: &lib::Item, place: ([f32; 4
 /// A library item as a poster (2:3): its picture over the generated pattern (the poster's,
 /// a show's for an episode), the name on the pattern until the picture is there (or when
 /// there is none), its resume bar and watched mark; under it, while focused, its caption
-/// (its name, and its year, an episode's number or a show's episodes). The full list's and a
-/// collection's: Home's rows' have no caption ([`row_tile`]).
+/// (its name, and its year, an episode's number or a show's episodes). The full list's: Home's
+/// rows' have no caption ([`row_tile`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn poster_tile(
     layer: &mut Layer,
@@ -1962,7 +1963,7 @@ pub(crate) fn grown_text(
     lower
 }
 
-/// What a hero shows (a shelf's, Explore's): the title's words, the one before it and how
+/// What a hero shows (a page's, Explore's): the title's words, the one before it and how
 /// far the change from it has come (0 to 1: the words cross-fade), the next one's logo
 /// (asked ahead, unseen), Play's word and whether it can play.
 pub(crate) struct HeroShows<'a> {
@@ -2113,7 +2114,7 @@ pub(crate) fn hero_layer(
 ) -> Option<Layer> {
     let (shows, fade) = match home.tab.shelf() {
         Some(k) => {
-            let c = home.content.get(k)?;
+            let c = home.page(k)?;
             let item = home.hero()?;
             let was = row_item(c, view.hero_was[k]).filter(|w| w.id != item.id);
             let upcoming = row_item(c, home.upcoming_hero(k));
@@ -2383,7 +2384,7 @@ fn backdrop_fade(art: Art, id: PictureId) -> f32 {
     backdrop(id, 1.0).pic.map_or(0.0, |p| art.fade(p.key))
 }
 
-fn backdrop_of(item: Option<&lib::Item>) -> Option<PictureId> {
+pub(crate) fn backdrop_of(item: Option<&lib::Item>) -> Option<PictureId> {
     item?.artwork.as_deref()?.backdrop
 }
 
@@ -2436,15 +2437,20 @@ pub(crate) fn follow_backdrop(
     out
 }
 
-/// What lies over Home's background for shelf `k`: its hero's backdrop
+/// What lies over Home's background for page `k`: its hero's backdrop
 /// ([`follow_backdrop`]: the one shown held until the new one has come over it), all at
-/// opacity `a`; the next hero's asked ahead, unseen.
+/// opacity `a`; the next hero's asked ahead, unseen. A collection's view has the collection's
+/// until its films came.
 fn hero_backdrop(home: &Home, view: &View, art: Art, k: usize, a: f32) -> Vec<Shape> {
-    let Some(c) = home.content.get(k) else {
+    let Some(c) = home.page(k) else {
         return Vec::new();
     };
     let mix = view.hero_mix[k].value.clamp(0.0, 1.0);
-    let now = backdrop_of(row_item(c, c.hero));
+    let entry = home.collection.as_ref().map(|v| &v.entry);
+    let now = backdrop_of(match c.hero {
+        None if k == COLLECTION => entry,
+        hero => row_item(c, hero),
+    });
     let mut out = match view.backdrops.get(k) {
         Some(mem) => follow_backdrop(mem, art, now, mix, a),
         None => Vec::new(),
@@ -2597,22 +2603,29 @@ fn shelf(
                     grey(1.0, 0.82),
                 );
             }
-        } else if row.items.len() > lead {
+        } else if row.items.len() > lead || k == COLLECTION {
             // its title stays at the left once its tiles are there, an arrow before it:
             // more lies to the left
             let tx = (MARGIN + own_x - strip).max(MARGIN);
             if past > 0.0 {
                 arrow_left(layer, MARGIN + 6.0, ry + 22.0, past);
             }
+            // a collection's: its name, cut where it is too long for the frame
+            let v = home.collection.as_ref().filter(|_| k == COLLECTION);
+            let name = v.map(|v| fonts.fit(Face::Heading, v.name(), VIEW_W - 2.0 * MARGIN));
             text(
                 layer,
                 fonts,
                 Face::Heading,
-                row.title,
+                name.as_deref().unwrap_or(row.title),
                 tx + 26.0 * past,
                 ry + 32.0,
                 WHITE,
             );
+            if let Some(line) = v.and_then(|v| v.line()) {
+                let y = ry + TILE_TOP + 30.0;
+                text(layer, fonts, Face::Body, line, MARGIN, y, grey(1.0, 0.82));
+            }
         }
         let tag = c.kind == lib::Kind::Shows;
         let place = |col: usize| -> Option<(f32, bool)> {
@@ -2954,8 +2967,6 @@ pub fn scene_with(
     let b = there(home.browser.is_some());
     let a = there(home.all.is_some());
     let e = there(home.show.is_some());
-    // a collection's view takes the whole frame too (no bars)
-    let c = there(home.collection.is_some());
     // a film's own screen takes the whole frame (no bars, nothing of what it was opened
     // from), an Explore film's too
     let d = if home.detail.is_some() || home.explore_detail.is_some() {
@@ -2964,7 +2975,7 @@ pub fn scene_with(
         0.0
     };
     let mut content = Layer {
-        alpha: (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d) * (1.0 - c),
+        alpha: (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d),
         fade: Some(FADE),
         ..Layer::new()
     };
@@ -2972,7 +2983,7 @@ pub fn scene_with(
     // its rows going down out of the frame, its bars fading
     let slide = film_slide(view);
     let d = if slide.is_some() { 0.0 } else { d };
-    content.alpha = (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d) * (1.0 - c);
+    content.alpha = (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d);
     // the content moves with the page's scroll; Explore's half slides up a little as it
     // comes in too (not its switch, which stays under the quad-bar). A tab only fades
     let shift = -view.page.value;
@@ -2988,10 +2999,10 @@ pub fn scene_with(
     let mut fixed: Vec<Layer> = Vec::new();
     match home.tab.shelf() {
         Some(k) => {
-            if let Some(c) = home.content.get(k) {
+            if let Some(c) = home.page(k) {
                 riders.extend(shelf(&mut content, fonts, home, view, art, k, c));
                 if c.state(home.scan.as_ref()) == ShelfState::Rows {
-                    let over = (1.0 - b) * (1.0 - a) * (1.0 - d) * there(home.collection.is_none());
+                    let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
                     background = hero_backdrop(home, view, art, k, over);
                 }
             }
@@ -3002,7 +3013,7 @@ pub fn scene_with(
             content.fade = Some(explore::PAGE_FADE);
             fixed.push(explore::switch(fonts, home, view));
             fixed.extend(explore::hero_seasons(fonts, home, view));
-            let over = (1.0 - b) * (1.0 - a) * (1.0 - d) * (1.0 - c);
+            let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
             background = explore::backdrop(home, view, art, over);
         }
         None => riders = search::content(&mut content, fonts, home, view, art),
@@ -3033,9 +3044,6 @@ pub fn scene_with(
     {
         background.push(backdrop(id, e * backdrop_fade(art, id)));
     }
-    if c > 0.0 && d <= 0.0 {
-        background.extend(collection::backdrop(home, view, art, c));
-    }
     // (sliding, the title's over the tab's hero's, which is the same title's)
     let own = match (&home.detail, &home.explore_detail) {
         (Some(v), _) => backdrop_of(Some(&v.item)),
@@ -3049,9 +3057,9 @@ pub fn scene_with(
     if let Some(id) = own {
         background.push(backdrop(id, backdrop_fade(art, id) * slide.unwrap_or(1.0)));
     }
-    // a show's bar of seasons takes the place of Home's bars
+    // a show's bar of seasons takes the place of Home's bars; a collection's view has none
     let mut top = Layer {
-        alpha: (1.0 - e) * (1.0 - d) * (1.0 - c),
+        alpha: (1.0 - e) * (1.0 - d) * there(home.tab != Tab::Collection),
         steady: true,
         ..Layer::new()
     };
@@ -3072,14 +3080,11 @@ pub fn scene_with(
             home,
             view,
             art,
-            a * (1.0 - e) * (1.0 - d) * (1.0 - c),
+            a * (1.0 - e) * (1.0 - d),
         ));
     }
     if e > 0.0 {
         layers.extend(show::layers(fonts, home, view, art, e * (1.0 - d)));
-    }
-    if c > 0.0 {
-        layers.extend(collection::layers(fonts, home, view, art, c * (1.0 - d)));
     }
     // (sliding too, their cluster coming down; nothing of them on the way back)
     layers.extend(detail::layers(fonts, home, view, art, 1.0));
@@ -3163,7 +3168,6 @@ pub fn scene_with(
 }
 
 mod browser;
-mod collection;
 mod detail;
 mod explore;
 mod full;

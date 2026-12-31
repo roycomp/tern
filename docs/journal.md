@@ -3903,3 +3903,15 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   in a debug build here. (The repair by hand said 41: it also made again the two rows beside
   the bad page.) Not run on the box yet.
 - Checks: every crate's tests (2,306 passed), clippy, fmt, target-check.
+
+## 2026-12-31 — A collection as Movies' home; a film in progress only in Continue
+
+- A collection's view is a page beside Movies' and TV's shelves (`Tab::Collection`), drawn,
+  moved and keyed by their code, with one row (titled with the collection's name) and no bars.
+  It opens on the film in progress, else the first not watched. The collection's own hero and
+  Play are on its card alone. `layout/collection.rs` went.
+- Movies' Recently added leaves out what its Continue shows, by one rule with TV's
+  (`home::same_title`: any version of a film, any episode of a series). A collection's card
+  stays while one of its films is in Continue (the core gives the film there, not the card).
+- Checks: `tern-home-ui` 699 passed (a test runs Movies and a collection side by side, frame by
+  frame), the other crates', clippy, fmt, target-check.

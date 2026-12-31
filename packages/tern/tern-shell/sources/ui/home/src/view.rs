@@ -16,17 +16,20 @@ use std::cell::Cell;
 
 use tern_api::library::{ItemId, PictureId};
 
-use crate::home::{ExploreAt, Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
+use crate::home::{
+    COLLECTION, ExploreAt, Focus, HeroButton, Home, Item, Overlay, PAGES, ROWS, Tab,
+};
 use crate::layout;
 use crate::motion::{Spring, speed};
 use crate::player::{Control, ListKind, Offer};
 use crate::scene::{Layer, Scene, Shade, Shape};
 use crate::scrollbar::ListId;
 
-/// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
-/// index), the full list's (`FULL`, 0, its index).
+/// A tile: its page (a shelf, a collection's view: `crate::home::PAGES`), row and column; the
+/// browser's are (`BROWSER`, its folder's depth, its index), the full list's (`FULL`, 0, its
+/// index).
 pub type TileId = (usize, usize, usize);
-pub const BROWSER: usize = 2;
+pub const BROWSER: usize = PAGES;
 pub const FULL: usize = 4;
 /// A show's episodes: (`EPISODES`, the season's index, the episode's).
 pub const EPISODES: usize = 5;
@@ -34,8 +37,6 @@ pub const EPISODES: usize = 5;
 pub const EXPLORE: usize = 6;
 /// The Search tab's results: (`SEARCH`, 0, the result's index).
 pub const SEARCH: usize = 7;
-/// A collection's films: (`COLLECTION`, 0, the film's index).
-pub const COLLECTION: usize = 8;
 
 /// The Search tab's springs: the keyboard's lens (its first column, row and width in
 /// columns) and whether the keys have the focus (0 to 1); the results' scroll, in pixels.
@@ -526,7 +527,6 @@ impl TitleScreen {
             | Screen::Player
             | Screen::Chooser
             | Screen::Show
-            | Screen::Collection
             | Screen::Full
             | Screen::Browser(_)
             | Screen::Tab(..) => None,
@@ -551,7 +551,6 @@ impl TitleScreen {
             | Screen::Player
             | Screen::Chooser
             | Screen::Show
-            | Screen::Collection
             | Screen::Full
             | Screen::Browser(_)
             | Screen::Tab(..) => None,
@@ -559,7 +558,7 @@ impl TitleScreen {
     }
 
     /// Whether its hero slides in and out: a film's opened from Movies' Continue or Recently
-    /// added, a series' from a tile of TV's, a film's or a title's not in the library from an
+    /// added or a collection's row, a series' from a tile of TV's, a film's or a title's not in the library from an
     /// Explore poster.
     pub fn slides(&self) -> bool {
         match self {
@@ -592,12 +591,11 @@ pub enum Screen {
     ExploreDetail,
     /// A series' seasons and episodes: they come and go by the cross-fade.
     Show,
-    /// A collection's view.
-    Collection,
     Full,
     /// A folder, by its depth.
     Browser(usize),
-    /// A tab; for Explore, its half shown (a change of half is a change of screen).
+    /// A tab, or a collection's view; for Explore, its half shown (a change of half is a
+    /// change of screen).
     Tab(Tab, usize),
 }
 
@@ -608,13 +606,10 @@ impl Screen {
     }
 
     /// A screen a title's screen is opened from, and goes back to, by the morph: a tab, a
-    /// shelf's full list, a folder, a collection's view (not the player, nor the artwork
+    /// collection's view, a shelf's full list, a folder (not the player, nor the artwork
     /// chooser it covers).
     fn opens_titles(self) -> bool {
-        matches!(
-            self,
-            Screen::Tab(..) | Screen::Full | Screen::Browser(_) | Screen::Collection
-        )
+        matches!(self, Screen::Tab(..) | Screen::Full | Screen::Browser(_))
     }
 
     pub fn of(home: &Home) -> Screen {
@@ -636,8 +631,6 @@ impl Screen {
             } else {
                 Screen::Show
             }
-        } else if home.collection.is_some() {
-            Screen::Collection
         } else if home.all.is_some() {
             Screen::Full
         } else if let Some(b) = &home.browser {
@@ -645,7 +638,7 @@ impl Screen {
         } else {
             let half = match home.tab {
                 Tab::Explore => home.explore.half,
-                Tab::Search | Tab::Movies | Tab::Tv => 0,
+                Tab::Search | Tab::Movies | Tab::Tv | Tab::Collection => 0,
             };
             Screen::Tab(home.tab, half)
         }
@@ -682,10 +675,8 @@ pub struct BackdropMemory {
     pub shown: Cell<f32>,
 }
 
-/// [`View::backdrops`]' slot of Explore's hero (the shelves' are 0 and 1).
-pub const EXPLORE_BACKDROP: usize = 2;
-/// [`View::backdrops`]' slot of a collection's view.
-pub const COLLECTION_BACKDROP: usize = 3;
+/// [`View::backdrops`]' slot of Explore's hero (the pages' are their own numbers).
+pub const EXPLORE_BACKDROP: usize = PAGES;
 
 pub struct View {
     /// Each bar item's word, shown (1) or not (0).
@@ -704,8 +695,8 @@ pub struct View {
     /// The corner's carets, more above and more below (`layout::more`): each shown (1) or
     /// not (0), fading on its own.
     pub more: [Spring; 2],
-    /// Each row's scroll, right, by shelf.
-    pub rows: [[Spring; ROWS]; 2],
+    /// Each row's scroll, right, by page (the shelves, a collection's view).
+    pub rows: [[Spring; ROWS]; PAGES],
     /// The tiles' focus, kept while one glows or fades.
     pub tiles: HashMap<TileId, Spring>,
     pub menu: Spring,
@@ -735,11 +726,11 @@ pub struct View {
     /// A show's Request more bubble: how far it shows, and its focus (0 to 1).
     pub more_shown: Spring,
     pub more_focus: Spring,
-    /// Each shelf's hero: the one shown, the one before it, and how far the change from it
+    /// Each page's hero: the one shown, the one before it, and how far the change from it
     /// has come (0 to 1: the backdrop and the words cross-fade).
-    pub hero_now: [Option<ItemId>; 2],
-    pub hero_was: [Option<ItemId>; 2],
-    pub hero_mix: [Spring; 2],
+    pub hero_now: [Option<ItemId>; PAGES],
+    pub hero_was: [Option<ItemId>; PAGES],
+    pub hero_mix: [Spring; PAGES],
     /// Explore, by half: each row's scroll, right; the window chooser's lens (the window's
     /// index). Whether the chooser has the focus (0 to 1); the switch's lens (the half's
     /// index) and whether it has the focus; the half's content coming in (0 to 1) at each
@@ -762,9 +753,8 @@ pub struct View {
     /// in once they are answered while it shows.
     told_now: Option<(tern_api::library::Kind, u64)>,
     pub told: Spring,
-    /// The backdrops that follow the focus: each shelf's hero's, Explore's, a collection's
-    /// view's.
-    pub backdrops: [BackdropMemory; 4],
+    /// The backdrops that follow the focus: each page's hero's, Explore's.
+    pub backdrops: [BackdropMemory; PAGES + 1],
     /// A film's versions unfolding from its Play capsule (0: the capsule; 1: the list), on
     /// the hero's morph spring, and the list as it was last shown, kept while it folds
     /// back.
@@ -774,16 +764,6 @@ pub struct View {
     pub picker_scroll: Spring,
     /// Each list's scroll bar's focus (0 to 1), by [`ListId::index`].
     pub bars: [Spring; ListId::COUNT],
-    /// A collection's view: its hero's title (the collection's entry or a film's), the one
-    /// before it and the change from it (0 to 1, the words and backdrop cross-fading); its
-    /// row's scroll (pixels); its Play's focus (0 to 1).
-    pub coll_now: Option<ItemId>,
-    pub coll_was: Option<ItemId>,
-    pub coll_mix: Spring,
-    pub coll_row: Spring,
-    pub coll_play: Spring,
-    /// Whether a collection's view was open when the springs last followed it.
-    coll_open: bool,
     /// Settings' motion.
     pub set: SetSprings,
     /// The Search tab's motion.
@@ -851,7 +831,7 @@ impl View {
             page: Spring::new(0.0, speed::MOVE),
             peek: Spring::new(layout::ROWS_PEEK, speed::HERO_MOVE),
             more: springs(speed::FADE),
-            rows: [springs(speed::MOVE), springs(speed::MOVE)],
+            rows: [springs(speed::MOVE); PAGES],
             tiles: HashMap::new(),
             menu: Spring::new(0.0, speed::FADE),
             settings: Spring::new(0.0, speed::FADE),
@@ -873,9 +853,9 @@ impl View {
             bubble_focus: Spring::new(0.0, speed::FADE),
             more_shown: Spring::new(0.0, speed::FADE),
             more_focus: Spring::new(0.0, speed::FADE),
-            hero_now: [None; 2],
-            hero_was: [None; 2],
-            hero_mix: [Spring::new(1.0, speed::HERO_FADE); 2],
+            hero_now: [None; PAGES],
+            hero_was: [None; PAGES],
+            hero_mix: [Spring::new(1.0, speed::HERO_FADE); PAGES],
             explore_rows: [springs(speed::MOVE), springs(speed::MOVE)],
             window_lens: [Spring::new(
                 crate::explore::window_index(crate::explore::DEFAULT_WINDOW) as f32,
@@ -899,12 +879,6 @@ impl View {
             picker_shown: None,
             picker_scroll: Spring::new(0.0, speed::MOVE),
             bars: springs(speed::FADE),
-            coll_now: None,
-            coll_was: None,
-            coll_mix: Spring::new(1.0, speed::HERO_FADE),
-            coll_row: Spring::new(0.0, speed::MOVE),
-            coll_play: Spring::new(0.0, speed::FADE),
-            coll_open: false,
             set: SetSprings::new(),
             search: SearchSprings::new(),
             wiz: WizSprings::new(),
@@ -974,9 +948,6 @@ impl View {
                 &mut self.explore_mix,
                 &mut self.picker,
                 &mut self.picker_scroll,
-                &mut self.coll_mix,
-                &mut self.coll_row,
-                &mut self.coll_play,
             ])
             .chain(&mut self.bars)
             .chain(&mut self.window_lens)
@@ -1193,7 +1164,10 @@ impl View {
                 ghost.shade
             };
         }
-        if before != now {
+        // (a collection's own is held whole, its film's coming over it: `View::sync`)
+        let held =
+            self.shown_tab == Tab::Collection && !before.is_empty() && now.starts_with(&before);
+        if before != now && !held {
             let mut back: Vec<Shape> = ghost
                 .background
                 .iter()
@@ -1331,7 +1305,7 @@ impl View {
             target(&mut self.bar_lit[i], lit);
             target(
                 &mut self.bar_active[i],
-                !lit && item.tab() == Some(home.tab),
+                !lit && item.tab() == Some(home.bar_tab()),
             );
         }
         // the same springs for the hero's buttons and a title's screen's, which are the same
@@ -1357,7 +1331,17 @@ impl View {
         let (above, below) = layout::more(home);
         target(&mut self.more[0], above);
         target(&mut self.more[1], below);
-        for (k, c) in home.content.iter().enumerate() {
+        if home.collection.is_none() {
+            // the next one opened has a hero of its own to show, not a change from this one's
+            self.hero_now[COLLECTION] = None;
+        }
+        // a collection's films come (with its view, or once the core told them): each where it
+        // is, nothing gliding there
+        let came = home.collection.is_some() && self.hero_now[COLLECTION].is_none();
+        for k in 0..PAGES {
+            let Some(c) = home.page(k) else {
+                continue;
+            };
             for (r, row) in c.rows.iter().enumerate().take(ROWS) {
                 self.rows[k][r].to(layout::row_scroll(row));
             }
@@ -1418,6 +1402,12 @@ impl View {
                 .to(1.0);
         }
         self.tiles.retain(|_, s| !(s.settled() && s.target == 0.0));
+        if came {
+            let tiles = self.tiles.iter_mut().filter(|(id, _)| id.0 == COLLECTION);
+            for s in tiles.map(|(_, s)| s).chain(&mut self.rows[COLLECTION]) {
+                s.snap(s.target);
+            }
+        }
         // Explore: each half's rows' scroll and window, the chooser, the switch, the hero's
         // change of title
         for (h, half) in home.explore.halves.iter().enumerate() {
@@ -1463,9 +1453,24 @@ impl View {
         if home.tab != self.shown_tab {
             // one tab fades out and the other in (the turn), each where it is: nothing of a
             // page moves (the user, 2026-12-29)
-            self.shown_tab = home.tab;
+            let was = std::mem::replace(&mut self.shown_tab, home.tab);
             self.page.snap(self.page.target);
             self.peek.snap(self.peek.target);
+            // a collection's view, and what it was opened from as it closes, comes with the
+            // focus on a tile already
+            if was == Tab::Collection || home.tab == Tab::Collection {
+                for s in self.tiles.values_mut().chain(&mut self.more) {
+                    s.snap(s.target);
+                }
+            }
+            if let Some(v) = &home.collection {
+                // the collection's own backdrop (its card's hero's) stays until its film's is
+                // there to come over it
+                let mem = &self.backdrops[COLLECTION];
+                mem.held.set(layout::backdrop_of(Some(&v.entry)));
+                mem.now.set(None);
+                mem.shown.set(0.0);
+            }
         }
         self.search.sync(home);
         let part_came = self.wiz.sync(home);
@@ -1504,7 +1509,6 @@ impl View {
         }
         self.play.sync(home, now);
         self.sync_picker(home);
-        self.sync_collection(home);
         let depth = home.browser.as_ref().map_or(0, |b| b.levels.len());
         if depth != self.shown_depth {
             // a folder opened or left: it comes in where it is, its grid at its place
@@ -1609,51 +1613,6 @@ impl View {
         }
     }
 
-    /// A collection's view: its hero's change of title, its row's scroll and its Play's
-    /// focus; opened, it comes in where it is.
-    fn sync_collection(&mut self, home: &Home) {
-        let Some(v) = &home.collection else {
-            self.coll_open = false;
-            self.coll_play.to(0.0);
-            return;
-        };
-        let hero = Some(v.hero_item().id);
-        let scroll = v.first as f32 * layout::COL;
-        let on_play =
-            v.at == crate::collection::At::Play && home.detail.is_none() && home.overlay.is_none();
-        if !self.coll_open {
-            self.coll_open = true;
-            self.coll_now = hero;
-            self.coll_was = None;
-            self.coll_mix.snap(1.0);
-            self.coll_row.snap(scroll);
-            self.coll_play.snap(if on_play { 1.0 } else { 0.0 });
-        }
-        if hero != self.coll_now {
-            self.coll_was = self.coll_now;
-            self.coll_now = hero;
-            self.coll_mix.snap(0.0);
-            self.coll_mix.to(1.0);
-        }
-        self.coll_row.to(scroll);
-        target(&mut self.coll_play, on_play);
-        let focused = match v.at {
-            crate::collection::At::Film(c) if home.detail.is_none() && home.overlay.is_none() => {
-                Some((COLLECTION, 0, c))
-            }
-            crate::collection::At::Film(_) | crate::collection::At::Play => None,
-        };
-        for (id, s) in self.tiles.iter_mut().filter(|(id, _)| id.0 == COLLECTION) {
-            target(s, Some(*id) == focused);
-        }
-        if let Some(id) = focused {
-            self.tiles
-                .entry(id)
-                .or_insert_with(|| Spring::new(0.0, speed::MOVE))
-                .to(1.0);
-        }
-    }
-
     /// The clock the springs last moved at, set: the next step moves them from `at`.
     pub fn restart(&mut self, at: Duration) {
         self.last = Some(at);
@@ -1703,9 +1662,6 @@ impl View {
                 &mut self.explore_mix,
                 &mut self.picker,
                 &mut self.picker_scroll,
-                &mut self.coll_mix,
-                &mut self.coll_row,
-                &mut self.coll_play,
             ])
             .chain(&mut self.bars)
             .chain(&mut self.window_lens)
@@ -1761,9 +1717,6 @@ impl View {
                 &self.explore_mix,
                 &self.picker,
                 &self.picker_scroll,
-                &self.coll_mix,
-                &self.coll_row,
-                &self.coll_play,
             ])
             .chain(&self.bars)
             .chain(&self.window_lens)

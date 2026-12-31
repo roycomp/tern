@@ -213,6 +213,7 @@ fn playing(h: &mut Home) {
 mod bars;
 mod bubbles;
 mod chapters;
+mod collection;
 mod explore_hero;
 mod online;
 mod series;

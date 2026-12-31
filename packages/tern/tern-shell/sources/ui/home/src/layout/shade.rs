@@ -18,7 +18,7 @@
 //! renderer darkens the backdrop by it in the draw that lays the backdrop
 //! (`crate::scene::Shade`, `crate::shaders::GROUND_FS`).
 
-use crate::home::Home;
+use crate::home::{Home, Tab};
 use crate::scene::{Shade, VIEW_W};
 use crate::view::View;
 
@@ -93,6 +93,12 @@ pub(crate) fn shade(home: &Home, view: &View) -> Shade {
             ..s
         }
     };
+    // the quad-bar's corner: not in a collection's view, which has no bars
+    let bars = if home.tab == Tab::Collection {
+        0.0
+    } else {
+        1.0
+    };
     // a title's screen: its hero, its details, or between (its artwork to choose from comes over
     // its details)
     let title = match (&home.detail, &home.explore_detail) {
@@ -103,8 +109,8 @@ pub(crate) fn shade(home: &Home, view: &View) -> Shade {
     if let Some((open, slides, by_hero)) = title {
         let p = view.openness(open);
         return match (slides, by_hero) {
-            (true, _) => with_bars(sprung(p), 1.0 - view.slid()),
-            (false, true) => with_bars(sprung(p), 1.0),
+            (true, _) => with_bars(sprung(p), bars * (1.0 - view.slid())),
+            (false, true) => with_bars(sprung(p), bars),
             (false, false) => hill(ROWS_PEEK, p),
         };
     }
@@ -112,13 +118,13 @@ pub(crate) fn shade(home: &Home, view: &View) -> Shade {
         // a series' episodes, words all over its backdrop: as its details, which open them
         return hill(ROWS_PEEK, 1.0);
     }
-    if home.collection.is_some() {
-        return hill(-super::collection::LIFT, 0.0);
-    }
     // the full list and the folders have no hero and no backdrop, nor has a tab without a title
-    let hero = match home.tab.shelf() {
-        Some(_) => home.hero().is_some(),
-        None => home.tab == crate::home::Tab::Explore && home.explore.hero_item().is_some(),
+    // (a collection's view has the collection's before its films came)
+    let hero = match home.tab {
+        Tab::Collection => true,
+        Tab::Movies | Tab::Tv => home.hero().is_some(),
+        Tab::Explore => home.explore.hero_item().is_some(),
+        Tab::Search => false,
     };
     if home.all.is_some() || home.browser.is_some() || !hero {
         return Shade::NONE;
@@ -126,5 +132,5 @@ pub(crate) fn shade(home: &Home, view: &View) -> Shade {
     // (a title's screen going back into the tab's hero)
     let p = super::held_closing(view).map_or(0.0, |(_, p)| p);
     let away = view.sliding_out().map_or(0.0, |(_, s)| s);
-    with_bars(sprung(p), 1.0 - away)
+    with_bars(sprung(p), bars * (1.0 - away))
 }

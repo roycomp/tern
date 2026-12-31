@@ -111,8 +111,8 @@ pub struct DetailView {
     /// Details), opened by a hero's Details it is open at once. Its second button reads
     /// Details while it is shut, Options while it is open.
     pub open: bool,
-    /// Opened by OK on a tile of Movies' Recently added, of TV's or on an Explore poster,
-    /// whose title the hero showed: that hero comes down to the title's as the screen opens
+    /// Opened by OK on a tile of Movies' first row, of a collection's, of TV's or on an Explore
+    /// poster, whose title the hero showed: that hero comes down to the title's as the screen opens
     /// and goes back up on Back (`crate::layout::film_slide`); from anywhere else it
     /// cross-fades.
     pub slides: bool,

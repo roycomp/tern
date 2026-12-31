@@ -38,6 +38,19 @@ fn on_tile(row: usize, col: usize) -> Rig {
     r
 }
 
+/// As [`on_tile`], on tile `col` of Movies' films with none of them in progress.
+fn on_film(col: usize) -> Rig {
+    let mut r = on_tile(0, 0);
+    let none = Ok(Vec::new());
+    r.front
+        .home
+        .rows_answered(Kind::Films, LibRow::Resume, none);
+    assert_eq!(r.front.home.content[0].rows[0].lead, 0);
+    r.front.home.focus = Focus::Row { row: 0, col };
+    r.rest();
+    r
+}
+
 /// The item at a place of Movies' rows, and its row's span.
 fn at(r: &Rig, row: usize, col: usize) -> (ItemId, NearAs) {
     let rows = &r.front.home.content[0].rows;
@@ -50,9 +63,10 @@ fn what_is_near_is_the_focused_title_then_the_row_the_way_the_focus_travels() {
     // the fake's Movies have one row of tiles: three of it, the first as it is (two in
     // progress lead it), the others without those
     let first = r.front.home.content[0].rows[0].clone();
-    assert!(first.items.len() >= 6 && first.lead == 2, "the fake's row");
+    assert!(first.items.len() >= 5 && first.lead == 2, "the fake's row");
     let mut plain = first.clone();
     plain.lead = 0;
+    plain.items.extend(crate::testing::films(900, 1));
     r.front.home.content[0].rows = vec![first, plain.clone(), plain];
     r.front.home.focus = Focus::Row { row: 1, col: 2 };
     let focused = (at(&r, 1, 2).0, NearAs::Focused);
@@ -167,10 +181,10 @@ fn a_collection_s_films_are_near_along_its_row() {
     let v = r.front.home.collection.as_ref().expect("the view");
     let films: Vec<ItemId> = v.films().iter().map(|f| f.id).collect();
     assert!(films.len() >= 2, "{films:?}");
-    // on Play: the film the row holds, then along it
+    // the film it opens on (the first not watched), then along its row
     let n = near(&r, Travel::Right);
-    assert_eq!(n[0], (films[0], NearAs::Focused));
-    assert_eq!(n[1], (films[1], NearAs::Tile(1)));
+    assert_eq!(n[0], (films[1], NearAs::Focused));
+    assert_eq!(n[1], (films[0], NearAs::Tile(1)));
     assert_eq!(n.len(), films.len().min(4));
     // their pictures are the films' own: a backdrop and a logo each, the tile's poster
     let k = keys(&r, Travel::Right);
@@ -190,27 +204,27 @@ fn drawn(scene: &Scene) -> Vec<PicKey> {
 
 #[test]
 fn the_pictures_asked_ahead_are_the_ones_the_layout_then_draws() {
-    let mut r = on_tile(0, 4);
+    let mut r = on_film(2);
     let rows = r.front.home.content[0].rows.clone();
     let art = |col: usize| rows[0].items[col].artwork.clone().expect("its artwork");
     // the focused title: its backdrop and its logo, as the hero's place asks for them
     let k = keys(&r, Travel::Right);
-    let focused = art(4);
+    let focused = art(2);
     assert_eq!(k[0].picture, focused.backdrop.expect("a backdrop"));
     assert_eq!((k[0].w, k[0].h), (1920, 1080));
     assert_eq!(k[1].picture, focused.logo.expect("a logo"));
     // then its neighbour's poster and backdrop (it has no logo), and the next one's
-    let next = art(5);
+    let next = art(3);
     assert_eq!(k[2].picture, next.poster.expect("a poster"));
     assert_eq!(k[3].picture, next.backdrop.expect("a backdrop"));
     assert_eq!(next.logo, None);
-    assert_eq!(k[4].picture, art(6).poster.expect("a poster"));
+    assert_eq!(k[4].picture, art(4).poster.expect("a poster"));
     // a title's own pictures only, each once; a title without artwork gives none
     let mut once = k.clone();
     once.sort_by_key(|k| (k.picture, k.w, k.h));
     once.dedup();
     assert_eq!(once.len(), k.len());
-    assert!(rows[0].items[3].artwork.is_none());
+    assert!(rows[0].items[1].artwork.is_none());
     assert_eq!(k.len(), 2 + 2 + 3);
     // the hero has followed the focus: what it draws are those very keys
     for _ in 0..40 {
@@ -229,9 +243,9 @@ fn the_pictures_asked_ahead_are_the_ones_the_layout_then_draws() {
 
 #[test]
 fn a_neighbour_s_pictures_are_on_the_gpu_before_the_focus_reaches_it() {
-    let mut r = on_tile(0, 4);
+    let mut r = on_film(2);
     let rows = r.front.home.content[0].rows.clone();
-    let next = rows[0].items[5].artwork.clone().expect("its artwork");
+    let next = rows[0].items[3].artwork.clone().expect("its artwork");
     // a second and a half at rest on the tile
     for _ in 0..90 {
         r.frame();
@@ -267,7 +281,7 @@ fn a_neighbour_s_pictures_are_on_the_gpu_before_the_focus_reaches_it() {
     for _ in 0..40 {
         r.frame();
     }
-    assert_eq!(r.front.home.focus, Focus::Row { row: 0, col: 5 });
+    assert_eq!(r.front.home.focus, Focus::Row { row: 0, col: 3 });
     {
         let log = r.log.borrow();
         let scene = log.scene.as_ref().expect("a frame");
@@ -285,7 +299,7 @@ fn a_neighbour_s_pictures_are_on_the_gpu_before_the_focus_reaches_it() {
     // and what is near now starts with it and lies further along the row
     assert_eq!(r.front.travel, Travel::Right);
     assert_eq!(r.front.near.first(), Some(&backdrop));
-    let further = rows[0].items[6].artwork.clone().expect("its artwork");
+    let further = rows[0].items[4].artwork.clone().expect("its artwork");
     assert!(
         r.front
             .near

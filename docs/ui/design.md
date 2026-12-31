@@ -147,11 +147,18 @@ This replaces what the two sections below say where they differ; it is not built
   the right". Moving right through Continue reaches Recently added, which then takes the
   whole width as it does alone, with a small left arrow by its title; Left from its first
   tile, or Back, returns to Continue. Nothing in progress: Recently added alone.
+- **A title shows once: in Continue, or in Recently added** (the user, 2026-12-30 of series,
+  2026-12-31 of films: "if a movie is in the continue area, it should not show in the recently
+  added area too"). One rule for both views (`home::same_title`): the same film, by whichever of
+  its versions, or the same series, by whichever of its episodes. Played from Recently added, it
+  goes to Continue and the hero and the focus go with it; watched to its end, or its place
+  cleared, it is back in its place. The hero picks among the Recently added left, and from
+  Continue when every one is in progress (the row is then Continue alone). A collection's card
+  stays while a film of it is in Continue: the core gives the film itself there, and the card
+  stands for its other films too.
 - **TV shows only series:** every TV tile is the series' poster, never an episode's
   still. Recently added lists a series once (by its newest episode), and not at all while it
-  is in Continue (the user, 2026-12-30: never twice; its episodes are at Details, Episodes).
-  Played from Recently added, it goes to Continue and the hero and the focus go with it; with
-  every series in progress the hero picks from Continue. **Continue** is in
+  is in Continue (above; its episodes are at Details, Episodes). **Continue** is in
   recently-watched order, one tile per series: the episode in progress (with its progress
   bar), or the next episode after the last one watched; a small `S01E02` tag sits at the
   foot of the poster.
@@ -230,9 +237,10 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   carries the item's name in two lines, as before; under TV Continue's tag only the series'
   name, above the tag, which says the episode (2026-12-30). **Nothing is written under a poster** of
   Movies' or TV's rows, the focused one included (the user, 2026-12-30: "its already shown in
-  the hero view so its redundant"); the full list's and a collection's focused poster keep their
-  caption (its title and its year or episode). A resume point with a known length: a thin white
-  progress bar along the tile's foot; watched: a green tick at its top right.
+  the hero view so its redundant") and of a collection's view (2026-12-30); the full list's
+  focused poster keeps its caption (its title and its year or episode). A resume point with a
+  known length: a thin white progress bar along the tile's foot; watched: a green tick at its
+  top right.
 - **A focused poster grows as one thing** (the user, 2026-12-30: "make it grow with the poster
   in unison"): by 8 % about its middle, and all that stands on it by the same factor in every
   frame: TV's `S01E02` tag, the progress bar, the tick, the name on a poster not there yet, the
@@ -303,7 +311,7 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   user, 2026-12-17); the rotation's time and the frame rate are unchanged.
 - **A button bubble with the focus is 10 % bigger than at rest** (the user, 2026-12-28; 5 %
   until then; `layout::BUTTON_GROW`): Play or Resume, Details, Options, Request, Request
-  more, a collection's and a show's bubbles. It grows about its middle, its word and icon
+  more, a show's bubbles. It grows about its middle, its word and icon
   with it, drawn from letters of the grown size (`text::Face::Grown`, `IconSize::Grown`), so
   they are sharp at rest and grown alike (`layout::Growing`). Two bubbles of a row stand
   28 px apart (`BUTTON_GAP`; 22 until then, 18 beside a show's bar of seasons): at least
@@ -1729,7 +1737,7 @@ individual movies. When the collection is selected only then should the individu
 show as a row on the bottom with their hero view above. Just like the movies home view looks
 now really." The core decides what a film's versions are and which films a collection shows
 in place of (`tern-api`'s "Versions and collections"); the UI shows them. As built
-(`ui/home/src/versions.rs`, `collection.rs`, `layout/versions.rs`, `layout/collection.rs`):
+(`ui/home/src/versions.rs`, `collection.rs`, `layout/versions.rs`):
 
 - **The version selector.** Play (Resume) on a film the core lists two or more versions of,
   on any hero (Movies', Explore's library film) or a film's own screen (its title hero, its
@@ -1767,24 +1775,23 @@ in place of (`tern-api`'s "Versions and collections"); the UI shows them. As bui
   Details on its hero, opens the **collection's view**; Play (the card's Play key, the
   hero's Play) plays what the core picks (its film played last while unwatched, else its
   first not watched).
-- **The collection's view**, laid out as Movies' home with the focus on a row, no bars, the
-  whole lifted as Movies' page is for its first row (so a focused poster's caption ends
-  inside the frame): the hero's cluster at the hero's place (the collection's logo or name,
-  its facts, two lines of its overview, and under them its **Play**) over its backdrop, and
-  one row, "Films in this collection", of its films on the box in release order (asked of
-  the core as it opens; "Loading the collection…" meanwhile, a line if it can't be had).
-  The focus starts on Play. Down reaches the row; Left and Right move along it, and the
-  hero **follows the film the focus rests on** (after a quarter of a second, as Movies'
-  does), its words and backdrop cross-fading as Movies' hero's do, the collection's Play
-  going with the collection's words. Up returns to Play, the hero to the collection. OK on
-  a film is OK on a film anywhere: its hero (Play, which may unfold its versions, and
-  Details, which slides its details in), or it resumes when in progress; the Play key plays
-  it. Back from a film returns to the view where it was; Back from the view returns to where
-  it was opened, the focus on the card.
-- **Its motion** is a plain cross-fade, in and (Back) out, wherever it is opened from (the
-  user, 2026-12-28: "just be a fade to the new screen rather than a slide"; from Movies'
-  Recently added it slid up from below the frame until then). A film opened from the view
-  cross-fades too.
+- **The collection's view is Movies' home with one row and no bars** (the user, 2026-12-30:
+  "make it the same as the movies home view"). It is a page beside Movies' and TV's shelves
+  (`home::COLLECTION`), drawn, moved and driven by the same code, so what this document says of
+  Movies' hero, rows, shade, OK's slide and Details holds here; a test compares the two frame by
+  frame. Its own:
+  - The row's title is the collection's name; its films on the box stand in release order (asked
+    of the core as it opens; "Loading the collection…" meanwhile, a line if they can't be had or
+    none is left).
+  - It opens on the row, on the film in progress (the one Continue has first), else the first
+    not watched, else the first, the hero already that film's. The collection's backdrop, its
+    card's, stays until the film's comes over it.
+  - Nothing is above the hero: Up stays, and Back goes to the row, to the film it left. Back
+    from the row leaves to where the view was opened, the focus on the card.
+  - The hero never changes by itself, and Left and Right step through nothing.
+  - The collection as a whole is played from its card.
+- **Its motion**, in and (Back) out, is a plain cross-fade, wherever it is opened from (the
+  user, 2026-12-28: "just be a fade to the new screen rather than a slide").
 - **A film's information** (its details' pane): a film of a collection shows a
   **Collection** line with its name in the film's column (the name asked of the core by the
   collection's entry when the view isn't open); a film of two versions or more starts its
@@ -1793,6 +1800,5 @@ in place of (`tern-api`'s "Versions and collections"); the UI shows them. As bui
   file's facts under it (its audio and subtitles taking less room when it is needed).
 - **The player** keeps its fades only.
 - *Open*: whether the selector should also come from a tile's OK for a film not in
-  progress (it opens the title's hero today, whose Play offers it); whether a collection's
-  hero wants a Details of its own (its films' information); and the liquid-glass look of
+  progress (it opens the title's hero today, whose Play offers it); and the liquid-glass look of
   the panel over video is unchanged (the selector never shows over the player).

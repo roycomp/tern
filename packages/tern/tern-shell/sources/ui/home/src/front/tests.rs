@@ -436,9 +436,9 @@ fn the_library_fills_the_tabs_play_plays_an_item_and_back_stops() {
     );
     assert!(rows[1].items.is_empty());
     assert_eq!(rows[0].lead, 2);
-    // the last played first; the films' items, the last added first
+    // the last played first; the films' items, the last added first, without those two
     let ids = |row: &crate::home::Row| row.items.iter().map(|i| i.id.0).collect::<Vec<_>>();
-    assert_eq!(ids(&rows[0]), vec![4, 1, 8, 4, 3, 2, 1]);
+    assert_eq!(ids(&rows[0]), vec![4, 1, 8, 3, 2]);
     assert!(!r.front.home.content[1].rows.is_empty());
     assert!(r.front.home.hero().is_some());
     // Down past the hero to Resume, the Play key: the core plays the item from where it stopped

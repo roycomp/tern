@@ -230,9 +230,10 @@ pub enum VersionsShot {
     Detail(u8),
     /// Movies with the focus on "The Loft Trilogy"'s card in Recently added.
     Card,
-    /// The collection's view at rest (the collection's hero), or with its `n`th film focused
-    /// (1 the first).
+    /// The collection's view as it opens (0), or with its `n`th film focused (1 the first).
     View(u8),
+    /// The collection's view with the focus on its hero's Play (Up from its row).
+    ViewHero,
     /// The details of a film of the collection, made up with two versions: its information
     /// names the collection and the versions.
     Info,
@@ -240,7 +241,7 @@ pub enum VersionsShot {
 
 impl VersionsShot {
     /// `versions-hero-<pct>`, `versions-detail-<pct>`, `collection-card`, `collection-view`,
-    /// `collection-view-<n>`, `collection-info`.
+    /// `collection-view-<n>`, `collection-hero`, `collection-info`.
     pub fn parse(s: &str) -> Option<VersionsShot> {
         if let Some(p) = s.strip_prefix("versions-hero-") {
             return Some(VersionsShot::Hero(p.parse::<u8>().ok()?.min(100)));
@@ -254,6 +255,7 @@ impl VersionsShot {
         Some(match s {
             "collection-card" => VersionsShot::Card,
             "collection-view" => VersionsShot::View(0),
+            "collection-hero" => VersionsShot::ViewHero,
             "collection-info" => VersionsShot::Info,
             _ => return None,
         })
@@ -289,8 +291,8 @@ pub(super) fn collection_told(home: &mut Home, now: Duration) {
     home.item_answered(&collection(true), now);
 }
 
-/// The collection's view open, its films told.
-fn open_collection(home: &mut Home, now: Duration) {
+/// The collection's view open, its films told, the focus on one of them.
+pub(super) fn open_collection(home: &mut Home, now: Duration) {
     if let Some(f) = place(home, LOFT) {
         home.focus = f;
     }
@@ -341,15 +343,26 @@ pub(super) fn png(
         }
         VersionsShot::View(n) => {
             open_collection(&mut home, now);
-            for k in 0..n {
-                let key = if k == 0 { Key::Down } else { Key::Right };
-                home.key(key, false, now);
+            if n > 0 {
+                let films = home.collection.as_ref().map_or(0, |v| v.films().len());
+                for _ in 1..films {
+                    home.key(Key::Left, false, now);
+                }
+                for _ in 1..n {
+                    home.key(Key::Right, false, now);
+                }
             }
+            home.tick(now);
             home.tick(now + Duration::from_secs(1));
+        }
+        VersionsShot::ViewHero => {
+            open_collection(&mut home, now);
+            home.key(Key::Up, false, now);
         }
         VersionsShot::Info => {
             open_collection(&mut home, now);
-            for k in [Key::Down, Key::Right, Key::Select, Key::Right, Key::Select] {
+            // (it opens on the second of its two films, the first watched)
+            for k in [Key::Up, Key::Right, Key::Select] {
                 home.key(k, false, now);
             }
             if let Some(d) = home.detail.as_mut() {

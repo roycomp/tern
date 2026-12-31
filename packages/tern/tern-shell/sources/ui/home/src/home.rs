@@ -20,10 +20,16 @@
 //! changed, the focus kept on its row and its item when a row comes or goes (Resume, after a
 //! file is started or finished). A row of posters keeps [`VISIBLE`] columns on screen; the
 //! TV's Resume shows its episodes as wide tiles two columns each ([`Row::span`]), the focus
-//! keeping its place on screen from row to row in columns. Play on a tile (OK too on a film
-//! in progress) or the hero's Play plays the item by its id: the core opens its file from
-//! where it stopped. OK on any other film, or on any series of TV's, brings its own hero
-//! (`crate::detail`), the tab's coming down to its place where it shows that title already.
+//! keeping its place on screen from row to row in columns. Play on a tile or the hero's
+//! Play plays the item by its id: the core opens its file from where it stopped. OK on a film,
+//! or on any series of TV's, brings its own hero (`crate::detail`), the tab's coming down to
+//! its place where it shows that title already. A title in progress stands in Continue alone,
+//! not among the recently added too.
+//!
+//! A collection's view (`crate::collection`) is one more page of the same kind: its films in one
+//! row, its hero the film's the focus rests on, the keys the shelves' own; with no bar, Up from
+//! the hero goes nowhere, Back from it returns to the row and Back from the row to where the
+//! view was opened.
 //!
 //! The hero shows one of the recently added, a new one picked at random every [`Home::hero_every`]
 //! while the focus isn't on it (and Home shows the tab, nothing over it); while Play or
@@ -164,23 +170,29 @@ pub enum Tab {
     Movies,
     Tv,
     Explore,
+    /// A collection's view ([`Home::collection`] holds it while it shows): a page like Movies'
+    /// but no tab of the bar's, which isn't there.
+    Collection,
 }
 
 impl Tab {
+    /// Its item in the bar (a collection's films are Movies').
     pub fn item(self) -> Item {
         match self {
             Tab::Search => Item::Search,
-            Tab::Movies => Item::Movies,
+            Tab::Movies | Tab::Collection => Item::Movies,
             Tab::Tv => Item::Tv,
             Tab::Explore => Item::Explore,
         }
     }
 
-    /// The shelf it shows (Movies 0, TV 1), for the tabs with rows.
+    /// The page it shows (Movies 0, TV 1, a collection's view [`COLLECTION`]), for the tabs
+    /// with rows ([`Home::page`]).
     pub fn shelf(self) -> Option<usize> {
         match self {
             Tab::Movies => Some(0),
             Tab::Tv => Some(1),
+            Tab::Collection => Some(COLLECTION),
             Tab::Search | Tab::Explore => None,
         }
     }
@@ -254,12 +266,18 @@ pub fn is_top(row: lib::Row) -> bool {
     matches!(row, lib::Row::TopRated(_))
 }
 
-/// Whether two rows are the same row of a shelf ("Top rated" in any window is one row).
 /// Whether `item` is the item `id`, or the same film by another of its versions.
 fn is_film(item: &lib::Item, id: ItemId) -> bool {
     item.id == id || crate::versions::has_version(item, id)
 }
 
+/// Whether `a` and `b` stand for the same title: the same film, by whichever of its versions,
+/// or the same series, by whichever of its episodes.
+fn same_title(a: &lib::Item, b: &lib::Item) -> bool {
+    crate::versions::same_film(a, b) || (a.show.is_some() && a.show == b.show)
+}
+
+/// Whether two rows are the same row of a shelf ("Top rated" in any window is one row).
 fn same_row(a: lib::Row, b: lib::Row) -> bool {
     a == b || (is_top(a) && is_top(b))
 }
@@ -370,6 +388,11 @@ pub enum Overlay {
     Settings,
 }
 
+/// The pages with rows of the library's titles under a hero: Movies' and TV's shelves, and a
+/// collection's view ([`Home::page`]).
+pub const PAGES: usize = 3;
+/// The page of a collection's view.
+pub const COLLECTION: usize = 2;
 /// Rows a shelf shows at most, and tiles a row at most.
 pub const ROWS: usize = ROW_ORDER.len();
 pub const ROW_TILES: usize = crate::library::ROW_LIMIT as usize;
@@ -458,7 +481,7 @@ impl Row {
     }
 
     /// The titles the hero picks from: the row's own, or what is in progress when that is all
-    /// there is (every series begun).
+    /// there is (every one of them begun).
     fn picks(&self) -> Vec<ItemId> {
         let from = if self.items.len() > self.lead {
             self.lead
@@ -468,13 +491,12 @@ impl Row {
         self.items.iter().skip(from).map(|i| i.id).collect()
     }
 
-    /// The tile of the series `show` among what is in progress.
-    fn lead_of(&self, show: Option<lib::ShowId>) -> Option<usize> {
-        let show = show?;
+    /// The tile of the title `item` stands for among what is in progress.
+    fn lead_of(&self, item: &lib::Item) -> Option<usize> {
         self.items
             .iter()
             .take(self.lead)
-            .position(|i| i.show == Some(show))
+            .position(|i| same_title(i, item))
     }
 
     /// Scrolled so that tile `col` shows. Among what is in progress the window is
@@ -541,7 +563,7 @@ pub struct Content {
 }
 
 impl Content {
-    fn new(kind: Kind) -> Content {
+    pub(crate) fn new(kind: Kind) -> Content {
         Content {
             kind,
             answers: [Answer::Waiting, Answer::Waiting, Answer::Waiting],
@@ -697,8 +719,8 @@ pub struct Home {
     /// The series' screen its episodes (`show`) were opened from, without them: Back from
     /// them returns to it.
     page: Option<Box<crate::detail::DetailView>>,
-    /// A collection's view (`crate::collection`), over whatever it was opened from (a film
-    /// of it opens over it).
+    /// A collection's view (`crate::collection`), while it is the page shown
+    /// ([`Tab::Collection`]): it holds what it was opened from (a film of it opens over it).
     pub collection: Option<CollectionView>,
     /// A film's versions to choose from, unfolded from the Play capsule it was played by
     /// (`crate::versions`): it takes the keys while it shows.
@@ -967,17 +989,23 @@ impl Home {
         }
         c.answers[at] = answer;
         self.make_rows(k);
-        // a film's versions offered from a hero that shows another title now: folded
+        if self.tab.shelf() == Some(k) {
+            self.fold_versions();
+        }
+        true
+    }
+
+    /// A film's versions offered from the hero of a page that shows another title now:
+    /// folded.
+    fn fold_versions(&mut self) {
         if let Some(p) = &self.versions
             && p.at == PickerAt::Hero
-            && self.tab.shelf() == Some(k)
             && !self
                 .hero()
                 .is_some_and(|h| crate::versions::same_film(h, &p.film))
         {
             self.versions = None;
         }
-        true
     }
 
     /// Where the focus `f` (on shelf `k`'s rows as they were, `old`) goes in its rows as they
@@ -985,12 +1013,17 @@ impl Home {
     fn remap(&self, k: usize, old: &[Row], f: Focus) -> Focus {
         let rows = &self.content[k].rows;
         let top = rows.iter().position(|r| is_top(r.which));
+        let bar = Focus::Bar(if k == shelf_of(Kind::Films) {
+            Item::Movies
+        } else {
+            Item::Tv
+        });
         let Focus::Row { row, col } = f else {
             // the chooser goes with its row: else the row above it, the hero, the bar
             return match (f, top) {
                 (Focus::Window, None) => match rows.len() {
                     0 if self.content[k].hero.is_some() => Focus::Hero(HeroButton::Play),
-                    0 => Focus::Bar(self.tab.item()),
+                    0 => bar,
                     n => Focus::Row {
                         row: n - 1,
                         col: rows[n - 1]
@@ -1011,15 +1044,12 @@ impl Home {
         {
             return Focus::Window;
         }
-        let (item, show) = was
-            .items
-            .get(col)
-            .map_or((None, None), |i| (Some(i.id), i.show));
+        let item = was.items.get(col);
         let Some(r) = rows.iter().position(|r| same_row(r.which, was.which)) else {
             // its row went (Resume, emptied): the row now in its place, else the one above
             return match rows.len() {
                 0 if self.content[k].hero.is_some() => Focus::Hero(HeroButton::Play),
-                0 => Focus::Bar(self.tab.item()),
+                0 => bar,
                 n => {
                     let r = row.min(n - 1);
                     Focus::Row {
@@ -1034,9 +1064,9 @@ impl Home {
             return Focus::Window;
         }
         let c = item
-            .and_then(|id| to.items.iter().position(|i| is_film(i, id)))
-            // a series played since: in progress now, or at another episode
-            .or_else(|| to.lead_of(show))
+            .and_then(|w| to.items.iter().position(|i| is_film(i, w.id)))
+            // a title played since: in progress now, or a series at another episode
+            .or_else(|| to.lead_of(item?))
             .unwrap_or(col)
             .min(to.items.len().saturating_sub(1));
         Focus::Row { row: r, col: c }
@@ -1070,9 +1100,10 @@ impl Home {
                 } else {
                     &[]
                 };
-                // a series in progress shows once, in Continue (the user, 2026-12-30)
-                let twice =
-                    |i: &&lib::Item| i.show.is_some() && lead.iter().any(|l| l.show == i.show);
+                // a title in progress shows once, in Continue: a series (the user, 2026-12-30),
+                // a film (2026-12-31). A collection's card stays: it stands for its other films
+                // too, and Continue has the film itself
+                let twice = |i: &&lib::Item| lead.iter().any(|l| same_title(l, i));
                 let own: Vec<lib::Item> = match a {
                     Answer::Items(items) => items
                         .iter()
@@ -1102,15 +1133,14 @@ impl Home {
                 }
                 // the focus on its item, in the part of the row it was in
                 let col = was.map_or(0, |w| {
-                    let id = w.items.get(w.col).map(|i| i.id);
-                    // a series played since: in progress now, or at another episode
-                    let show = w.items.get(w.col).and_then(|i| i.show);
-                    let led = || show.and_then(|s| lead.iter().position(|i| i.show == Some(s)));
+                    let on = w.items.get(w.col);
+                    // a title played since: in progress now, or a series at another episode
+                    let led = || on.and_then(|o| lead.iter().position(|i| same_title(i, o)));
                     let at = |from: usize, to: usize| {
-                        id.and_then(|id| {
+                        on.and_then(|o| {
                             items[from..to]
                                 .iter()
-                                .position(|i| is_film(i, id))
+                                .position(|i| is_film(i, o.id))
                                 .map(|p| p + from)
                         })
                     };
@@ -1119,7 +1149,11 @@ impl Home {
                             .or_else(led)
                             .unwrap_or(w.col - w.lead + n)
                     } else {
-                        at(0, n).or_else(led).unwrap_or(w.col)
+                        // (watched to its end since: back among the row's own)
+                        at(0, n)
+                            .or_else(led)
+                            .or_else(|| at(n, items.len()))
+                            .unwrap_or(w.col)
                     }
                 });
                 let col = col.min(items.len() - 1);
@@ -1147,19 +1181,15 @@ impl Home {
             .unwrap_or_default();
         let shown = |h: ItemId| rows.iter().any(|r| r.items.iter().any(|i| i.id == h));
         // a film shown by another of its versions now (one played since): the same film; a
-        // series begun since: its item in Continue
+        // title begun since: its item in Continue
         let moved = c.hero.and_then(|h| {
-            let show = old
-                .iter()
-                .flat_map(|r| &r.items)
-                .find(|i| i.id == h)
-                .and_then(|i| i.show);
+            let was = old.iter().flat_map(|r| &r.items).find(|i| i.id == h);
             rows.iter()
                 .flat_map(|r| &r.items)
                 .find(|i| crate::versions::has_version(i, h))
                 .or_else(|| {
                     rows.iter()
-                        .find_map(|r| r.lead_of(show).and_then(|n| r.items.get(n)))
+                        .find_map(|r| was.and_then(|w| r.lead_of(w)).and_then(|n| r.items.get(n)))
                 })
                 .map(|i| i.id)
         });
@@ -1181,23 +1211,51 @@ impl Home {
         if self.tab.shelf() == Some(k) {
             self.focus = self.remap(k, &old, self.focus);
         }
+        // (and where a collection's view returns to)
+        if let Some(b) = self.collection.as_ref().map(|v| &v.behind)
+            && b.tab.shelf() == Some(k)
+        {
+            let to = self.remap(k, &old, b.focus);
+            if let Some(v) = self.collection.as_mut() {
+                v.behind.focus = to;
+            }
+        }
         if let Some(f) = self.last_content[k] {
             let to = self.remap(k, &old, f);
             self.last_content[k] = Some(to).filter(|f| !matches!(f, Focus::Bar(_)));
         }
         // at the start the focus stays on the bar's Movies: the hero cycles freely
-        if !self.focus_valid(self.focus) {
-            self.focus = match self.focus {
-                // a button that went (the series has nothing to play until its next episode)
-                Focus::Hero(_) if self.has_hero() => Focus::Hero(self.hero_first()),
-                Focus::Hero(_)
-                | Focus::Bar(_)
-                | Focus::Row { .. }
-                | Focus::Window
-                | Focus::Explore(_)
-                | Focus::Search => Focus::Bar(self.tab.item()),
-            };
+        self.settle_focus();
+    }
+
+    /// The focus somewhere it can be on the page shown: a button that went leaves it on the
+    /// hero's first, anything else on the bar (a collection's view, without one, on its row).
+    fn settle_focus(&mut self) {
+        if self.focus_valid(self.focus) {
+            return;
         }
+        self.focus = match self.focus {
+            // a button that went (the series has nothing to play until its next episode)
+            Focus::Hero(_) if self.has_hero() => Focus::Hero(self.hero_first()),
+            Focus::Hero(_)
+            | Focus::Bar(_)
+            | Focus::Row { .. }
+            | Focus::Window
+            | Focus::Explore(_)
+            | Focus::Search => match &self.collection {
+                Some(v) => Focus::Row {
+                    row: 0,
+                    col: v.page.rows.first().map_or(0, |r| r.col),
+                },
+                None => Focus::Bar(self.tab.item()),
+            },
+        };
+    }
+
+    /// The full list open, on screen or under a collection's view opened from it.
+    fn full_list(&mut self) -> Option<&mut AllView> {
+        let behind = self.collection.as_mut().and_then(|v| v.behind.all.as_mut());
+        self.all.as_mut().or(behind)
     }
 
     /// An item as it is now (a mark, a play recorded): changed in place wherever it shows.
@@ -1227,7 +1285,7 @@ impl Home {
                 }
             }
         }
-        if let Some(a) = self.all.as_mut() {
+        if let Some(a) = self.full_list() {
             changed |= a.item_changed(item);
         }
         if let Some(v) = self.show.as_mut() {
@@ -1252,14 +1310,15 @@ impl Home {
 
     /// The full list's answer: kept if it is for the list open as it is now.
     pub fn all_answered(&mut self, kind: Kind, sort: Sort, list: Result<List, LibraryError>) {
-        if let Some(a) = self.all.as_mut() {
+        if let Some(a) = self.full_list() {
             a.answered(kind, sort, list);
         }
     }
 
-    /// The full list of a shelf is open, in this order.
+    /// The full list of a shelf is open (under a collection's view too), in this order.
     pub fn all_open(&self) -> Option<(Kind, Sort)> {
-        self.all.as_ref().map(|a| (a.kind, a.sort))
+        let behind = self.collection.as_ref().and_then(|v| v.behind.all.as_ref());
+        self.all.as_ref().or(behind).map(|a| (a.kind, a.sort))
     }
 
     /// A scan runs: its counts so far; whether they show (on a shelf that waits for it).
@@ -1584,14 +1643,36 @@ impl Home {
         self.toast(&crate::settings::refused(refusal), now);
     }
 
-    /// The content of the tab shown, for a tab with rows.
+    /// The page `k` of [`PAGES`]: a shelf's, or a collection's view's while it is there.
+    pub fn page(&self, k: usize) -> Option<&Content> {
+        if k == COLLECTION {
+            self.collection.as_ref().map(|v| &v.page)
+        } else {
+            self.content.get(k)
+        }
+    }
+
+    fn page_mut(&mut self, k: usize) -> Option<&mut Content> {
+        if k == COLLECTION {
+            self.collection.as_mut().map(|v| &mut v.page)
+        } else {
+            self.content.get_mut(k)
+        }
+    }
+
+    /// The content of the page shown, for one with rows.
     pub fn shown(&self) -> Option<&Content> {
-        self.content.get(self.tab.shelf()?)
+        self.page(self.tab.shelf()?)
     }
 
     fn shown_mut(&mut self) -> Option<&mut Content> {
-        let k = self.tab.shelf()?;
-        self.content.get_mut(k)
+        self.page_mut(self.tab.shelf()?)
+    }
+
+    /// The bar's tab marked as the one shown: under a collection's view, the one it was
+    /// opened from.
+    pub fn bar_tab(&self) -> Tab {
+        self.collection.as_ref().map_or(self.tab, |v| v.behind.tab)
     }
 
     /// The item the hero shows: one of the recently added, as it is now.
@@ -1743,12 +1824,12 @@ impl Home {
         }
     }
 
-    /// The ids of shelf `k`'s recently added.
+    /// The ids of shelf `k`'s recently added, its hero's picks (none for a collection's view,
+    /// whose hero is always the film the focus was on last).
     fn recent(&self, k: usize) -> Vec<ItemId> {
-        self.content[k]
-            .rows
-            .iter()
-            .find(|r| r.which == lib::Row::RecentlyAdded)
+        let shelf = self.content.get(k);
+        shelf
+            .and_then(|c| c.rows.iter().find(|r| r.which == lib::Row::RecentlyAdded))
             .map(Row::picks)
             .unwrap_or_default()
     }
@@ -1775,7 +1856,9 @@ impl Home {
     /// Shelf `k`'s hero moved on at `now`: the next in what was shown, else a new pick.
     fn hero_on(&mut self, k: usize, now: Duration) -> bool {
         let (recent, salt) = (self.recent(k), self.salt(k));
-        let c = &mut self.content[k];
+        let Some(c) = self.page_mut(k) else {
+            return false;
+        };
         match c.rot.on(&recent, c.hero, salt, now) {
             Some(id) => {
                 c.hero = Some(id);
@@ -1787,7 +1870,9 @@ impl Home {
 
     /// Shelf `k`'s hero back to the one shown before it, at `now`.
     fn hero_back(&mut self, k: usize, now: Duration) -> bool {
-        let c = &mut self.content[k];
+        let Some(c) = self.page_mut(k) else {
+            return false;
+        };
         match c.rot.back(now) {
             Some(id) => {
                 c.hero = Some(id);
@@ -1851,7 +1936,7 @@ impl Home {
             }
     }
 
-    /// The tile the focus is on, with Home's shelf showing and nothing over it: its shelf
+    /// The tile the focus is on, with a page of rows showing and nothing over it: its page
     /// and item. The hero shows it once the focus has rested there.
     fn focused_tile(&self) -> Option<(usize, ItemId)> {
         if self.covered() {
@@ -1861,7 +1946,7 @@ impl Home {
             return None;
         };
         let k = self.tab.shelf()?;
-        let id = self.content[k].rows.get(row)?.items.get(col)?.id;
+        let id = self.shown()?.rows.get(row)?.items.get(col)?.id;
         Some((k, id))
     }
 
@@ -1869,7 +1954,7 @@ impl Home {
     /// first, each with how it would show: for their pictures to be asked, prepared and
     /// uploaded before they are reached (`crate::pictures`, `crate::layout::near_keys`).
     ///
-    /// On a shelf's row and in a collection's row: the focused title (the hero follows it
+    /// On a shelf's row and a collection's: the focused title (the hero follows it
     /// after [`HERO_FOLLOWS_AFTER`]), then the titles along the row, those the way the
     /// focus travels first ([`NEAR_ON`] of them, [`NEAR_BACK`] behind), then the tile the
     /// focus would land on in the row below and in the one above (the way it travels
@@ -1903,22 +1988,6 @@ impl Home {
                 right.chain(left).for_each(visit);
             }
         };
-        if let Some(v) = &self.collection {
-            let films = v.films();
-            let at = match v.at {
-                crate::collection::At::Film(c) => c,
-                crate::collection::At::Play => v.col,
-            };
-            if let Some(f) = films.get(at) {
-                visit(f, NearAs::Focused);
-            }
-            along(at, films.len(), &mut |c| {
-                if let Some(f) = films.get(c) {
-                    visit(f, NearAs::Tile(1));
-                }
-            });
-            return;
-        }
         if self.all.is_some() || self.show.is_some() {
             return;
         }
@@ -1973,7 +2042,6 @@ impl Home {
             || self.all.is_some()
             || self.show.is_some()
             || self.detail.is_some()
-            || self.collection.is_some()
             || self.explore_detail.is_some()
             || self.browser.is_some()
     }
@@ -2080,7 +2148,7 @@ impl Home {
         let since = if self.tab == Tab::Explore {
             self.explore.shown_half().rot.since
         } else {
-            self.content[self.tab.shelf()?].rot.since
+            self.shown()?.rot.since
         };
         self.hero_rotates().then(|| since + self.hero_every)
     }
@@ -2089,10 +2157,11 @@ impl Home {
         match f {
             Focus::Bar(_) => true,
             Focus::Hero(b) => self.has_hero() && self.hero_has(b),
+            // (a collection's row has the focus before its films came)
             Focus::Row { row, col } => self
                 .shown()
                 .and_then(|c| c.rows.get(row))
-                .is_some_and(|r| col < r.items.len()),
+                .is_some_and(|r| col < r.items.len() || self.tab == Tab::Collection && col == 0),
             Focus::Window => self.top_row().is_some(),
             Focus::Explore(ExploreAt::Window | ExploreAt::Switch) => self.tab == Tab::Explore,
             Focus::Explore(ExploreAt::Tile { row, col }) => {
@@ -2171,19 +2240,14 @@ impl Home {
             changed |= moved;
             out.extend(asks.into_iter().map(Action::Playback));
         }
-        // a collection's hero follows the film the focus rests on, with nothing over it
-        if self.detail.is_none()
-            && self.playing.is_none()
-            && let Some(v) = self.collection.as_mut()
-        {
-            changed |= v.follow(now);
-        }
         // the hero follows the tile the focus rests on
         match (self.focused_tile(), self.explore_focused()) {
             (Some((k, id)), _) => {
                 let at = self.resting_since(now);
-                if now >= at + HERO_FOLLOWS_AFTER && self.content[k].hero != Some(id) {
-                    self.content[k].hero = Some(id);
+                if now >= at + HERO_FOLLOWS_AFTER
+                    && let Some(c) = self.page_mut(k).filter(|c| c.hero != Some(id))
+                {
+                    c.hero = Some(id);
                     changed = true;
                 }
             }
@@ -2198,11 +2262,14 @@ impl Home {
             (None, None) => self.follow = None,
         }
         let rotates = self.hero_rotates();
-        if let Some(k) = self.tab.shelf() {
+        let every = self.hero_every;
+        if let Some(k) = self.tab.shelf()
+            && let Some(c) = self.page_mut(k)
+        {
             if !rotates {
                 // held (focused, or nothing of the tab shows): the time counts from now on
-                self.content[k].rot.since = now;
-            } else if now >= self.content[k].rot.since + self.hero_every {
+                c.rot.since = now;
+            } else if now >= c.rot.since + every {
                 changed |= self.hero_on(k, now);
             }
         }
@@ -2239,7 +2306,7 @@ impl Home {
         let player = self.playing.as_ref().and_then(|p| p.next_deadline(now));
         let shelf = self
             .focused_tile()
-            .is_some_and(|(k, id)| self.content[k].hero != Some(id));
+            .is_some_and(|(k, id)| self.page(k).is_some_and(|c| c.hero != Some(id)));
         let explore = self
             .explore_focused()
             .is_some_and(|t| self.explore.shown_half().hero != Some(t));
@@ -2273,13 +2340,7 @@ impl Home {
             .wireguard
             .deadline()
             .filter(|_| self.wireguard_shows());
-        let collection = self
-            .collection
-            .as_ref()
-            .filter(|_| self.detail.is_none() && self.playing.is_none())
-            .and_then(|v| v.deadline());
         [
-            collection,
             toast,
             notice,
             player,
@@ -2439,8 +2500,8 @@ impl Home {
         }
         self.settle_lists();
         if (self.tab, self.explore.half) != was {
-            if let Some(k) = self.tab.shelf() {
-                self.content[k].rot.since = now;
+            if let Some(c) = self.shown_mut() {
+                c.rot.since = now;
             }
             if self.tab == Tab::Explore {
                 self.explore.shown_half_mut().rot.since = now;
@@ -2574,10 +2635,6 @@ impl Home {
             let step = v.key(key, repeat);
             return self.show_step(step, now);
         }
-        if let Some(v) = self.collection.as_mut() {
-            let step = v.key(key, repeat, now);
-            return self.collection_step(step, now);
-        }
         if let Some(a) = self.all.as_mut() {
             let step = a.key(key, repeat);
             return self.all_step(step, now);
@@ -2675,7 +2732,7 @@ impl Home {
     fn leave_search(&mut self) -> Vec<Action> {
         let mut out = self.drop_search();
         let to = match self.search_from {
-            Tab::Search => Tab::Movies,
+            Tab::Search | Tab::Collection => Tab::Movies,
             t @ (Tab::Movies | Tab::Tv | Tab::Explore) => t,
         };
         self.tab = to;
@@ -3136,7 +3193,8 @@ impl Home {
         let Some(k) = self.tab.shelf() else {
             return;
         };
-        let remembered = self.last_content[k].filter(|f| self.focus_valid(*f));
+        let remembered = self.last_content.get(k).copied().flatten();
+        let remembered = remembered.filter(|f| self.focus_valid(*f));
         let first_row = self
             .shown()
             .and_then(|c| c.rows.first())
@@ -3151,8 +3209,8 @@ impl Home {
 
     fn set_content_focus(&mut self, f: Focus) {
         self.focus = f;
-        if let Some(k) = self.tab.shelf() {
-            self.last_content[k] = Some(f);
+        if let Some(last) = self.tab.shelf().and_then(|k| self.last_content.get_mut(k)) {
+            *last = Some(f);
         }
         if self.tab == Tab::Explore {
             if let Focus::Explore(ExploreAt::Tile { row, col }) = f
@@ -3173,8 +3231,19 @@ impl Home {
         }
     }
 
+    /// The focus to the bar (a collection's view has none: it stays where it is).
     fn focus_bar(&mut self) {
-        self.focus = Focus::Bar(self.tab.item());
+        if self.tab != Tab::Collection {
+            self.focus = Focus::Bar(self.tab.item());
+        }
+    }
+
+    /// The focus to the first row, on the tile it was left on.
+    fn focus_first_row(&mut self) {
+        let col = self.shown().and_then(|c| c.rows.first()).map(|r| r.col);
+        if let Some(col) = col {
+            self.set_content_focus(Focus::Row { row: 0, col });
+        }
     }
 
     /// The button of a title's cluster that has the focus: the hero's of the tab shown, or
@@ -3258,6 +3327,8 @@ impl Home {
             }
             // Explore's switch lies between its hero and the bar
             Cmd::Up if self.tab == Tab::Explore => self.set_explore_focus(ExploreAt::Switch),
+            // with no bar to step out to, back to the film the hero came from
+            Cmd::Back if self.tab == Tab::Collection => self.focus_first_row(),
             Cmd::Up | Cmd::Back => self.focus_bar(),
             Cmd::Down if self.tab == Tab::Explore => {
                 let at = self
@@ -3265,13 +3336,7 @@ impl Home {
                     .unwrap_or(ExploreAt::Window);
                 self.set_explore_focus(at);
             }
-            Cmd::Down => {
-                // the row's own focus, where it was left
-                let col = self.shown().and_then(|c| c.rows.first()).map(|r| r.col);
-                if let Some(col) = col {
-                    self.set_content_focus(Focus::Row { row: 0, col });
-                }
-            }
+            Cmd::Down => self.focus_first_row(),
             Cmd::Ok if b == HeroButton::Details => {
                 // the hero's own screen, in progress or not, its cluster held as it comes
                 let out = if self.tab == Tab::Explore {
@@ -3363,6 +3428,7 @@ impl Home {
             Cmd::Back if r.lead > 0 && col >= r.lead => {
                 self.set_content_focus(Focus::Row { row, col: 0 });
             }
+            Cmd::Back if self.tab == Tab::Collection => self.close_collection(),
             Cmd::Back => self.focus_bar(),
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
                 if let Some(i) = r.items.get(col) {
@@ -3379,10 +3445,11 @@ impl Home {
                     } else {
                         self.open_item(i, cmd != Cmd::Ok, now)
                     };
-                    // the tab's hero comes down to its place, the rows go down out of the
-                    // frame (the user, 2026-12-19); a title chosen before the hero has
-                    // followed it cross-fades, and so does a collection's view (the user,
-                    // 2026-12-28)
+                    // the page's hero comes down to its place, the rows go down out of the
+                    // frame (the user, 2026-12-19), a film's of a collection's view as one's of
+                    // Movies' first row (the user, 2026-12-30); a title chosen before the hero
+                    // has followed it cross-fades, and so does a collection's view as it opens
+                    // (the user, 2026-12-28)
                     let first = films && r.which == lib::Row::RecentlyAdded;
                     if (series || first)
                         && shown
@@ -3984,9 +4051,7 @@ impl Home {
     pub fn item_answered(&mut self, item: &lib::Item, now: Duration) -> (bool, Vec<Action>) {
         let mut changed = self.item_changed(item);
         // a collection's entry: its view's films, a film's screen's "Collection"
-        if let Some(v) = self.collection.as_mut() {
-            changed |= v.answered(item);
-        }
+        changed |= self.collection_answered(item);
         if let Some(d) = self.detail.as_mut() {
             changed |= d.collection_answered(item);
         }
@@ -4093,7 +4158,7 @@ impl Home {
             .collection
             .as_ref()
             .filter(|c| Some(c.entry.id) == of)
-            .and_then(|c| c.collection().map(|c| c.name.clone()));
+            .and_then(|c| c.entry.collection().map(|c| c.name.clone()));
         let ask = match (of, known) {
             (Some(_), Some(name)) => {
                 d.collection = Some(name);
@@ -4164,29 +4229,55 @@ impl Home {
         vec![Action::AskEpisodes(show)]
     }
 
-    /// A collection's view opened, its films asked of the core.
+    /// A collection's view opened in place of the page shown (Back returns to it), the focus
+    /// on its row, its films asked of the core.
     fn open_collection(&mut self, item: &lib::Item) -> Vec<Action> {
-        match CollectionView::open(item.clone()) {
-            Some((v, ask)) => {
-                self.collection = Some(v);
-                vec![Action::AskItem(ask)]
-            }
-            None => Vec::new(),
-        }
+        let view = CollectionView::open(item.clone(), self.tab, self.focus, self.begun());
+        let Some(mut v) = view else {
+            return Vec::new();
+        };
+        v.behind.all = self.all.take();
+        self.focus = Focus::Row {
+            row: 0,
+            col: v.page.rows.first().map_or(0, |r| r.col),
+        };
+        self.tab = Tab::Collection;
+        self.collection = Some(v);
+        vec![Action::AskItem(item.id)]
     }
 
-    /// What a key in a collection's view asked, carried out.
-    fn collection_step(&mut self, step: crate::collection::Step, now: Duration) -> Vec<Action> {
-        use crate::collection::Step as S;
-        match step {
-            S::Nothing => Vec::new(),
-            S::Play(entry) => self.play_item(&entry, now),
-            S::Open(film) => self.open_item(&film, false, now),
-            S::PlayFilm(film) => self.play_item(&film, now),
-            S::Close => {
-                self.collection = None;
-                Vec::new()
-            }
+    /// Back from a collection's view: what it was opened from, the focus where it was.
+    fn close_collection(&mut self) {
+        let Some(v) = self.collection.take() else {
+            return;
+        };
+        self.tab = v.behind.tab;
+        self.focus = v.behind.focus;
+        self.all = v.behind.all;
+        self.settle_focus();
+        self.explore_focus_valid();
+    }
+
+    /// The core's answer for an item: the films of the collection's view open, when it is
+    /// its entry; whether it was. The focus stays on its film, or on the hero.
+    fn collection_answered(&mut self, item: &lib::Item) -> bool {
+        let begun = self.begun().to_vec();
+        let answered = |v: &mut CollectionView| v.answered(item, &begun);
+        if !self.collection.as_mut().is_some_and(answered) {
+            return false;
+        }
+        if matches!(self.focus, Focus::Row { .. }) || !self.has_hero() {
+            self.focus_first_row();
+        }
+        self.fold_versions();
+        true
+    }
+
+    /// The films in progress, the one played last first (Movies' Continue).
+    fn begun(&self) -> &[lib::Item] {
+        match &self.content[shelf_of(Kind::Films)].answers[0] {
+            Answer::Items(i) => i,
+            Answer::Waiting | Answer::Failed(_) => &[],
         }
     }
 

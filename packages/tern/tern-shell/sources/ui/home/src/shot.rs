@@ -370,6 +370,8 @@ pub enum SlideShot {
     Poster,
     /// A collection's card on Recently added: the cross-fade into its view, and back.
     Collection,
+    /// A film in a collection's view: as `Recent`.
+    Member,
 }
 
 impl SlideShot {
@@ -385,6 +387,7 @@ impl SlideShot {
             "show" => SlideShot::Show,
             "poster" => SlideShot::Poster,
             "collection" => SlideShot::Collection,
+            "member" => SlideShot::Member,
             _ => return None,
         })
     }
@@ -2177,7 +2180,8 @@ fn posed(
             | SlideShot::ExploreTitle
             | SlideShot::Show
             | SlideShot::Poster
-            | SlideShot::Collection,
+            | SlideShot::Collection
+            | SlideShot::Member,
             ..,
         ) => &[],
         Shot::ArtChoose => &[
@@ -2802,6 +2806,10 @@ fn slide_from(home: &mut Home, place: SlideShot, now: Duration) {
         SlideShot::Collection => {
             versions::on_collection_card(home, now);
         }
+        SlideShot::Member => {
+            versions::on_collection_card(home, now);
+            versions::open_collection(home, now);
+        }
         SlideShot::Show => {
             // Popular's second show, the library's: the hero follows it; then its Details
             explore_tv(home, &[Key::Down, Key::Down, Key::Right], now);
@@ -2859,7 +2867,7 @@ fn explored_details(home: &mut Home) {
 fn openness(home: &Home, view: &View, place: SlideShot) -> f32 {
     if matches!(
         place,
-        SlideShot::Recent | SlideShot::Series | SlideShot::Poster
+        SlideShot::Recent | SlideShot::Series | SlideShot::Poster | SlideShot::Member
     ) {
         // how far in its hero has slid
         return view.slid();

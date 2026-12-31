@@ -2135,15 +2135,17 @@ fn collection(r: &mut Rig) {
         r.wait(500);
         r.rest();
     });
-    r.press("collection: Down to its row", Key::Down);
-    r.part("collection: Right (its hero follows)", |r| {
-        r.key(Key::Right);
+    // (it opens on the first of its films not watched, the fake's last)
+    r.part("collection: Left (its hero follows)", |r| {
+        r.key(Key::Left);
         r.rest();
         r.wait(500);
         r.rest();
     });
+    r.press("collection: Up to its hero", Key::Up);
+    r.press("collection: Down to its row", Key::Down);
     r.part(
-        "collection: a film opened (Select) and closed (Back)",
+        "collection: a film's hero down (Select) and back (Back)",
         |r| {
             r.key(Key::Select);
             r.rest();
