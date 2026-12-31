@@ -88,6 +88,15 @@ pub const PLAYER_SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 /// How far a chapter step goes in a file without chapters (`Settings::step_without_chapters`),
 /// in minutes: one of [`SKIPS_WITHOUT_CHAPTERS`].
 pub const PLAYER_SKIP_WITHOUT_CHAPTERS: &str = "player.skip_without_chapters";
+/// The steps a UI's back and on keys take while a file plays, a switch for each of
+/// [`SKIP_STEPS`]; the store keeps those that are on (`-10,10`, or [`NO_SKIP_STEPS`]). The
+/// skipping is the UI's: nothing in the core reads it.
+pub const PLAYER_SKIP_STEPS: &str = "player.skip_steps";
+/// How long after the last press the skip is made, in milliseconds
+/// ([`DEFAULT_SKIP_DELAY_MS`] by default; 0: at each press): the UI's too.
+pub const PLAYER_SKIP_DELAY: &str = "player.skip_delay";
+/// The skip delay when nothing sets it, in milliseconds.
+pub const DEFAULT_SKIP_DELAY_MS: i64 = 750;
 /// Whether an episode's end offers the next one and plays it, and whether its title sequence
 /// has a button to skip it (docs/decisions/0022-up-next-and-skip-intro.md): both on by
 /// default. The core leaves out of an episode's marks what is off.
@@ -481,6 +490,32 @@ fn parse_skip(v: &str) -> Option<Duration> {
         .then(|| Duration::from_secs(minutes * 60))
 }
 
+/// The steps offered for [`PLAYER_SKIP_STEPS`], in seconds as the store writes them (back is
+/// negative), from the longest back to the longest on. `tern_api::settings::SKIP_STEPS` is this
+/// list (a test of `tern-host`'s compares the two).
+pub const SKIP_STEPS: [&str; 26] = [
+    "-3600", "-1800", "-900", "-600", "-300", "-180", "-120", "-60", "-45", "-30", "-15", "-10",
+    "-5", "5", "10", "15", "30", "45", "60", "120", "180", "300", "600", "900", "1800", "3600",
+];
+/// Those of [`SKIP_STEPS`] on by default.
+pub const SKIP_STEPS_ON: [&str; 2] = ["-10", "10"];
+/// What the store holds with every step off: a word, since an empty value of the image's counts
+/// for none ([`Prefs::tidy`]).
+pub const NO_SKIP_STEPS: &str = "none";
+
+/// The steps that are on from the store's words, in [`SKIP_STEPS`]' order; none when any of them
+/// isn't one of those (the value isn't used then, whatever else it names).
+fn parse_skip_steps(v: &str) -> Option<Vec<&'static str>> {
+    if v.trim().eq_ignore_ascii_case(NO_SKIP_STEPS) {
+        return Some(Vec::new());
+    }
+    let given: Vec<&str> = v.split(',').map(str::trim).collect();
+    given.iter().all(|g| SKIP_STEPS.contains(g)).then(|| {
+        let on = SKIP_STEPS.into_iter().filter(|s| given.contains(s));
+        on.collect()
+    })
+}
+
 /// The keep-alive's choices, as the store writes them: off, the most minutes one pause keeps
 /// the audio running, always. The store may hold other minutes (1 to 600, written by hand):
 /// they apply, and show as they are.
@@ -615,7 +650,7 @@ pub enum Kind {
         rule: TextRule,
         suggestions: Vec<String>,
     },
-    /// A switch for each item: the allowed modes.
+    /// A switch for each item: the allowed modes, the skips' steps.
     List {
         items: Vec<String>,
     },
@@ -734,7 +769,12 @@ enum Shape {
     /// min, max, step, unit.
     Number(i64, i64, i64, Unit),
     Text(TextRule),
+    /// The allowed modes, from the TV; the store keeps those switched off
+    /// ([`VIDEO_MODES_OFF`]).
     List,
+    /// The skips' steps ([`SKIP_STEPS`]); the store keeps those that are on, under the
+    /// setting's own key.
+    Steps,
     Info,
     /// A key: the store's value, else the keys file's; never shown.
     Secret,
@@ -776,7 +816,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 61] = [
+const DEFS: [Def; 63] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -931,6 +971,21 @@ const DEFS: [Def; 61] = [
         Shape::Choice,
         None,
         NEXT,
+    ),
+    // the UI's own skipping: it follows a change at once
+    def(
+        PLAYER_SKIP_STEPS,
+        None,
+        Shape::Steps,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        PLAYER_SKIP_DELAY,
+        None,
+        Shape::Number(0, 3000, 250, Unit::Milliseconds),
+        None,
+        Some(Applies::Now),
     ),
     def(PLAYER_UP_NEXT, None, Shape::Switch, None, NEXT),
     def(PLAYER_SKIP_INTRO, None, Shape::Switch, None, NEXT),
@@ -1328,6 +1383,7 @@ impl Prefs {
             }
             (_, PLAYER_SUBTITLES) => SubtitleMode::parse(value).is_some(),
             (_, PLAYER_SKIP_WITHOUT_CHAPTERS) => parse_skip(value).is_some(),
+            (Shape::Steps, _) => parse_skip_steps(value).is_some(),
             (_, CEC_DEVICE_TYPE) => CEC_TYPES.contains(&value.trim()),
             (_, AUDIO_KEEP_ALIVE) => KeepAlive::parse(value).is_some(),
             (_, AUDIO_IDLE_PCM) => parse_pcm_idle(value).is_some(),
@@ -1650,6 +1706,7 @@ impl Prefs {
             UI_GLASS_FROST => i64::from(self.base.ui_glass_frost),
             LIBRARY_PICTURE_CACHE => DEFAULT_PICTURE_CACHE_MB as i64,
             INTERFACE_HERO_SECONDS => DEFAULT_HERO_SECONDS,
+            PLAYER_SKIP_DELAY => DEFAULT_SKIP_DELAY_MS,
             _ => 0,
         }
     }
@@ -1816,6 +1873,14 @@ impl Prefs {
         self.layered(PLAYER_SKIP_WITHOUT_CHAPTERS)
             .and_then(parse_skip)
             .unwrap_or(self.base.step_without_chapters)
+    }
+
+    /// The skips' steps that are on, in [`SKIP_STEPS`]' order: the files' when usable, else the
+    /// default.
+    fn skip_steps(&self) -> Vec<&'static str> {
+        self.layered(PLAYER_SKIP_STEPS)
+            .and_then(parse_skip_steps)
+            .unwrap_or_else(|| SKIP_STEPS_ON.to_vec())
     }
 
     /// The effective settings for the next file: the environment's, with every setting it
@@ -1987,6 +2052,16 @@ impl Prefs {
                         items: modes.iter().map(|(k, _)| k.to_string()).collect(),
                     },
                     Value::List(modes.iter().map(|(k, on)| (k.to_string(), *on)).collect()),
+                )
+            }
+            Shape::Steps => {
+                let on = self.skip_steps();
+                let steps = SKIP_STEPS.iter();
+                (
+                    Kind::List {
+                        items: SKIP_STEPS.map(str::to_string).to_vec(),
+                    },
+                    Value::List(steps.map(|s| (s.to_string(), on.contains(s))).collect()),
                 )
             }
             Shape::Secret => {
@@ -2271,6 +2346,12 @@ impl Prefs {
                     Err(Refusal::Invalid)
                 }
             }
+            (Kind::List { items }, Value::List(given)) if d.shape == Shape::Steps => {
+                if given.iter().any(|(item, _)| !items.contains(item)) {
+                    return Err(Refusal::NotAnOption);
+                }
+                Ok(self.set_skip_steps(given))
+            }
             (Kind::List { items }, Value::List(given)) => {
                 let mut modes = Vec::new();
                 for (item, on) in given {
@@ -2381,6 +2462,23 @@ impl Prefs {
         self.store.set(VIDEO_MODES_OFF, &text.join(","))
     }
 
+    /// The skips' steps switched as `given`; the others keep their state.
+    fn set_skip_steps(&mut self, given: &[(String, bool)]) -> bool {
+        let before = self.skip_steps();
+        let on: Vec<&str> = SKIP_STEPS
+            .into_iter()
+            .filter(|s| {
+                let asked = given.iter().find(|(item, _)| item == s);
+                asked.map_or(before.contains(s), |(_, on)| *on)
+            })
+            .collect();
+        let text = match on.is_empty() {
+            true => NO_SKIP_STEPS.to_string(),
+            false => on.join(","),
+        };
+        self.store.set(PLAYER_SKIP_STEPS, &text)
+    }
+
     /// Auto on or off. Off writes the values shown into the store, as the members' own;
     /// on removes them (and detection governs again). Returns whether the store changed;
     /// nothing changes when the group already is so.
@@ -2431,6 +2529,7 @@ impl Prefs {
                 Shape::List => values.push((VIDEO_MODES_OFF, String::new())),
                 Shape::Number(..)
                 | Shape::Text(_)
+                | Shape::Steps
                 | Shape::Info
                 | Shape::Secret
                 | Shape::Password => {}

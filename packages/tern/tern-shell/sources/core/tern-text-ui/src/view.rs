@@ -481,7 +481,7 @@ fn settings_view(app: &App) -> SettingsView {
         None => ("Settings".to_string(), 0, 0, settings::Place::Sections),
     };
     let notice = rows.is_empty().then(|| match place {
-        settings::Place::Modes | settings::Place::Choice { .. } => {
+        settings::Place::Items { .. } | settings::Place::Choice { .. } => {
             "No TV detected yet: nothing to choose from".to_string()
         }
         settings::Place::Sections
@@ -494,7 +494,7 @@ fn settings_view(app: &App) -> SettingsView {
         }
         settings::Place::View { .. } => "↑↓ move · OK change/open · ←→ step · Back up",
         settings::Place::Choice { .. } => "↑↓ move · OK choose · Back keep",
-        settings::Place::Modes => "↑↓ move · OK on/off · Back up",
+        settings::Place::Items { .. } => "↑↓ move · OK on/off · Back up",
     }
     .to_string();
     SettingsView {

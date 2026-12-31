@@ -864,7 +864,7 @@ and change every setting without knowing a key in advance, and no word:
 |---|---|
 | `Snapshot` | `settings: Vec<Setting>` in the core's order (each Auto group's members together); `groups: Vec<GroupState { group, auto }>`; `detection` (`Detection::Live { sink }`, `Cached { sink }`: the last one, no TV now, `Nothing`; the sink's name may be empty); `ui_mode: Option<Mode>` (the mode the settings ask for; none: Auto's, the TV's best up to 1080p60); `ui_mode_outcome: Option<UiModeOutcome>` (what the display made of it) |
 | `Setting` | `key: SettingKey` (the store's key, stable: `audio.dts`); `kind`; `group: Option<AutoGroup>` (`Video`, `Audio`); `value: Value`, as stored; `auto: Option<Value>` (a member's value as Auto has it: the detection's, else Tern's default; kept while Auto is off, so a UI can show both); `lock`; `applies: Option<Applies>` (`Now`, `NextFile`, `NextStart`; none for information). Every setting in it is one Tern acts on: the inactive rows of what Tern lacks are a UI's own content, not the core's |
-| `Kind` | `Switch`; `Choice { options }` (values as stored; the resolution's and rate's from the TV, empty with none detected); `Number { min, max, step, unit }` (`Unit::Milliseconds`, `Percent`, `Megabytes`); `Text { rule, suggestions }` (`TextRule::Languages`: ISO 639 codes, comma-separated, kept in their ISO 639-2/T form, `any` for none; the codes offered; `TextRule::Locale`: a TMDB language, `en` or `en-US`); `List { items }` (the allowed modes, as `Mode` text); `Info` (read from the TV); `Secret` (a key: its value is `Value::Secret { set, last4 }`, the last 4 characters from 12 on, never the key; set with `Value::Text`, empty for none) |
+| `Kind` | `Switch`; `Choice { options }` (values as stored; the resolution's and rate's from the TV, empty with none detected); `Number { min, max, step, unit }` (`Unit::Milliseconds`, `Percent`, `Megabytes`); `Text { rule, suggestions }` (`TextRule::Languages`: ISO 639 codes, comma-separated, kept in their ISO 639-2/T form, `any` for none; the codes offered; `TextRule::Locale`: a TMDB language, `en` or `en-US`); `List { items }` (a switch each: the allowed modes, as `Mode` text; the skips' steps, whole seconds with their sign); `Info` (read from the TV); `Secret` (a key: its value is `Value::Secret { set, last4 }`, the last 4 characters from 12 on, never the key; set with `Value::Text`, empty for none) |
 | `Value` | `Switch(bool)`, `Choice(String)`, `Number(i64)`, `Text(String)`, `List(Vec<ListItem { item, on }>)`, `Info(Option<i64>)` (none: nothing ever detected) |
 | `Lock` | `Open`; `Auto` (the group's Auto governs it); `Fixed { variable, value }` (a `TERN_*` variable and its value); `ReadOnly` (information) |
 | `SettingsRequest` | `Set { id, key, value }` (a List's value names the items to switch; the others keep their state); `Auto { id, group, on }` (off copies the values shown into the store, on removes them); `Reset { id, key }` (the user's value removed: the image's, else the default or Auto's, governs) |
@@ -1584,7 +1584,14 @@ image's file shown as is), Subtitles (`player.subtitles`: Off (the default, ADR-
 subtitle language, Skip without chapters
 (`player.skip_without_chapters`: 1, 2, 5, 10, 15 or 30 minutes, 5 by default, other minutes up
 to 120 written by hand; `Settings::step_without_chapters`, told with the file as
-`Media::step_without_chapters`; no variable), CEC device type (`TERN_CEC_DEVICE_TYPE`, used at the next start).
+`Media::step_without_chapters`; no variable), Skip steps (`player.skip_steps`: a switch for
+each of 26 steps, 5 s to an hour back and on, `tern_api::settings::SKIP_STEPS`; 10 s each way by
+default; stored as those that are on, `-10,10`, or `none`, and a line with anything else in it
+isn't used) and Skip delay (`player.skip_delay`: 0 to 3000 ms by 250, 750 by default, 0 for
+none), both with no variable, applying at once and read by nothing in the core (the skipping is
+a UI's, which adds the presses up and asks for the seek, `PlaybackRequest::SeekBy`; the text UI
+shows the two, its own skips staying as they are), CEC device type (`TERN_CEC_DEVICE_TYPE`, used
+at the next start).
 A UI's look: Frosted glass (`ui.glass_frost`, `Settings::ui_glass_frost`: a percentage 0 to 100
 by 10, 100 the most frosted, 30 by default; `TERN_UI_GLASS_FROST`; `Unit::Percent`, applies at
 once: a UI that draws glass reads it from `Start::settings` and follows
@@ -1609,14 +1616,15 @@ mode").
 
 The page (`tern_text_ui::settings`, from the top list's last row, "Settings"): sections, then
 categories, then one view per category, as Kodi's and LibreELEC's settings had them (the
-catalogue `tern-text-ui/data/settings-catalogue.txt`: 430 rows, labels and places only, the
-user's exception to ADR-0008's rule on Kodi's concepts; the text UI's own content, of which
+catalogue `tern-text-ui/data/settings-catalogue.txt`: 364 rows, labels and places only, the
+user's exception to ADR-0008's rule on Kodi's concepts, and none for optical discs, music or
+pictures (the user, 2026-12-31); the text UI's own content, of which
 the core knows nothing). The core's settings are placed and worded by `settings::page`; one
 it doesn't name shows under its key in "Tern › Other". Each Auto group's switch heads its
 members (the group's state in the snapshot, not a setting). A view lists Tern's settings under
 "Active", then the catalogue's other rows under "Inactive" (dimmed, their old default, not
 changeable); a row Tern covers is shown once, among the active. Up and Down move, OK
-toggles a switch or opens a choice (or the allowed modes), Left and Right step a choice, a
+toggles a switch or opens a choice (or a list of switches: the allowed modes, the skips' steps), Left and Right step a choice, a
 language among the core's suggestions or a number, Back goes up a level and, at the top,
 back to the file list. Each change is a request to the core; the page shows the snapshot
 the core answers with. A greyed row (Auto, fixed, information, inactive) can be focused, and
@@ -1711,8 +1719,9 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   demuxer asks for (HLS/DASH segments, MOV external references, image sequences, a crafted
   playlist's URLs): csrc/ffshim.c, `tern_ff_open_input_fd`. Only the demuxers on Tern's
   list open (`tern-media`'s `formats::DEMUXERS`: the video containers and raw streams the
-  browser lists, common audio files, the subtitle files read beside the media; no
-  playlists, image sequences or MXF): the shim probes the file itself and refuses a
+  browser lists, the subtitle files read beside the media; no files of sound alone (the user,
+  2026-12-31: Tern plays no music), playlists, image sequences or MXF; the list is checked
+  against the file's container only, so a video's sound plays whatever its codec): the shim probes the file itself and refuses a
   format outside the list before its demuxer reads anything (`AVERROR_DEMUXER_NOT_FOUND`,
   a `NotMedia` failure naming the format), and sets the list as the context's
   `format_whitelist` too. A subtitle file beside the

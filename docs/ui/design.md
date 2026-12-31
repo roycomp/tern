@@ -694,12 +694,26 @@ arranged them (2026-12-13):
 - **OK** (or Play/Pause) while playing pauses at once and brings up the overlay; it stays
   while paused. Info shows or hides it without pausing; it goes 5 s after the last key while
   playing (never while a list or the Info panel is open).
-- **Left/Right** with nothing up skip 10 s back and on, **Up/Down** step to the next
-  chapter and back (the user, 2026-12-28), in a file with fewer than two chapters as far as
-  the setting **Skip without chapters** says (5 minutes at first; the core tells it with the
+- **Left/Right** with nothing up, and **Rewind/Fast forward** whatever shows, skip back and on
+  by the steps that are on in **Skip steps** (10 s each way at first; the user, 2026-12-31):
+  - The presses are counted, and the skip is the step the count comes to, the shortest first;
+    past the longest, the longest once more for each press.
+    With 10 s only: 10, 20, 30 s. With 10, 30 and 60 s: 10, 30, 60, 120, 180 s. That is the whole
+    way from where the skipping began, not a sum of the steps. A press the other way takes one
+    off; back at none, nothing is skipped.
+  - The video jumps once, **Skip delay** (750 ms) after the last press; until then the bar shows
+    where it will land. Home wakes for it by itself, playing or paused. With no delay it jumps at
+    each press, and presses within 1 s of each other count on.
+  - A held key counts as a press every 300 ms, and the skip waits until it is let go.
+  - A direction with no step on: its keys do nothing, and no bar comes up.
+  - A skip that waits is made first when a skip key or Up/Down is pressed, and still made after a
+    pause or a choice in a list. Stop, Back out of the film, its end, the next episode or
+    another file drop it. OK on Skip intro goes to the titles' end in one jump.
+- **Up/Down** step to the next chapter and back (the user, 2026-12-28), in a file with fewer
+  than two chapters as far as the setting **Skip without chapters** says (5 minutes at first; the core tells it with the
   file, `Media::step_without_chapters`). Up never ends the film: it does nothing in the last
   chapter, or with less than a step left; Down always gets back to 0:00, also when the first
-  chapter starts later (the user, 2026-12-29). Fast forward and rewind 10 s, skip keys 60 s: each
+  chapter starts later (the user, 2026-12-29). The skip keys go 60 s at each press. Every skip
   brings up only the thin bar (a glass capsule with a white fill, the times over it, the
   chapter after a chapter step) for 3 s, never the overlay, so presses keep skipping; the bar
   shows where the skips go at once.
@@ -844,7 +858,10 @@ a list's dark glass (0.92) with the light lens of a focused control over it and 
 
 A glass pane over Home, opened by OK on the Settings icon. It shows every setting the core
 has (through `tern-api`'s settings, nothing else), and the old Kodi and LibreELEC settings
-Tern has nothing for yet, where they used to be (Home's copy of the settings catalogue).
+Tern has nothing for yet, where they used to be (Home's copy of the settings catalogue). What
+was about optical discs, music (music videos and AirPlay among it) and pictures isn't listed
+(the user, 2026-12-31): Player's Discs, Music and Pictures, Media's Music and Pictures, and the
+single rows about them elsewhere, 66 in all.
 
 - **Layout:** the sections as a column on the left (each with its count of active
   settings; sections with none dimmed); the chosen section's rows on the right, scrolling
@@ -859,8 +876,8 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   ever changes a setting** (the user, 2026-12-15); Back returns to the
   column too. OK changes the focused row:
   - a switch (an Auto switch too) toggles;
-  - a choice, a text's suggestions or the allowed modes open a small glass list (Up/Down
-    move, OK picks or switches a mode, Back or Left close it, Right goes onto its scroll bar
+  - a choice, a text's suggestions, the allowed modes or the skips' steps open a small glass
+    list (Up/Down move, OK picks or switches a mode or a step, Back or Left close it, Right goes onto its scroll bar
     if it is longer than eight);
   - a number (a slider shows where it is) starts **adjusting**: Left/Right step it live, OK
     or Back end it, Up/Down end it and move. While adjusting, the slider's track is thicker,
@@ -890,6 +907,13 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
 - **Skip without chapters** (Player, Videos; the user, 2026-12-28): 1, 2, 5, 10, 15 or 30
   minutes from a list, 5 at first; its line says that it applies from the next video and is how
   far Up and Down skip in a video without chapters.
+- **Skip steps** and **Skip delay** (Player, Videos, just after it; the user, 2026-12-31;
+  they stand for the old rows of the same names, so those aren't listed under Inactive;
+  applied at once, also to the file playing): the steps open the list of switches the
+  allowed modes have, from "1 hour back" to "1 hour forward" (26: 5, 10, 15, 30, 45 s, 1, 2,
+  3, 5, 10, 15, 30 min and 1 h each way), on the first that is on. The row says how long
+  with one at most each way ("10 s back, 10 s forward"), else how many ("3 back, 4
+  forward"), "None" with none. The delay is a number, 0 to 3000 ms by 250, 0 reading "None".
 - **Network** (2026-12-22, the user: what works doesn't live in a section named after
   LibreELEC; just before Interface, after the old Services): what Tern has for the network,
   by category: **WireGuard**, **SSH** (both below), **At start**

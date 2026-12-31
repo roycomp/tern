@@ -13,20 +13,24 @@
 //! "matroska,webm"); FFmpeg matches any of a demuxer's names against the list, as
 //! [`allowed`] does.
 
-/// The demuxers Tern opens: what a media library holds (every extension the browser shows,
-/// `tern_core::browse::VIDEO_EXTENSIONS`, has its demuxer here), the audio-only files a test
-/// or a music folder brings, and the subtitle files read beside the media
-/// (`tern_core::subfile`).
+/// The demuxers Tern opens: what a library of videos holds (every extension the browser shows,
+/// `tern_core::browse::VIDEO_EXTENSIONS`, has its demuxer here) and the subtitle files read
+/// beside the media (`tern_core::subfile`). None for files of sound alone (`wav`, `flac`,
+/// `mp3`, `aac`, `ac3`, `dts`, `truehd`, …): Tern plays no music (the user, 2026-12-31). A
+/// video's own sound needs none of them, whatever its codec: FFmpeg checks the list against
+/// the file's container only (libavformat/demux.c, `avformat_open_input`), and tells an
+/// unnamed stream's codec in a transport or program stream by its probes, not by the list
+/// (`set_codec_from_probe_data`).
 pub const DEMUXERS: &[&str] = &[
     // video containers
-    "matroska", // .mkv .mka .webm
-    "mov",      // .mp4 .m4v .mov .3gp .m4a
+    "matroska", // .mkv .webm
+    "mov",      // .mp4 .m4v .mov .3gp
     "mpegts",   // .ts .m2ts .mts .m2t (192-byte Blu-ray packets too)
     "mpeg",     // MPEG program streams: .mpg .mpeg .vob
     "avi",      // .avi .divx
     "asf",      // .wmv .asf
     "flv",      // .flv
-    "ogg",      // .ogv .ogm .ogg
+    "ogg",      // .ogv .ogm
     // raw video streams the browser lists
     "hevc",      // .hevc .h265 .265
     "h264",      // .h264 .264 .avc
@@ -34,16 +38,6 @@ pub const DEMUXERS: &[&str] = &[
     "vc1",       // .vc1
     "ivf",       // .ivf (VP8, VP9, AV1)
     "obu",       // .obu (AV1)
-    // audio
-    "wav",
-    "flac",
-    "mp3",
-    "aac", // ADTS
-    "ac3",
-    "eac3",
-    "dts",
-    "dtshd",
-    "truehd",
     // subtitle files beside the media
     "srt",
     "ass",
@@ -132,9 +126,9 @@ mod tests {
     fn a_demuxer_matches_by_any_of_its_names_and_whole_names_only() {
         assert!(allowed("matroska,webm"));
         assert!(allowed("mov,mp4,m4a,3gp,3g2,mj2"));
-        assert!(allowed("dtshd"));
+        assert!(allowed("mpegvideo"));
         // a name that starts like one on the list isn't on it
-        for refused in ["dtsx", "mpegtsraw", "mpegps", "srtp", "mp3x"] {
+        for refused in ["mpegtsraw", "mpegps", "srtp", "h264x", "movie"] {
             assert!(!allowed(refused), "{refused}");
         }
         // playlists, image sequences, terminal art and broadcast formats are refused
@@ -144,6 +138,21 @@ mod tests {
             assert!(!allowed(refused), "{refused}");
         }
         assert!(!allowed(""));
+    }
+
+    /// A file of sound alone is not one Tern plays; the containers that carry the same codecs
+    /// beside a picture all are.
+    #[test]
+    fn files_of_sound_alone_are_refused() {
+        for refused in [
+            "wav", "w64", "flac", "mp3", "aac", "ac3", "eac3", "dts", "dtshd", "truehd", "mlp",
+            "ape", "aiff", "caf", "tta", "wv", "loas",
+        ] {
+            assert!(!allowed(refused), "{refused}");
+        }
+        for container in ["matroska,webm", "mpegts", "mpeg", "avi", "asf"] {
+            assert!(allowed(container), "{container}");
+        }
     }
 
     #[test]

@@ -1003,10 +1003,25 @@ fn ok_pauses_with_the_overlay_drawn_and_a_skip_draws_only_the_bar() {
             .iter()
             .any(|q| matches!(q, Request::Playback(PlaybackRequest::Pause { .. })))
     );
-    assert!(r.core.requests().iter().any(|q| matches!(
-        q,
-        Request::Playback(PlaybackRequest::SeekBy { millis: 10_000, .. })
-    )));
+    // asked once its delay is over, though nothing is drawn by then: the loop wakes for it
+    let sought = |r: &Rig| {
+        let skip = |q: &&Request| {
+            matches!(
+                q,
+                Request::Playback(PlaybackRequest::SeekBy { millis: 10_000, .. })
+            )
+        };
+        r.core.requests().iter().filter(skip).count()
+    };
+    let due = r.now() + Duration::from_millis(750);
+    while r.now() < due {
+        assert_eq!(sought(&r), 0);
+        let wait = r.front.wait(r.now());
+        assert!(wait <= due - r.now(), "it sleeps past the skip");
+        r.display.advance(wait);
+        r.turn();
+    }
+    assert_eq!(sought(&r), 1);
     // OK: paused at once, the overlay up and staying
     r.key(Key::Select);
     r.turn();

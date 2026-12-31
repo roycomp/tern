@@ -62,6 +62,18 @@
 //!   before the next, in **seconds**: a [`Kind::Number`], 4 to 30 by 1, 8 by default; read by
 //!   nothing in the core. Its `unit` is [`Unit::Seconds`].
 //!
+//! # Skipping in a video
+//!
+//! What a UI's back and on keys do while a file plays; the core keeps the two, the UI follows
+//! them ([`Applies::Now`]) and asks for the seek they come to
+//! ([`crate::playback::PlaybackRequest::SeekBy`]):
+//! - `player.skip_steps`: a [`Kind::List`] of [`SKIP_STEPS`], in whole seconds with their sign
+//!   (`-10`, `10`; back is negative), from the longest back to the longest on; `-10` and `10`
+//!   on by default. Each press goes to the next longer step that is on; past the longest, each
+//!   adds it once more. None on in a direction: that key does nothing.
+//! - `player.skip_delay`: how long after the last press the seek is made, in milliseconds: a
+//!   [`Kind::Number`], 0 to 3000 by 250, 750 by default; 0: each press seeks at once.
+//!
 //! # The box's
 //!
 //! - `interface.time_zone`: the box's time zone, [`TextRule::TimeZone`]: empty (the default)
@@ -280,7 +292,8 @@ pub enum Kind {
         suggestions: Vec<String>,
     },
     /// A switch for each of `items`, as the store writes them ([`Value::List`]): the display
-    /// modes allowed, one for each progressive mode the TV lists.
+    /// modes allowed, one for each progressive mode the TV lists; the skips' steps
+    /// ([`SKIP_STEPS`]).
     List { items: Vec<String> },
     /// Read from the TV: nothing to set ([`Value::Info`]).
     Info,
@@ -288,6 +301,15 @@ pub enum Kind {
     /// module's comment, "The library's").
     Secret,
 }
+
+/// The steps `player.skip_steps` offers, in seconds as its items are written: 5 s to an hour,
+/// back and on.
+pub const SKIP_STEPS: [&str; 26] = [
+    "-3600", "-1800", "-900", "-600", "-300", "-180", "-120", "-60", "-45", "-30", "-15", "-10",
+    "-5", "5", "10", "15", "30", "45", "60", "120", "180", "300", "600", "900", "1800", "3600",
+];
+/// Those of [`SKIP_STEPS`] on by default.
+pub const SKIP_STEPS_ON: [&str; 2] = ["-10", "10"];
 
 /// One of a list's items, switched on or off.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

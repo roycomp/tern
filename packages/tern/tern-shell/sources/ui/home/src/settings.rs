@@ -18,10 +18,10 @@
 //! Right or OK go into its rows, Back or Left leave Settings. In the rows: Up and Down move;
 //! Left or Back return to the column and Right does nothing but go onto the rows' scroll bar
 //! (`crate::scrollbar`): neither changes a setting (the user, 2026-12-15). OK changes: a switch
-//! (an Auto switch too) toggles; a choice, a text's suggestions and the allowed modes open
-//! their list; a number (the glass frost too) starts adjusting, where Left and Right step it
+//! (an Auto switch too) toggles; a choice, a text's suggestions, the allowed modes and the
+//! skips' steps open their list; a number (the glass frost too) starts adjusting, where Left and Right step it
 //! live, OK or Back end it, and Up or Down end it and move. In a list: Up and Down move, OK
-//! picks (a mode: switches it), Back or Left closes it. The time zone's list has two steps:
+//! picks (a mode, a step: switches it), Back or Left closes it. The time zone's list has two steps:
 //! Automatic, the zones of no region (UTC) and the regions first; OK on a region lists its
 //! zones (Right too, where the regions have no scroll bar), Back or Left return to the regions.
 //! A service's key (a secret) and a text with nothing to suggest open the on-screen keyboard
@@ -86,6 +86,7 @@ use tern_api::sources::{SourceName, SourcesEvent, SourcesRequest};
 use crate::backup::{self, BackupView};
 use crate::frost::{self, Frost};
 use crate::keyboard::{self, Keyboard, Press, Step};
+use crate::player::steps::STEPS_KEY;
 use crate::requests::{self, Arr, ArrPoll, HookAsk, HookDialog, Pick, PickItem, PickOf};
 use crate::sources::{self as media, Dot, SourcesView};
 use crate::ssh::{self, Change, PasswordEntry, SshAsk, SshView, Typed};
@@ -261,7 +262,7 @@ pub enum PopupOf {
 }
 
 /// A list open over the rows: a choice's options, a text's suggestions, the allowed modes, the
-/// backups kept.
+/// skips' steps, the backups kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Popup {
     pub of: PopupOf,
@@ -302,7 +303,7 @@ pub struct PopupList {
     pub title: String,
     pub items: Vec<PopupItem>,
     pub focus: usize,
-    /// Each item a switch (the allowed modes), not one choice among them.
+    /// Each item a switch (the allowed modes, the skips' steps), not one choice among them.
     pub switches: bool,
     /// Can't be changed now (seen only).
     pub dim: bool,
@@ -311,7 +312,7 @@ pub struct PopupList {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PopupItem {
     pub label: String,
-    /// The choice held, or a mode switched on.
+    /// The choice held, or a mode or a step switched on.
     pub on: bool,
     pub kind: ItemKind,
 }
@@ -1533,7 +1534,7 @@ impl SettingsView {
                 items: items
                     .iter()
                     .map(|i| PopupItem {
-                        label: words::mode_item(&i.item),
+                        label: words::list_item(key, &i.item),
                         on: i.on,
                         kind: ItemKind::Choice,
                     })
@@ -1975,9 +1976,16 @@ impl SettingsView {
                     return out;
                 };
                 match s.kind {
-                    // the allowed modes open even while Auto governs them, to be seen
+                    // the allowed modes open even while Auto governs them, to be seen; the
+                    // skips' steps on the first that is on
                     Kind::List { .. } => {
-                        self.popup = Some(Popup::setting(key, 0));
+                        let mut focus = 0;
+                        if key == STEPS_KEY
+                            && let Value::List(items) = &s.value
+                        {
+                            focus = items.iter().position(|i| i.on).unwrap_or(0);
+                        }
+                        self.popup = Some(Popup::setting(key, focus));
                         return out;
                     }
                     Kind::Info => return out,

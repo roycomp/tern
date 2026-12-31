@@ -2299,7 +2299,28 @@ mod tests {
         }
     }
 
-    /// A WAV file: 16-bit mono at 8 kHz, 64 samples of silence.
+    /// An IVF file: one VP8 key frame of 16×16, its header alone.
+    fn ivf() -> Vec<u8> {
+        let frame = [0x10, 0, 0, 0x9d, 0x01, 0x2a, 16, 0, 16, 0];
+        let mut v = Vec::new();
+        v.extend_from_slice(b"DKIF");
+        v.extend_from_slice(&0u16.to_le_bytes()); // version
+        v.extend_from_slice(&32u16.to_le_bytes()); // this header's size
+        v.extend_from_slice(b"VP80");
+        v.extend_from_slice(&16u16.to_le_bytes());
+        v.extend_from_slice(&16u16.to_le_bytes());
+        // 25 a second, one frame, unused
+        for n in [25u32, 1, 1, 0] {
+            v.extend_from_slice(&n.to_le_bytes());
+        }
+        v.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        v.extend_from_slice(&0u64.to_le_bytes()); // pts
+        v.extend_from_slice(&frame);
+        v
+    }
+
+    /// A WAV file, sound alone (not on Tern's list): 16-bit mono at 8 kHz, 64 samples of
+    /// silence.
     fn wav() -> Vec<u8> {
         let data = 128u32;
         let mut v = Vec::new();
@@ -2342,19 +2363,23 @@ mod tests {
 
     #[test]
     fn a_file_on_the_list_opens() {
-        let f = Fixture::new("a.wav", &wav());
-        let input = Input::open(&f.0).expect("a WAV file opens");
-        assert_eq!(input.format_name(), "wav");
+        let f = Fixture::new("a.ivf", &ivf());
+        let input = Input::open(&f.0).expect("an IVF file opens");
+        assert_eq!(input.format_name(), "ivf");
     }
 
     #[test]
     fn a_file_off_the_list_is_refused_and_named() {
         // even named as a file on the list: the probe goes by its bytes
-        for name in ["a.au", "a.wav"] {
-            let f = Fixture::new(name, &au());
-            let e = Input::open(&f.0).err().expect("an AU file is refused");
-            assert_eq!(e.code, DEMUXER_NOT_FOUND, "{e}");
-            assert_eq!(e.what, formats::refusal("au"));
+        for (name, bytes, demuxer) in [
+            ("a.au", au(), "au"),
+            ("a.ivf", au(), "au"),
+            ("a.wav", wav(), "wav"),
+        ] {
+            let f = Fixture::new(name, &bytes);
+            let e = Input::open(&f.0).err().expect("the file is refused");
+            assert_eq!(e.code, DEMUXER_NOT_FOUND, "{name}: {e}");
+            assert_eq!(e.what, formats::refusal(demuxer));
             let (kind, errno) = crate::backend::open_failure(e.code);
             assert_eq!(kind, tern_core::status::FailureKind::NotMedia);
             assert_eq!(errno, None);

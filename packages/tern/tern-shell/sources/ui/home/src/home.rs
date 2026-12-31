@@ -1639,6 +1639,9 @@ impl Home {
     ) {
         let live = self.frost_now();
         self.hero_every = crate::frost::hero_every(&settings);
+        if let Some(p) = self.playing.as_mut() {
+            p.steps = crate::player::Steps::of(&settings);
+        }
         self.settings.follow(settings, by, live);
     }
 
@@ -2275,7 +2278,7 @@ impl Home {
     }
 
     /// The time moved on: a message, the player's overlay or bar that ran out goes (whether
-    /// anything did), and the player's progress is asked for when due.
+    /// anything did), and the player's waiting skip and progress are asked for when due.
     pub fn tick(&mut self, now: Duration) -> (bool, Vec<Action>) {
         let mut changed = self.settings.tick(now);
         let held = self.notices_held();
@@ -2441,9 +2444,11 @@ impl Home {
         session
     }
 
-    /// The player of a new session, knowing which language subtitles would be wanted in.
+    /// The player of a new session, knowing how far its step keys skip and which language
+    /// subtitles would be wanted in.
     fn player(&self, session: SessionId, title: String, now: Duration) -> Player {
         let mut p = Player::open(session, title, now);
+        p.steps = crate::player::Steps::of(&self.settings.snap);
         p.online.wanted = crate::player::online::Wanted {
             last: self.subs_language.clone(),
             titles: crate::settings::words::titles_locale(&self.settings.snap),

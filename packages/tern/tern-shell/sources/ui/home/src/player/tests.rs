@@ -13,6 +13,7 @@ use super::*;
 use tern_api::fake::FakeCore;
 
 mod online;
+mod steps;
 mod upnext;
 
 const START: Duration = Duration::from_secs(1000);
@@ -203,37 +204,26 @@ fn a_pause_of_the_cores_brings_the_overlay_up() {
 }
 
 #[test]
-fn left_and_right_skip_ten_seconds_with_only_the_thin_bar_and_keep_skipping() {
+fn the_skip_keys_go_a_minute_at_once_with_only_the_thin_bar() {
     let mut r = Rig::playing(FILM);
-    r.wait(Duration::from_secs(30));
+    r.wait(Duration::from_secs(90));
     let from = r.position().expect("a position");
-    r.key(Key::Right);
-    assert_eq!(r.seeks(), vec![10_000]);
+    r.key(Key::SkipForward);
+    assert_eq!(r.seeks(), [60_000]);
     assert!(r.p.bar_visible(r.now));
     assert!(!r.p.overlay_visible(r.now), "never the overlay");
     // the bar shows where the skips go, at once; a second press goes on from there
-    r.key(Key::Right);
-    assert_eq!(r.seeks(), vec![10_000, 10_000]);
-    assert_eq!(r.position(), Some(from + Duration::from_secs(20)));
-    r.key(Key::Left);
-    assert_eq!(r.position(), Some(from + Duration::from_secs(10)));
+    r.key(Key::SkipForward);
+    assert_eq!(r.position(), Some(from + Duration::from_secs(120)));
+    r.key(Key::SkipBackward);
+    assert_eq!(r.position(), Some(from + Duration::from_secs(60)));
     assert!(!r.p.overlay_visible(r.now));
     // a held key seeks at most every 300 ms
-    r.held(Key::Right);
+    r.held(Key::SkipForward);
     assert_eq!(r.seeks().len(), 3);
     r.wait(SEEK_REPEAT);
-    r.held(Key::Right);
-    assert_eq!(r.seeks().len(), 4);
-    // fast forward and rewind: 10 s; skip forward and back: 60 s
-    for k in [
-        Key::FastForward,
-        Key::Rewind,
-        Key::SkipForward,
-        Key::SkipBackward,
-    ] {
-        r.key(k);
-    }
-    assert_eq!(r.seeks()[4..], [10_000, -10_000, 60_000, -60_000]);
+    r.held(Key::SkipForward);
+    assert_eq!(r.seeks(), [60_000, 60_000, -60_000, 60_000]);
     // the bar goes 3 s after the last, and the core's position is shown again
     r.wait(BAR_FOR + Duration::from_millis(1));
     assert!(!r.p.shows(r.now));

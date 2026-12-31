@@ -95,6 +95,11 @@ category, in the places Kodi and LibreELEC had them (a catalogue of 430 rows, em
 the program and parsed by it). Each view lists Tern's settings under "Active" and the rest
 under "Inactive", dimmed with their old default. Remote keys only; no text entry yet.
 
+Since 2026-12-31, at the user's request, the inactive rows hold nothing about optical discs
+(DVD, Blu-ray, audio CDs), music (its player and library, music videos, AirPlay) or pictures:
+Tern won't have them. The text UI's catalogue has 364 rows; the sound of a video, Bluetooth and
+the interface's sounds keep theirs.
+
 ## Consequences
 
 - A person sets Tern up with the remote; settings survive reboots and updates (the store is

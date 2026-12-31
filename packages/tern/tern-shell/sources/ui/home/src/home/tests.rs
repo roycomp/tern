@@ -1186,6 +1186,94 @@ fn what_is_in_progress_leads_the_recently_added_in_a_window_of_three() {
     assert!(h.content[0].rot.history.iter().all(|id| id.0 >= 100));
 }
 
+/// The seeks among what was asked: whose, and how far.
+fn sought(actions: &[Action]) -> Vec<(SessionId, i64)> {
+    let seek = |a: &Action| {
+        if let Action::Playback(PlaybackRequest::SeekBy { session, millis }) = a {
+            Some((*session, *millis))
+        } else {
+            None
+        }
+    };
+    actions.iter().filter_map(seek).collect()
+}
+
+/// The file opened last plays; its session.
+fn plays(h: &mut Home, now: Duration) -> SessionId {
+    let session = h.playing.as_ref().expect("a file opened").session;
+    h.on_playback(PlaybackEvent::Started { session }, now);
+    session
+}
+
+#[test]
+fn the_steps_of_a_skip_are_the_core_s_settings_also_while_a_file_plays() {
+    use tern_api::fake::FakeCore;
+    use tern_api::settings::{
+        ListItem, SettingKey, SettingsEvent, SettingsId, SettingsRequest, Value,
+    };
+    use tern_api::{CoreEvent, Request};
+    let mut core = FakeCore::new();
+    let mut set = |h: &mut Home, key: &str, value: Value| {
+        core.send(Request::Settings(SettingsRequest::Set {
+            id: SettingsId(1),
+            key: SettingKey::new(key),
+            value,
+        }));
+        for e in core.take_ready() {
+            if let CoreEvent::Settings(SettingsEvent::Changed { by, settings, .. }) = e {
+                h.follow_settings(settings, by);
+            }
+        }
+    };
+    let step = |item: &str, on| {
+        Value::List(vec![ListItem {
+            item: item.into(),
+            on,
+        }])
+    };
+    let mut h = home_with(3, 0);
+    set(&mut h, "player.skip_steps", step("10", false));
+    set(&mut h, "player.skip_steps", step("30", true));
+    // a file opened later has them, and follows them as they change
+    h.open("/media/a.mkv".into(), "a".into(), NOW);
+    let first = plays(&mut h, NOW);
+    let mut now = NOW + Duration::from_secs(20);
+    h.tick(now);
+    h.key(Key::Right, false, now);
+    assert_eq!(h.next_deadline(now), Some(now));
+    now += Duration::from_millis(750);
+    assert_eq!(sought(&h.tick(now).1), [(first, 30_000)]);
+    set(&mut h, "player.skip_steps", step("30", false));
+    set(&mut h, "player.skip_steps", step("60", true));
+    set(&mut h, "player.skip_delay", Value::Number(0));
+    now += Duration::from_secs(5);
+    assert_eq!(sought(&h.key(Key::Right, false, now)), [(first, 60_000)]);
+}
+
+#[test]
+fn a_skip_that_waits_is_never_asked_of_another_session() {
+    let end = Duration::from_secs(20);
+    // stopped, then another file opened at once; or opened in its place
+    for stop in [true, false] {
+        let mut h = home_with(3, 0);
+        h.open("/media/a.mkv".into(), "a".into(), NOW);
+        plays(&mut h, NOW);
+        let now = NOW + end;
+        h.tick(now);
+        h.key(Key::Right, false, now);
+        if stop {
+            h.key(Key::Stop, false, now);
+            assert!(h.playing.is_none());
+        }
+        h.open("/media/b.mkv".into(), "b".into(), now);
+        plays(&mut h, now);
+        for n in 0..50 {
+            let (_, asks) = h.tick(now + Duration::from_millis(100 * n));
+            assert!(sought(&asks).is_empty(), "{stop} {n}");
+        }
+    }
+}
+
 #[test]
 fn the_hero_s_time_is_the_core_s_setting_and_follows_its_changes() {
     use tern_api::fake::FakeCore;

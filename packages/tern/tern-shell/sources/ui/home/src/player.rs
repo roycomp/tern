@@ -6,16 +6,16 @@
 //! behaviour is the text UI's (`core/tern-text-ui`, the keys the user arranged on
 //! 2026-12-13), in glass, with the overlay's controls Home adds:
 //!
-//! - **Skips**, whatever shows but a list: Left and Right 10 s back and on while nothing or
-//!   only the thin bar shows, Up the next chapter and Down this one's start (or the one
-//!   before, in its first 5 s; from the first one's start the file's), in a file without
-//!   chapters as far each way as the setting "Skip without chapters" says (the core's rule:
-//!   [`Media::step_without_chapters`]); Up does nothing in the last chapter, or with less
-//!   than that left;
-//!   fast forward and rewind 10 s, skip forward and back 60 s, at every press and held (a held
-//!   key at most every [`SEEK_REPEAT`]). A skip brings up only the thin bar, never the
-//!   overlay, for [`BAR_FOR`] after the last; the position it shows is where the skips go, at
-//!   once, until the core's progress shows them landed.
+//! - **Skips**, whatever shows but a list: Left and Right back and on by the settings' steps
+//!   while nothing or only the thin bar shows, rewind and fast forward the same whatever shows
+//!   ([`steps`]: the presses add up, and the skip waits a moment for the next); Up the next
+//!   chapter and Down this one's start (or the one before, in its first 5 s; from the first
+//!   one's start the file's), in a file without chapters as far each way as the setting "Skip
+//!   without chapters" says (the core's rule: [`Media::step_without_chapters`]); Up does nothing
+//!   in the last chapter, or with less than that left; skip forward and back 60 s, at every
+//!   press. A held key skips at most every [`SEEK_REPEAT`]. A skip brings up only the thin bar,
+//!   never the overlay, for [`BAR_FOR`] after the last; the position it shows is where the skips
+//!   go, at once, until the core's progress shows them landed.
 //! - **The overlay** (the user, 2026-12-17: the title's logo at the top left, and at the
 //!   bottom an episode's name, the progress and the controls, nothing more): OK or
 //!   Play/Pause while playing pauses and brings it up; it stays while paused, while a list is
@@ -57,10 +57,12 @@ use tern_api::subtitles::{
 };
 
 pub mod online;
+pub mod steps;
 pub mod upnext;
 pub mod words;
 
 use online::{Ended, Online, Page, Trouble};
+pub use steps::Steps;
 pub use upnext::Offer;
 use upnext::Offers;
 
@@ -68,8 +70,7 @@ use upnext::Offers;
 pub const OVERLAY_FOR: Duration = Duration::from_secs(5);
 /// The thin bar stays this long after the last skip, or after its seek landed.
 pub const BAR_FOR: Duration = Duration::from_secs(3);
-/// A skip's steps: Left and Right, fast forward and rewind; skip forward and back.
-pub const SEEK_SMALL_MS: i64 = 10_000;
+/// Skip forward and back go this far.
 pub const SEEK_BIG_MS: i64 = 60_000;
 /// A held skip key seeks at most this often, so the player isn't flooded.
 pub const SEEK_REPEAT: Duration = Duration::from_millis(300);
@@ -251,7 +252,7 @@ impl Item {
     }
 }
 
-/// A skip: a seek's distance, or a chapter step.
+/// A skip asked at its press: a seek's distance, or a chapter step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Skip {
     By(i64),
@@ -332,6 +333,10 @@ pub struct Player {
     /// The last skip was a chapter step: the bar says the chapter.
     pub bar_chapter: bool,
     skips: Option<Skips>,
+    /// The step keys' steps and delay, the core's settings as they are now.
+    pub steps: Steps,
+    /// Their presses counted, and the skip that waits to be asked.
+    count: Option<steps::Count>,
     last_seek: Option<Duration>,
     resample: bool,
     settle: Option<Duration>,
@@ -358,6 +363,8 @@ impl Player {
             bar_from: None,
             bar_chapter: false,
             skips: None,
+            steps: Steps::default(),
+            count: None,
             last_seek: None,
             resample: false,
             settle: None,
@@ -394,10 +401,12 @@ impl Player {
         changed
     }
 
-    /// Whether the thin bar is up at `now` (the overlay, when it shows too, has it instead).
+    /// Whether the thin bar is up at `now` (the overlay, when it shows too, has it instead): for
+    /// its while, and as long as a skip waits.
     pub fn bar_visible(&self, now: Duration) -> bool {
         self.bar_from
             .is_some_and(|t| now.saturating_sub(t) < BAR_FOR)
+            || (self.waiting().is_some() && !self.overlay_visible(now))
     }
 
     /// Whether the overlay or the thin bar shows.
@@ -435,10 +444,20 @@ impl Player {
         self.sampled.as_ref().map(|(p, _)| p)
     }
 
+    /// Where playback is at `now`, as it shows: where the skip that waits will land, else where
+    /// it is ([`Player::reached`]).
+    pub fn position(&self, now: Duration) -> Option<Duration> {
+        let at = self.reached(now);
+        match self.waiting() {
+            Some(millis) => Some(moved_by(at.unwrap_or_default(), millis, self.duration())),
+            None => at,
+        }
+    }
+
     /// Where playback is at `now`: where the skips asked go, until the core shows them landed;
     /// else the core's last progress, moved on while it plays (the link's clock is the
     /// player's). None before the first answer.
-    pub fn position(&self, now: Duration) -> Option<Duration> {
+    fn reached(&self, now: Duration) -> Option<Duration> {
         if let Some(s) = self.skips {
             return Some(s.target);
         }
@@ -448,12 +467,9 @@ impl Player {
 
     /// The chapter the position shown is in (an index into the file's chapters).
     pub fn chapter(&self, now: Duration) -> Option<u32> {
-        match self.skips {
-            Some(s) => chapter_index(self.chapters(), s.target).and_then(|i| u32::try_from(i).ok()),
-            None => match self.position(now) {
-                Some(at) => chapter_index(self.chapters(), at).and_then(|i| u32::try_from(i).ok()),
-                None => self.progress().and_then(|p| p.chapter),
-            },
+        match self.position(now) {
+            Some(at) => chapter_index(self.chapters(), at).and_then(|i| u32::try_from(i).ok()),
+            None => self.progress().and_then(|p| p.chapter),
         }
     }
 
@@ -579,7 +595,6 @@ impl Player {
                 return Out::default();
             }
         }
-        let small = SEEK_SMALL_MS;
         match key {
             Key::Left if panel => {
                 self.overlay_from = now;
@@ -591,8 +606,8 @@ impl Player {
                 self.step_control(1);
                 Out::default()
             }
-            Key::Left | Key::Rewind => self.skip(Skip::By(-small), repeat, now),
-            Key::Right | Key::FastForward => self.skip(Skip::By(small), repeat, now),
+            Key::Left | Key::Rewind => self.step(-1, repeat, now),
+            Key::Right | Key::FastForward => self.step(1, repeat, now),
             Key::SkipBackward => self.skip(Skip::By(-SEEK_BIG_MS), repeat, now),
             Key::SkipForward => self.skip(Skip::By(SEEK_BIG_MS), repeat, now),
             Key::Up => self.skip(Skip::Chapter(ChapterStep::Next), repeat, now),
@@ -696,8 +711,8 @@ impl Player {
                 });
                 Out::default()
             }
-            Key::Rewind => self.skip(Skip::By(-SEEK_SMALL_MS), repeat, now),
-            Key::FastForward => self.skip(Skip::By(SEEK_SMALL_MS), repeat, now),
+            Key::Rewind => self.step(-1, repeat, now),
+            Key::FastForward => self.step(1, repeat, now),
             Key::SkipBackward => self.skip(Skip::By(-SEEK_BIG_MS), repeat, now),
             Key::SkipForward => self.skip(Skip::By(SEEK_BIG_MS), repeat, now),
             Key::Select => self.choose(p),
@@ -1059,8 +1074,10 @@ impl Player {
         })
     }
 
-    /// Stop: Home shows again at once; the core ends the session (its end is not shown).
+    /// Stop: Home shows again at once; the core ends the session (its end is not shown). A skip
+    /// that waits is dropped.
     fn stop(&mut self) -> Out {
+        self.count = None;
         Out {
             requests: vec![PlaybackRequest::Stop {
                 session: self.session,
@@ -1071,20 +1088,21 @@ impl Player {
     }
 
     /// A skip: asked of the core (a held key at most every [`SEEK_REPEAT`]), the thin bar up
-    /// (unless the overlay shows: it has the bar), and where it goes shown at once.
+    /// (unless the overlay shows: it has the bar), and where it goes shown at once. A skip of the
+    /// step keys that waits is asked before it.
     fn skip(&mut self, skip: Skip, repeat: bool, now: Duration) -> Out {
         if !self.overlay_visible(now) {
             self.bar_from = Some(now);
         }
         self.bar_chapter = matches!(skip, Skip::Chapter(_));
-        if repeat
-            && self
-                .last_seek
-                .is_some_and(|t| now.saturating_sub(t) < SEEK_REPEAT)
-        {
+        if repeat && self.held_too_soon(now) {
             return Out::default();
         }
         self.last_seek = Some(now);
+        let mut out = Out {
+            requests: self.ask_waiting(now).into_iter().collect(),
+            ..Out::default()
+        };
         let from = self.skip_from(now);
         let end = self.duration();
         let target = match skip {
@@ -1097,10 +1115,11 @@ impl Player {
         self.offers.sought();
         self.aim(target, now);
         let session = self.session;
-        Out::ask(match skip {
+        out.requests.push(match skip {
             Skip::By(millis) => PlaybackRequest::SeekBy { session, millis },
             Skip::Chapter(step) => PlaybackRequest::Chapter { session, step },
-        })
+        });
+        out
     }
 
     /// A seek asked at `now` goes to `target`: shown there at once.
@@ -1118,7 +1137,7 @@ impl Player {
     }
 
     /// Where a skip asked now goes from: where the skips on their way go, else where
-    /// playback is.
+    /// playback is (one that waits left out).
     fn skip_from(&mut self, now: Duration) -> Duration {
         if let Some(s) = self.skips {
             if now.saturating_sub(s.asked) < SKIP_TRUST {
@@ -1126,7 +1145,7 @@ impl Player {
             }
             self.skips = None;
         }
-        self.position(now).unwrap_or(Duration::ZERO)
+        self.reached(now).unwrap_or(Duration::ZERO)
     }
 
     /// A skip the core refused: one less on its way, a seek's distance taken back.
@@ -1182,6 +1201,7 @@ impl Player {
                 self.clock_moved(now);
             }
             PlaybackEvent::Ended { end, .. } => {
+                self.count = None;
                 // played to its end: the next episode, unless it was put away
                 if end == End::Finished
                     && let Some(next) = self.up_next().cloned()
@@ -1266,12 +1286,20 @@ impl Player {
 
     // --- time ---
 
-    /// The time moved on: what timed out goes (whether anything did), and the progress is
-    /// asked when a key or an event made it stale, once more [`SETTLE`] after an event that
-    /// moved the clock, every [`SAMPLE_EVERY`] while the overlay or the bar shows the file
-    /// playing, and as the offers want it ([`upnext`]).
+    /// The time moved on: what timed out goes (whether anything did), the skip that waited long
+    /// enough is asked, and the progress is asked when a key or an event made it stale, once more
+    /// [`SETTLE`] after an event that moved the clock, every [`SAMPLE_EVERY`] while the overlay
+    /// or the bar shows the file playing, and as the offers want it ([`upnext`]).
     pub fn tick(&mut self, now: Duration) -> (bool, Vec<PlaybackRequest>) {
         let mut changed = false;
+        let mut asks = Vec::new();
+        if self.waits_until().is_some_and(|t| now >= t) {
+            // the bar stays its while from here, as after a press
+            if !self.overlay_visible(now) {
+                self.bar_from = Some(now);
+            }
+            asks.extend(self.ask_waiting(now));
+        }
         if self.online.until.is_some_and(|t| now >= t) {
             // said long enough: the panel goes, the overlay as after a key
             if self.on_page() {
@@ -1314,19 +1342,15 @@ impl Player {
         if due {
             self.resample = false;
             self.offers.asked = Some(now);
-            (
-                changed,
-                vec![PlaybackRequest::Progress {
-                    session: self.session,
-                }],
-            )
-        } else {
-            (changed, Vec::new())
+            asks.push(PlaybackRequest::Progress {
+                session: self.session,
+            });
         }
+        (changed, asks)
     }
 
-    /// When to look again with nothing coming: the overlay or the bar timing out, the next
-    /// progress to ask.
+    /// When to look again with nothing coming: the overlay or the bar timing out, the skip that
+    /// waits, the next progress to ask.
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let mut next: Option<Duration> = None;
         let mut consider = |t: Duration| next = Some(next.map_or(t, |n: Duration| n.min(t)));
@@ -1340,10 +1364,11 @@ impl Player {
         if overlay && self.phase == PlayState::Playing && self.popup.is_none() && !self.info {
             consider(self.overlay_from + OVERLAY_FOR);
         }
-        if let Some(t) = self.bar_from
-            && self.bar_visible(now)
-        {
-            consider(t + BAR_FOR);
+        if let Some(t) = self.bar_from.map(|t| t + BAR_FOR).filter(|t| *t > now) {
+            consider(t);
+        }
+        if let Some(t) = self.waits_until() {
+            consider(t.max(now));
         }
         if let Some(s) = self.skips {
             consider(s.asked + SKIP_TRUST);

@@ -35,6 +35,9 @@ the debrid service fails the plan's limits. Nothing goes into Tern before the re
   watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the bigger bubbles;
   Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear of the switch; a
   collection's fade. The user has seen and likes: a series in one row, the wizard's one pane.
+- **To try on the TV after the next update** (not on the box yet): Skip steps and Skip delay (Settings, Player): does 0.75 s
+  feel right, does the bar agree with where a 4K film lands, and a held Left or Right; one film each with E-AC-3 and TrueHD
+  sound, and a real `.m2ts` and `.vob`, since the audio-only formats left the list FFmpeg may open.
 - **Suspend with CEC** (ADR-0024): worked on the box the first time it was tried (2026-12-31, 16 minutes, slept and woken by
   the TV's remote alone). The picture and a film's resume are good (the user). Still to see: a whole night; they will say (asked 2026-12-31).
 - **File sharing** (ADR-0025): on the box, open to the SSH login only, the password set by the user (2026-12-31). Not seen yet:

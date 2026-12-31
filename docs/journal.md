@@ -4053,3 +4053,18 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
 - Put right: a copy of a film that strayed into another title's folder took that title's id (`arr::rematch`); "Stop what is
   playing first" said with nothing playing; the README's licence list without the shares' `smb.conf`; notes behind the code.
 - A connection to the shares doesn't hold a sleep back, on purpose (ADR-0024, 3).
+
+## 2026-12-31 — Skip steps and the delay; no discs, music or pictures
+
+- **Skipping:** `player.skip_steps` (a list of switches, 5 s to an hour each way, 10 s each way at first) and
+  `player.skip_delay` (0 to 3000 ms, 750). The UI counts the presses (`ui/home/src/player/steps.rs`): each goes to the next
+  longer step that is on, past the longest that one once more; the other way takes one off; one seek, the delay after the
+  last press, the bar where it will land meanwhile. A held key puts it off until let go. With no delay each press seeks at
+  once. The skip keys (60 s) and Up and Down as before. The text UI shows both settings; its own skips are as they were.
+- The core's list setting was the TV's modes alone; the steps are a second one, kept as the steps that are on (`none`: none).
+  The settings' `VERSION` is 2.
+- **Gone:** 66 inactive rows of each UI's catalogue (Player: Music, Discs, Pictures; Media: Music, Pictures, Music Library and
+  their sources, music videos; AirPlay; "Disable screensaver when playing audio"), and the nine audio-only containers of
+  `tern-media/src/formats.rs`. Tern never played discs, music or pictures. Every sound inside a video stays, and single
+  `.m2ts` and `.vob` files.
+- Checks: every crate's tests, clippy, target-check. Not on a box yet.

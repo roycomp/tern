@@ -17,8 +17,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Applies, AutoGroup, Detection, GroupState, Kind, ListItem, Lock, Refusal, Setting, SettingKey,
-    SettingsEvent, SettingsId, SettingsRequest, Snapshot, TextRule, Unit, Value, changes,
+    Applies, AutoGroup, Detection, GroupState, Kind, ListItem, Lock, Refusal, SKIP_STEPS,
+    SKIP_STEPS_ON, Setting, SettingKey, SettingsEvent, SettingsId, SettingsRequest, Snapshot,
+    TextRule, Unit, Value, changes,
 };
 use crate::display::{Mode, UiModeOutcome};
 
@@ -55,6 +56,8 @@ enum Shape {
     Resolution,
     Refresh,
     Modes,
+    /// The skips' steps ([`SKIP_STEPS`]).
+    Steps,
     /// min, max, step, default, unit.
     Number(i64, i64, i64, i64, Unit),
     Channels,
@@ -92,7 +95,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 59] = {
+const BOX: [Row; 61] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -175,6 +178,13 @@ const BOX: [Row; 59] = {
             None,
             Shape::Choice(&["1", "2", "5", "10", "15", "30"], "5"),
             NEXT,
+        ),
+        ("player.skip_steps", None, Shape::Steps, Some(Applies::Now)),
+        (
+            "player.skip_delay",
+            None,
+            Shape::Number(0, 3000, 250, 750, Unit::Milliseconds),
+            Some(Applies::Now),
         ),
         ("player.up_next", None, Shape::Switch, NEXT),
         ("player.skip_intro", None, Shape::Switch, NEXT),
@@ -752,6 +762,20 @@ impl FakeSettings {
                     Value::List(all_on),
                 )
             }
+            Shape::Steps => {
+                let first = SKIP_STEPS.iter().map(|s| ListItem {
+                    item: s.to_string(),
+                    on: SKIP_STEPS_ON.contains(s),
+                });
+                let first = Value::List(first.collect());
+                (
+                    Kind::List {
+                        items: SKIP_STEPS.iter().map(|s| s.to_string()).collect(),
+                    },
+                    user.unwrap_or_else(|| first.clone()),
+                    first,
+                )
+            }
             Shape::Number(min, max, step, default, unit) => {
                 let v = match user {
                     Some(Value::Number(n)) => n,
@@ -1014,6 +1038,19 @@ impl FakeSettings {
                 if given.iter().any(|g| !items.contains(&g.item)) {
                     return Err(Refusal::NotAnOption);
                 }
+                if row.2 == Shape::Steps {
+                    // those not given stay as they are
+                    let Value::List(mut all) = setting.value.clone() else {
+                        return Err(Refusal::WrongKind);
+                    };
+                    for i in &mut all {
+                        if let Some(g) = given.iter().find(|g| g.item == i.item) {
+                            i.on = g.on;
+                        }
+                    }
+                    self.user.insert(key, Value::List(all));
+                    return Ok(());
+                }
                 let off = self.modes_off.get_or_insert_with(BTreeSet::new);
                 for g in given {
                     if g.on {
@@ -1107,6 +1144,7 @@ impl FakeSettings {
                 }
                 Shape::Modes => self.modes_off = Some(BTreeSet::new()),
                 Shape::Number(..)
+                | Shape::Steps
                 | Shape::Channels
                 | Shape::Choice(..)
                 | Shape::Languages
@@ -1252,7 +1290,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 59);
+        assert_eq!(s.settings.len(), 61);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(
@@ -1627,5 +1665,32 @@ mod tests {
                 refusal: Refusal::Invalid
             }
         );
+    }
+
+    /// The skips' steps: 10 s each way at first, each switched by itself, the others left; a
+    /// step not offered is refused.
+    #[test]
+    fn the_skip_steps_are_switched_one_by_one() {
+        let mut s = FakeSettings::new();
+        let on = |s: &FakeSettings| match value(s, "player.skip_steps") {
+            Value::List(all) => {
+                let on = all.into_iter().filter(|i| i.on);
+                on.map(|i| i.item).collect::<Vec<_>>()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(on(&s), ["-10", "10"]);
+        let give = |item: &str, on| {
+            Value::List(vec![ListItem {
+                item: item.into(),
+                on,
+            }])
+        };
+        let key = SettingKey::new("player.skip_steps");
+        assert_eq!(s.set(&key, &give("60", true)), Ok(()));
+        assert_eq!(s.set(&key, &give("-10", false)), Ok(()));
+        assert_eq!(on(&s), ["10", "60"]);
+        assert_eq!(s.set(&key, &give("7", true)), Err(Refusal::NotAnOption));
+        assert_eq!(value(&s, "player.skip_delay"), Value::Number(750));
     }
 }

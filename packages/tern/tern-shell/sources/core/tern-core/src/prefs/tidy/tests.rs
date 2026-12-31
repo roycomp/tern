@@ -332,6 +332,7 @@ fn a_change_of_the_settings_has_its_mark() {
     for d in &DEFS {
         let options = match d.shape {
             Shape::Choice => p.choice(d.key, None).0,
+            Shape::Steps => SKIP_STEPS.map(str::to_string).to_vec(),
             _ => Vec::new(),
         };
         set += &format!("{} {:?} {options:?}\n", d.key, d.shape);
@@ -347,6 +348,38 @@ fn a_change_of_the_settings_has_its_mark() {
         "the settings changed: add {mark:#010x} at the end of SETS (tidy.rs), so that an older \
          Tern leaves the new ones alone; a renamed one goes into RENAMED too"
     );
+}
+
+/// A box from the Tern before the skips' settings: its lines stay, and the new ones, once set,
+/// are kept, pruned of what they can't take, and backed up like any.
+#[test]
+fn an_older_tern_s_store_stays_and_takes_the_skips() {
+    let own = "player.skip_without_chapters=10\nplayer.subtitles=on\nui.glass_frost=40\n";
+    let mut p = prefs("", "", &format!("{own}{VERSION_KEY}=1\n"));
+    assert_eq!(p.tidy(), Tidied::default());
+    assert_eq!(p.store(), &store(&of_today(own)));
+    assert_ne!(VERSION, 1, "the skips have a mark of their own");
+
+    let steps = "player.skip_steps=-30,-10,10\nplayer.skip_delay=500\n";
+    for line in [steps, "player.skip_steps=none\nplayer.skip_delay=0\n"] {
+        let mut p = prefs("", "", &format!("{own}{line}"));
+        assert_eq!(p.tidy(), Tidied::default());
+        let whole = store(&of_today(&format!("{own}{line}")));
+        assert_eq!(p.store(), &whole);
+        let kept = p.store_to_back_up();
+        assert_eq!(kept, whole);
+        let (restored, done) = Prefs::defaults().restored(kept);
+        assert_eq!(done, Tidied::default());
+        for key in [PLAYER_SKIP_STEPS, PLAYER_SKIP_DELAY] {
+            assert_eq!(restored.setting(key), p.setting(key));
+        }
+    }
+    let mut p = prefs("", "", "player.skip_steps=-10,7\nplayer.skip_delay=9000\n");
+    let pruned = p.tidy().pruned;
+    assert_eq!(pruned, [PLAYER_SKIP_STEPS, PLAYER_SKIP_DELAY]);
+    // the image's own are kept as any
+    let mut p = prefs("player.skip_steps=none\n", "", "");
+    assert_eq!(p.tidy().kept, [PLAYER_SKIP_STEPS]);
 }
 
 #[test]

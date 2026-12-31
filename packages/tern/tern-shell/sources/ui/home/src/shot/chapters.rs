@@ -3,7 +3,8 @@
 
 //! Shots of the chapters' marks on the seek bars, over the player's scenes: a film paused
 //! with its overlay up or playing with a skip's thin bar, early or late in it, with the film's
-//! own chapters or many made-up ones; and Settings on the skip of a video without chapters.
+//! own chapters or many made-up ones; and Settings on the skip of a video without chapters, on
+//! the skips' steps and on their delay.
 
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use tern_api::playback::status::Chapter;
 
 use super::Shot;
 use crate::home::Home;
+use crate::player::steps::{DELAY_KEY, STEPS_KEY};
 
 /// What `Shot::Chapters` shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,21 +26,25 @@ pub enum ChaptersShot {
         /// So many chapters, spread unevenly; none: the film's own.
         many: Option<u16>,
     },
-    /// Settings on "Skip without chapters", its list open or not.
-    Setting { open: bool },
+    /// Settings on this setting of the skips, its list open (a number adjusted) or not.
+    Setting { key: &'static str, open: bool },
 }
 
 impl ChaptersShot {
-    /// `chapters-<overlay|thin>-<early|late>[-<how many>]`, `chapters-setting[-open]`.
+    /// `chapters-<overlay|thin>-<early|late>[-<how many>]`, `chapters-<setting|steps|delay>[-open]`.
     pub fn parse(s: &str) -> Option<ChaptersShot> {
         let mut it = s.strip_prefix("chapters-")?.split('-');
-        let thin = match it.next()? {
+        let what = it.next()?;
+        let mut setting = |key| {
+            let open = it.next() == Some("open");
+            Some(ChaptersShot::Setting { key, open })
+        };
+        let thin = match what {
             "overlay" => false,
             "thin" => true,
-            "setting" => {
-                let open = it.next() == Some("open");
-                return Some(ChaptersShot::Setting { open });
-            }
+            "setting" => return setting("player.skip_without_chapters"),
+            "steps" => return setting(STEPS_KEY),
+            "delay" => return setting(DELAY_KEY),
             _ => return None,
         };
         let late = match it.next()? {
@@ -85,8 +91,8 @@ impl ChaptersShot {
                     home.key(Key::Up, false, now);
                 }
             }
-            ChaptersShot::Setting { open } => {
-                super::settings_row(home, "player.skip_without_chapters");
+            ChaptersShot::Setting { key, open } => {
+                super::settings_row(home, key);
                 if open {
                     home.key(Key::Select, false, now);
                 }

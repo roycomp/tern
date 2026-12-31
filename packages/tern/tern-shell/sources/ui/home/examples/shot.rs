@@ -30,7 +30,8 @@
 //!      many|scrolled>|
 //!      scroll-<movies|episodes|browser|search|settings|zones|subtitles|languages|seasons|
 //!      versions>[-<pages down>]|
-//!      chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-setting[-open]|
+//!      chapters-<overlay|thin>-<early|late>[-<how many>]|
+//!      chapters-<setting|steps|delay>[-open]|
 //!      skip-intro[-bar]|up-next[-nostill][-long][-bar]]
 //!     [out.png] [frost percent]
 //! ```
@@ -371,7 +372,7 @@ fn main() -> ExitCode {
              many|scrolled>|\
              scroll-<movies|episodes|browser|search|settings|zones|subtitles|languages|\
              seasons|versions>[-<pages down>]|\
-             chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-setting[-open]|\
+             chapters-<overlay|thin>-<early|late>[-<how many>]|chapters-<setting|steps|delay>[-open]|\
              skip-intro[-bar]|up-next[-nostill][-long][-bar]] \
              [out.png] [frost percent]"
         );

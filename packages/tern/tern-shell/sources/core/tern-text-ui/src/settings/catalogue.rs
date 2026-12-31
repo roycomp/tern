@@ -201,14 +201,15 @@ mod tests {
     fn the_whole_catalogue_parses_and_counts_match() {
         let (c, problems) = Catalogue::parse(TEXT);
         assert!(problems.is_empty(), "{problems:?}");
-        // the inventory's counts (docs/logs/2026-12-12-settings-inventory.md, "Counts")
-        assert_eq!(c.rows.len(), 430);
+        // the inventory's counts (docs/logs/2026-12-12-settings-inventory.md, "Counts": 430),
+        // less the 66 of discs, music and pictures (the user, 2026-12-31)
+        assert_eq!(c.rows.len(), 364);
         let count = |s: &str| c.rows.iter().filter(|r| r.section == s).count();
         let kodi: usize = ["Player", "Media", "Services", "Interface", "System"]
             .iter()
             .map(|s| count(s))
             .sum();
-        assert_eq!(kodi, 339);
+        assert_eq!(kodi, 273);
         assert_eq!(
             (
                 count("Player"),
@@ -217,7 +218,7 @@ mod tests {
                 count("Interface"),
                 count("System")
             ),
-            (85, 98, 38, 28, 90)
+            (58, 65, 33, 27, 90)
         );
         let libreelec: usize = c
             .rows
@@ -241,15 +242,43 @@ mod tests {
         );
         // the rows Tern's settings stand for
         let covered: Vec<&str> = c.rows.iter().filter_map(|r| r.tern.as_deref()).collect();
-        assert_eq!(covered.len(), 18);
+        assert_eq!(covered.len(), 20);
         let inactive: usize = c
             .sections()
             .iter()
             .flat_map(|s| c.categories(s).into_iter().map(move |cat| (*s, cat)))
             .map(|(s, cat)| c.inactive(s, cat).count())
             .sum();
-        assert_eq!(inactive, 430 - 18);
-        assert_eq!(Catalogue::builtin().rows.len(), 430);
+        assert_eq!(inactive, 364 - 20);
+        assert_eq!(Catalogue::builtin().rows.len(), 364);
+    }
+
+    /// Tern plays videos from files: no row of optical discs, music or pictures (the user,
+    /// 2026-12-31), in its place, its name or what it offers. The sound a video has keeps its
+    /// rows, Bluetooth's and the interface's sounds among them.
+    #[test]
+    fn nothing_of_discs_music_or_pictures_is_left() {
+        let c = Catalogue::builtin();
+        for r in &c.rows {
+            let whole = [&r.category, &r.group, &r.label, &r.options].map(|s| s.to_lowercase());
+            for gone in [
+                "music",
+                "song",
+                "album",
+                "airplay",
+                "dvd",
+                "blu-ray",
+                "audio cd",
+                "picture",
+                "slideshow",
+                "playing audio",
+            ] {
+                assert!(!whole.iter().any(|s| s.contains(gone)), "{gone}: {r:?}");
+            }
+        }
+        let has = |section: &str, category: &str| c.categories(section).contains(&category);
+        assert!(has("System", "Audio") && has("LibreELEC: Services", "Bluetooth"));
+        assert!(c.rows.iter().any(|r| r.group == "GUI Sounds"));
     }
 
     #[test]

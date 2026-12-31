@@ -9,9 +9,9 @@
 use super::{
     AUDIO_IDLE_PCM, AUDIO_IDLE_TRUEHD, AUDIO_KEEP_ALIVE, AUDIO_OFFSET, BackdropSize,
     CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, EXPLORE_TOP_RATED_BY, LIBRARY_BACKDROP_SIZE,
-    Lock, PLAYER_SKIP_WITHOUT_CHAPTERS, PLAYER_SUBTITLE_LANGUAGE, Prefs, RatingSource, Shape,
-    UI_RATINGS_ICONS, Unit, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE,
-    parse_idle_fill, parse_pcm_idle,
+    Lock, PLAYER_SKIP_DELAY, PLAYER_SKIP_WITHOUT_CHAPTERS, PLAYER_SUBTITLE_LANGUAGE, Prefs,
+    RatingSource, Shape, UI_RATINGS_ICONS, Unit, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH,
+    VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill, parse_pcm_idle,
 };
 use crate::language;
 use crate::mode::{ModeKey, parse_rate};
@@ -129,6 +129,18 @@ fn languages(value: &str) -> String {
     }
 }
 
+/// One of the skips' steps: `10 s back`, `5 min forward`.
+fn step(seconds: &str) -> String {
+    let (length, way) = match seconds.strip_prefix('-') {
+        Some(back) => (back, "back"),
+        None => (seconds, "forward"),
+    };
+    match length.parse::<u32>() {
+        Ok(s) if s >= 60 && s % 60 == 0 => format!("{} min {way}", s / 60),
+        _ => format!("{length} s {way}"),
+    }
+}
+
 /// A setting's value as the journal reads it.
 fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
     match (d.shape, d.key) {
@@ -151,6 +163,7 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                 VIDEO_SETTLE if v == 0 => "Off".into(),
                 VIDEO_SETTLE => format!("{}.{} s", v / 1000, (v % 1000) / 100),
                 AUDIO_OFFSET if v > 0 => format!("+{v} ms"),
+                PLAYER_SKIP_DELAY if v == 0 => "None".into(),
                 _ => format!("{v} ms"),
             }
         }
@@ -168,6 +181,14 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                 format!("All {on}")
             } else {
                 format!("{on} of {}", modes.len())
+            }
+        }
+        (Shape::Steps, _) => {
+            let steps = p.skip_steps();
+            if steps.is_empty() {
+                "None".into()
+            } else {
+                steps.into_iter().map(step).collect::<Vec<_>>().join(", ")
             }
         }
         // never a key's text, nor any part of it

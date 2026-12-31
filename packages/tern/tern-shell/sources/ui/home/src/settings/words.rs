@@ -10,9 +10,10 @@
 
 use tern_api::display::{Mode, UiModeOutcome};
 use tern_api::settings::{
-    Applies, AutoGroup, Detection, Kind, Lock, Refusal, Setting, Snapshot, Unit, Value,
+    Applies, AutoGroup, Detection, Kind, ListItem, Lock, Refusal, Setting, Snapshot, Unit, Value,
 };
 
+use crate::player::steps::{DELAY_KEY as SKIP_DELAY, STEPS_KEY as SKIP_STEPS, switched_on};
 use crate::requests::{self, Arr};
 
 /// How a number reads.
@@ -20,6 +21,8 @@ use crate::requests::{self, Arr};
 enum Shown {
     /// `+25 ms`, `0 ms`.
     Ms,
+    /// `750 ms`; 0 is None.
+    Wait,
     /// `2.0 s`; 0 is Off.
     Seconds,
     /// `50%`.
@@ -57,7 +60,7 @@ pub const NETWORK: &str = "Network";
 #[cfg(test)]
 pub const LIBREELEC: &str = "LibreELEC: ";
 
-const PLACES: [Place; 56] = [
+const PLACES: [Place; 58] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -131,6 +134,11 @@ const PLACES: [Place; 56] = [
         "Videos",
         "Skip without chapters",
     ),
+    at(SKIP_STEPS, "Player", "Videos", "Skip steps"),
+    Place {
+        shown: Shown::Wait,
+        ..at(SKIP_DELAY, "Player", "Videos", "Skip delay")
+    },
     at(UP_NEXT, "Player", "Videos", "Up next"),
     at(SKIP_INTRO, "Player", "Videos", "Skip intro button"),
     // the look of the front ends that draw glass, where the old look and feel was
@@ -390,8 +398,60 @@ fn mode(m: &Mode) -> String {
 }
 
 /// One of the allowed modes (as the core writes it), as its row reads.
-pub fn mode_item(item: &str) -> String {
+fn mode_item(item: &str) -> String {
     Mode::parse(item).map_or_else(|| item.to_string(), |m| mode(&m))
+}
+
+/// A list's item as its row reads: a skip's step in words, a mode.
+pub fn list_item(key: &str, item: &str) -> String {
+    match key {
+        SKIP_STEPS => step_item(item),
+        _ => mode_item(item),
+    }
+}
+
+/// A whole number of hours, minutes or seconds: how many, of which (0, 1, 2).
+fn span(secs: i64) -> (i64, usize) {
+    match secs {
+        s if s > 0 && s % 3600 == 0 => (s / 3600, 0),
+        s if s > 0 && s % 60 == 0 => (s / 60, 1),
+        s => (s, 2),
+    }
+}
+
+/// `-3600`: `1 hour back`; `5`: `5 seconds forward`.
+fn step_item(item: &str) -> String {
+    let Ok(secs) = item.parse::<i32>().map(i64::from) else {
+        return item.to_string();
+    };
+    let (n, unit) = span(secs.abs());
+    let unit = ["hour", "minute", "second"][unit];
+    let s = if n == 1 { "" } else { "s" };
+    let way = if secs < 0 { "back" } else { "forward" };
+    format!("{n} {unit}{s} {way}")
+}
+
+/// The steps that are on: one at most each way, how long (`10 s back, 10 s forward`); more, how many
+/// (`3 back, 4 forward`).
+fn steps(items: &[ListItem]) -> String {
+    let (back, on) = switched_on(items);
+    let many = back.len() > 1 || on.len() > 1;
+    let words: Vec<String> = [(back, "back"), (on, "forward")]
+        .into_iter()
+        .filter_map(|(steps, way)| {
+            let (n, unit) = span(*steps.first()?);
+            Some(if many {
+                format!("{} {way}", steps.len())
+            } else {
+                format!("{n} {} {way}", ["h", "min", "s"][unit])
+            })
+        })
+        .collect();
+    if words.is_empty() {
+        "None".to_string()
+    } else {
+        words.join(", ")
+    }
 }
 
 /// A language's name by its ISO 639-2/T code, for the ones the core offers.
@@ -490,6 +550,8 @@ pub fn number(s: &Setting, n: i64) -> String {
         return format!("{n} s");
     }
     match shown_of(s) {
+        Shown::Wait if n == 0 => "None".to_string(),
+        Shown::Wait => format!("{n} ms"),
         Shown::Seconds if n == 0 => "Off".to_string(),
         Shown::Seconds => format!("{}.{} s", n / 1000, (n % 1000) / 100),
         Shown::Ms if n > 0 => format!("+{n} ms"),
@@ -518,6 +580,7 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
         Value::Info(Some(n)) if *n > 0 => n.to_string(),
         Value::Info(Some(_)) => "None listed".to_string(),
         Value::Info(None) => "Not detected yet".to_string(),
+        Value::List(items) if key == SKIP_STEPS => steps(items),
         Value::List(items) => {
             let on = items.iter().filter(|i| i.on).count();
             if items.is_empty() {
@@ -633,6 +696,14 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         SKIP_WITHOUT_CHAPTERS => {
             format!("{when}; how far Up and Down skip in a video without chapters")
         }
+        SKIP_STEPS => format!(
+            "{when}; how far Left, Right, Rewind and Fast forward skip. Each press goes to the \
+             next longer step that is on; after the longest, that one is added again"
+        ),
+        SKIP_DELAY => format!(
+            "{when}; how long a skip waits for another press before the video jumps, so several \
+             presses make one jump. None: it jumps at each press"
+        ),
         UP_NEXT => format!(
             "{when}; offers the next episode when the credits start, and plays it when this \
              one ends"

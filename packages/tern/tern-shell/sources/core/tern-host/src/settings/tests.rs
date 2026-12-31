@@ -7,7 +7,7 @@
 use super::*;
 use tern_api::display::Mode;
 use tern_api::fake::{FakeSettings, FakeTv};
-use tern_api::settings::{AutoGroup, Change, ListItem, Refusal, SettingKey, Value};
+use tern_api::settings::{AutoGroup, Change, ListItem, Refusal, SKIP_STEPS, SettingKey, Value};
 use tern_core::prefs::Formats;
 use tern_core::store::Store;
 
@@ -1078,6 +1078,30 @@ fn the_fake_core_s_settings_are_the_core_s() {
         ),
         reset(105, "library.opensubtitles_password"),
         set(106, "library.opensubtitles_key", Value::Text(String::new())),
+        set(107, "player.skip_steps", item("60", true)),
+        set(108, "player.skip_steps", item("60", true)),
+        set(109, "player.skip_steps", item("-10", false)),
+        set(110, "player.skip_steps", item("7", true)),
+        set(111, "player.skip_steps", Value::Text("-10,10".into())),
+        set(
+            112,
+            "player.skip_steps",
+            Value::List(
+                (SKIP_STEPS.iter().map(|s| ListItem {
+                    item: s.to_string(),
+                    on: false,
+                }))
+                .collect(),
+            ),
+        ),
+        set(113, "player.skip_steps", item("-3600", true)),
+        reset(114, "player.skip_steps"),
+        reset(115, "player.skip_steps"),
+        set(116, "player.skip_delay", Value::Number(0)),
+        set(117, "player.skip_delay", Value::Number(3000)),
+        set(118, "player.skip_delay", Value::Number(3250)),
+        set(119, "player.skip_delay", item("10", true)),
+        reset(120, "player.skip_delay"),
     ];
     for r in &requests {
         assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");

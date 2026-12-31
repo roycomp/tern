@@ -5,7 +5,7 @@
 //! the left and the chosen section's rows on the right, scrolling under a fade at the top and
 //! fading out at the bottom, above the line that says what the focused row does. Rows are
 //! capsules; the focus is a lens of brighter glass that glides from row to row. A choice's
-//! options or the allowed modes open as a small glass list beside the row (the time zone's in
+//! options, the allowed modes or the skips' steps open as a small glass list beside the row (the time zone's in
 //! two steps, regions then zones). A key or a text is typed on a glass keyboard over the rows:
 //! the text in a field at its top (a key as dots), the keys in a grid under it, the focus a
 //! lens gliding from key to key.

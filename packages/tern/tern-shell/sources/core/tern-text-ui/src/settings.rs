@@ -2,7 +2,7 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The settings screen's model: where it is (sections, a section's categories, a category's
-//! view, a choice's options, the allowed modes), its focus, and what keys do there. The
+//! view, a choice's options, a list's switches), its focus, and what keys do there. The
 //! settings are the core's (`tern_api::settings`: keys, kinds, values, locks, the Auto
 //! groups); the screen learns of them from the core's snapshots and changes them by requests
 //! only. Their words are [`page`]'s, the old settings' sections, categories and inactive rows
@@ -32,9 +32,6 @@ pub use catalogue::Catalogue;
 /// Rows the settings show at once (at 1080p, 56 px each), leaving a line for the note.
 pub const SETTINGS_ROWS: usize = 13;
 
-/// The allowed modes' key: its list opens on a place of its own.
-const MODES: &str = "video.modes";
-
 /// A place in the settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -51,8 +48,11 @@ pub enum Place {
         key: String,
         label: String,
     },
-    /// The allowed modes.
-    Modes,
+    /// A list's items, a switch each: the allowed modes, the skips' steps.
+    Items {
+        key: String,
+        label: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,8 +91,11 @@ enum Action {
         key: String,
         value: String,
     },
-    /// One of the allowed modes.
-    Mode(String),
+    /// One of a list's items.
+    Item {
+        key: String,
+        item: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,7 +205,7 @@ fn style_of(lock: &Lock) -> Style {
 
 fn setting_row(s: &Setting, snap: &Snapshot) -> Row {
     let style = match &s.kind {
-        // the allowed modes open even while Auto governs them, to be seen
+        // a list opens even while Auto governs it (the allowed modes), to be seen
         Kind::List { .. } => Style::Normal,
         Kind::Switch
         | Kind::Choice { .. }
@@ -357,7 +360,7 @@ pub fn rows(place: &Place, snap: &Snapshot, c: &Catalogue) -> Vec<Row> {
                 .collect(),
             None => Vec::new(),
         },
-        Place::Modes => match snap.get(MODES) {
+        Place::Items { key, .. } => match snap.get(key) {
             Some(
                 s @ Setting {
                     value: Value::List(items),
@@ -366,12 +369,15 @@ pub fn rows(place: &Place, snap: &Snapshot, c: &Catalogue) -> Vec<Row> {
             ) => items
                 .iter()
                 .map(|i| Row {
-                    label: page::mode_item_label(&i.item),
+                    label: page::item_label(key, &i.item),
                     value: page::on_off(i.on),
                     style: style_of(&s.lock),
                     indent: true,
                     note: page::note(s, snap),
-                    action: Action::Mode(i.item.clone()),
+                    action: Action::Item {
+                        key: key.clone(),
+                        item: i.item.clone(),
+                    },
                 })
                 .collect(),
             Some(_) | None => Vec::new(),
@@ -393,13 +399,9 @@ pub fn title(levels: &[Level]) -> String {
                 t.push_str(" › ");
                 t.push_str(category);
             }
-            Place::Choice { label, .. } => {
+            Place::Choice { label, .. } | Place::Items { label, .. } => {
                 t.push_str(" › ");
                 t.push_str(label);
-            }
-            Place::Modes => {
-                t.push_str(" › ");
-                t.push_str(&page::label(MODES));
             }
         }
     }
@@ -465,16 +467,16 @@ fn step(s: &Setting, by: i64, id: SettingsId) -> Option<SettingsRequest> {
     }
 }
 
-/// One of the allowed modes switched (when the list can be changed).
-fn toggle_mode(snap: &Snapshot, item: &str, id: SettingsId) -> Option<SettingsRequest> {
-    let s = snap.get(MODES).filter(|s| s.lock == Lock::Open)?;
+/// One of a list's items switched (when the list can be changed).
+fn toggle_item(snap: &Snapshot, key: &str, item: &str, id: SettingsId) -> Option<SettingsRequest> {
+    let s = snap.get(key).filter(|s| s.lock == Lock::Open)?;
     let Value::List(items) = &s.value else {
         return None;
     };
     let on = items.iter().find(|i| i.item == item)?.on;
     set(
         id,
-        MODES,
+        key,
         Value::List(vec![ListItem {
             item: item.to_string(),
             on: !on,
@@ -556,7 +558,13 @@ impl Nav {
                     Some(Setting {
                         kind: Kind::List { .. },
                         ..
-                    }) => self.open(Place::Modes, 0),
+                    }) => self.open(
+                        Place::Items {
+                            key: k.clone(),
+                            label: page::label(&k),
+                        },
+                        0,
+                    ),
                     Some(_) | None => {}
                 },
                 Some(Action::Auto(g)) => {
@@ -581,7 +589,9 @@ impl Nav {
                     };
                     self.up();
                 }
-                Some(Action::Mode(item)) => out.request = toggle_mode(snap, &item, id),
+                Some(Action::Item { key, item }) => {
+                    out.request = toggle_item(snap, &key, &item, id);
+                }
                 Some(Action::None | Action::Open(_)) | None => {}
             },
             Key::Left | Key::Right => {
@@ -593,7 +603,7 @@ impl Nav {
                         group: g,
                         on: !snap.auto(g),
                     }),
-                    Some(Action::Mode(item)) => toggle_mode(snap, &item, id),
+                    Some(Action::Item { key, item }) => toggle_item(snap, &key, &item, id),
                     Some(Action::None | Action::Open(_) | Action::Pick { .. }) | None => None,
                 };
             }

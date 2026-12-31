@@ -241,7 +241,10 @@ fn video_auto_off_copies_the_mode_and_the_switches() {
         }]),
     );
     assert_eq!(value_of(&s.snapshot(), "video.modes"), "4 of 5");
-    assert_eq!(mode_item_label("1920x1080@23.976"), "1920×1080 @ 23.976 Hz");
+    assert_eq!(
+        item_label("video.modes", "1920x1080@23.976"),
+        "1920×1080 @ 23.976 Hz"
+    );
     assert_eq!(rate_label(59_940), "59.94 Hz");
     assert_eq!(rate_label(100_000), "100 Hz");
 }
@@ -681,6 +684,64 @@ fn the_glass_blur_and_the_debug_overlay_are_switches_with_no_effect_here() {
     let snap = s.snapshot();
     assert_eq!(value_of(&snap, "ui.glass_blur"), "Off");
     assert_eq!(value_of(&snap, "ui.debug_overlay"), "On");
+}
+
+/// The skips' steps and delay: under Player › Videos, the steps that are on by name while they
+/// are few, else how many; no wait is None.
+#[test]
+fn the_skip_steps_and_delay_read_in_plain_words() {
+    let mut s = connected();
+    let snap = s.snapshot();
+    let line = "For interfaces that skip step by step; no effect in this text one";
+    assert_eq!(
+        words(&snap, "player.skip_steps"),
+        ("10 s back, 10 s forward".into(), line.into())
+    );
+    assert_eq!(
+        words(&snap, "player.skip_delay"),
+        ("750 ms".into(), line.into())
+    );
+    for key in ["player.skip_steps", "player.skip_delay"] {
+        assert_eq!(place(key), ("Player", "Videos"));
+    }
+    let labels: Vec<String> = ["-3600", "-90", "-60", "-5", "45", "300", "1800", "x", "0"]
+        .iter()
+        .map(|i| item_label("player.skip_steps", i))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "1 h back",
+            "90 s back",
+            "1 min back",
+            "5 s back",
+            "45 s forward",
+            "5 min forward",
+            "30 min forward",
+            "x",
+            "0"
+        ]
+    );
+    let steps = |s: &mut FakeSettings, on: bool, items: &[&str]| {
+        let items = items.iter().map(|i| tern_api::settings::ListItem {
+            item: i.to_string(),
+            on,
+        });
+        set(s, "player.skip_steps", Value::List(items.collect()));
+        value_of(&s.snapshot(), "player.skip_steps")
+    };
+    assert_eq!(
+        steps(&mut s, true, &["-60", "600"]),
+        "1 min back, 10 s back, 10 s forward, 10 min forward"
+    );
+    assert_eq!(steps(&mut s, true, &["30"]), "5 of 26");
+    let all = tern_api::settings::SKIP_STEPS;
+    assert_eq!(steps(&mut s, true, &all), "All 26");
+    assert_eq!(steps(&mut s, false, &all), "None");
+    set(&mut s, "player.skip_delay", Value::Number(0));
+    assert_eq!(value_of(&s.snapshot(), "player.skip_delay"), "None");
+    set(&mut s, "player.skip_delay", Value::Number(1250));
+    assert_eq!(value_of(&s.snapshot(), "player.skip_delay"), "1250 ms");
 }
 
 /// Every line the idle rows show fits the 1080p screen, a full one (108 glyphs at ×2).

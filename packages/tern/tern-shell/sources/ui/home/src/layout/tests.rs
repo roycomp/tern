@@ -3999,6 +3999,20 @@ fn top_rated_s_films_open_their_hero_with_the_cross_fade() {
 }
 
 #[test]
+fn the_skips_settings_say_whole_what_they_do() {
+    use crate::player::steps::{DELAY_KEY, STEPS_KEY};
+    let f = fonts();
+    let settings = tern_api::fake::FakeCore::new().settings();
+    let room = settings_pane::LIST_W - 40.0;
+    for key in [STEPS_KEY, DELAY_KEY] {
+        let s = settings.get(key).expect("the core's setting");
+        let note = crate::settings::words::note(s, &settings);
+        let lines = f.wrap(Face::Small, &note, room, 2);
+        assert_eq!(lines.join(" "), note, "cut");
+    }
+}
+
+#[test]
 fn the_database_s_check_and_repair_are_said_whole() {
     use crate::store;
     use tern_api::library::{LibraryError, MarksLost, StoreRepair};

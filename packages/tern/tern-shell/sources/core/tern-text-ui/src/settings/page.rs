@@ -18,6 +18,8 @@ use tern_api::settings::{
 pub enum Shown {
     /// `+25 ms`, `0 ms`.
     Ms,
+    /// A wait: `750 ms`; 0 is `None`.
+    Wait,
     /// `2.0 s`; 0 is `Off`.
     Seconds,
     /// `50 %`.
@@ -54,7 +56,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 56] = [
+pub const PAGE: [Entry; 58] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -133,6 +135,11 @@ pub const PAGE: [Entry; 56] = [
         "Videos",
         "Skip without chapters",
     ),
+    entry(SKIP_STEPS, "Player", "Videos", "Skip steps"),
+    Entry {
+        shown: Shown::Wait,
+        ..entry(SKIP_DELAY, "Player", "Videos", "Skip delay")
+    },
     entry("player.up_next", "Player", "Videos", "Up next"),
     entry("player.skip_intro", "Player", "Videos", "Skip intro button"),
     // a look for the interfaces that draw glass, under Kodi's look and feel
@@ -364,9 +371,27 @@ pub fn mode_label(m: &Mode) -> String {
     format!("{}×{} @ {}", m.width, m.height, rate_label(m.millihertz))
 }
 
-/// An allowed mode's row (the item as the core writes it).
-pub fn mode_item_label(item: &str) -> String {
+/// One of a list's items, as its row says it (the item as the core writes it): an allowed mode,
+/// a skip's step.
+pub fn item_label(key: &str, item: &str) -> String {
+    if key == SKIP_STEPS {
+        return step_label(item);
+    }
     Mode::parse(item).map_or(item.to_string(), |m| mode_label(&m))
+}
+
+/// A skip's step: `10 s back`, `5 min forward`, `1 h forward`.
+fn step_label(item: &str) -> String {
+    let (length, way) = match item.strip_prefix('-') {
+        Some(back) => (back, "back"),
+        None => (item, "forward"),
+    };
+    match length.parse::<u32>() {
+        Ok(0) | Err(_) => item.to_string(),
+        Ok(s) if s % 3600 == 0 => format!("{} h {way}", s / 3600),
+        Ok(s) if s % 60 == 0 => format!("{} min {way}", s / 60),
+        Ok(s) => format!("{s} s {way}"),
+    }
 }
 
 fn language_name(code: &str) -> Option<&'static str> {
@@ -388,6 +413,10 @@ fn languages(value: &str) -> String {
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 const KEEP_ALIVE: &str = "audio.keep_alive";
 const SKIP_WITHOUT_CHAPTERS: &str = "player.skip_without_chapters";
+const SKIP_STEPS: &str = "player.skip_steps";
+const SKIP_DELAY: &str = "player.skip_delay";
+/// The skips' steps are named on their row while at most this many are on.
+const STEPS_NAMED: usize = 4;
 const IDLE_PCM: &str = "audio.idle_pcm";
 const BACKDROP_SIZE: &str = "library.backdrop_size";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
@@ -454,6 +483,8 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             Shown::Seconds => format!("{}.{} s", n / 1000, (n % 1000) / 100),
             Shown::Ms if *n > 0 => format!("+{n} ms"),
             Shown::Ms => format!("{n} ms"),
+            Shown::Wait if *n == 0 => "None".into(),
+            Shown::Wait => format!("{n} ms"),
             Shown::Percent => format!("{n} %"),
             Shown::Megabytes => format!("{n} MB"),
             Shown::WholeSeconds => format!("{n} s"),
@@ -463,7 +494,13 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
         Value::Info(None) => "Not detected yet".into(),
         Value::List(items) => {
             let on = items.iter().filter(|i| i.on).count();
-            if items.is_empty() {
+            if key == SKIP_STEPS && on == 0 {
+                "None".into()
+            } else if key == SKIP_STEPS && on <= STEPS_NAMED {
+                let on = items.iter().filter(|i| i.on);
+                let named: Vec<String> = on.map(|i| step_label(&i.item)).collect();
+                named.join(", ")
+            } else if items.is_empty() {
                 "Not detected yet".into()
             } else if on == items.len() {
                 format!("All {on}")
@@ -657,6 +694,10 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         }
         Lock::Open if key == HERO_SECONDS => {
             "For interfaces with a featured title; no effect in this text one".into()
+        }
+        // this interface's own skips stay as they are (`crate::app`)
+        Lock::Open if key == SKIP_STEPS || key == SKIP_DELAY => {
+            "For interfaces that skip step by step; no effect in this text one".into()
         }
         Lock::Open if key == TIME_ZONE => format!(
             "{}; the clock's time zone (Automatic: looked up from the box's address)",

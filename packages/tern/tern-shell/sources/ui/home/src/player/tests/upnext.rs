@@ -76,7 +76,7 @@ impl Rig {
     }
 
     /// The loop itself for `dt`: asleep until each deadline; how many times it woke.
-    fn sleep(&mut self, dt: Duration) -> usize {
+    pub(super) fn sleep(&mut self, dt: Duration) -> usize {
         let end = self.now + dt;
         let mut woken = 0;
         loop {
@@ -182,7 +182,7 @@ fn a_seek_that_lands_short_doesnt_bring_the_button_back_but_the_persons_own_does
     assert_eq!(r.offer(), None);
     // the person goes back into it: offered again, through the bar and after it
     let out = r.p.key(Key::Left, false, r.now);
-    assert_eq!(out.requests.len(), 1);
+    assert_eq!(out, Out::default(), "it waits for another press");
     assert_eq!(r.offer(), Some(Offer::Intro));
     assert!(r.p.bar_visible(r.now));
     // and so once the core refused the button's seek
@@ -385,8 +385,9 @@ fn every_key_but_ok_and_back_keeps_its_meaning_under_an_offer() {
         ] {
             let mut r = on();
             r.key(key);
-            assert_eq!(r.seeks(), [by], "{key:?}");
             assert!(r.p.bar_visible(r.now));
+            r.sleep(Duration::from_millis(750));
+            assert_eq!(r.seeks(), [by], "{key:?}");
         }
         for (key, step) in [
             (Key::Up, ChapterStep::Next),

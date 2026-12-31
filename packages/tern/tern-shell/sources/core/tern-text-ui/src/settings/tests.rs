@@ -155,7 +155,7 @@ fn a_view_lists_active_then_inactive() {
         .iter()
         .find(|r| r.label == "Player")
         .expect("Player");
-    assert!(player.value.starts_with("6 active · "), "{}", player.value);
+    assert!(player.value.starts_with("8 active · "), "{}", player.value);
 }
 
 fn rows_of(place: &Place, snap: &Snapshot) -> Vec<Row> {
@@ -380,6 +380,58 @@ fn choices_and_numbers_step_within_their_range() {
     assert!(p.press(&[Key::Right]).1);
     assert_eq!(p.focused().value, "Recording device");
     assert_eq!(p.focused().note, "Applies when Tern starts again");
+}
+
+/// The skips' steps open as the allowed modes do, a switch each; the delay steps by 250 ms.
+/// Kodi's rows for them, and those of discs, music and pictures, aren't there.
+#[test]
+fn the_skip_steps_are_switched_in_a_list_of_their_own() {
+    let mut p = Page::new();
+    p.go_to("Player");
+    p.press(&[Key::Select]);
+    let snap = p.core.settings().pages();
+    assert_eq!(
+        categories(Catalogue::builtin(), &snap, "Player"),
+        ["Videos", "Language", "Subtitles", "Advanced"]
+    );
+    p.go_to("Videos");
+    p.press(&[Key::Select]);
+    p.go_to("Skip steps");
+    assert_eq!(p.focused().value, "10 s back, 10 s forward");
+    assert!(!p.press(&[Key::Right]).1, "a list isn't stepped");
+    p.press(&[Key::Select]);
+    assert_eq!(
+        title(&p.nav.levels),
+        "Settings › Player › Videos › Skip steps"
+    );
+    let snap = p.core.settings().pages();
+    let rows = p.nav.shown(&snap, Catalogue::builtin());
+    assert_eq!(rows.len(), 26);
+    assert_eq!(rows.iter().filter(|r| r.value == "On").count(), 2);
+    assert_eq!(p.focused().label, "1 h back");
+    p.go_to("10 s back");
+    assert_eq!(p.focused().value, "On");
+    assert!(p.press(&[Key::Select]).1);
+    assert_eq!(p.focused().value, "Off");
+    p.go_to("30 s forward");
+    assert!(p.press(&[Key::Select]).1);
+    assert!(!p.press(&[Key::Back]).0.leave);
+    assert_eq!(p.focused().value, "10 s forward, 30 s forward");
+    p.press(&[Key::Down]);
+    assert_eq!(p.focused().label, "Skip delay");
+    assert!(p.press(&[Key::Left, Key::Left, Key::Left]).1);
+    assert_eq!(p.focused().value, "None");
+    assert!(!p.press(&[Key::Left]).1, "the least");
+    let rows = rows_of(
+        &Place::View {
+            section: "Player".into(),
+            category: "Videos".into(),
+        },
+        &p.core.settings(),
+    );
+    for label in ["Skip steps", "Skip delay"] {
+        assert_eq!(rows.iter().filter(|r| r.label == label).count(), 1);
+    }
 }
 
 /// Frosted glass, then Background blur, Debug overlay and Rating icons: Tern's rows under

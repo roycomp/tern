@@ -265,9 +265,10 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     assert_eq!(sorted, want, "each of the core's settings exactly once");
     // the catalogue's rows the core's settings don't stand for (the text UI's 18, and
     // LibreELEC's old Timezone, which Home's time zone stands for, the next video's automatic
-    // start, which Up next does, and what CEC did when the TV was switched off; SSH's two, which Home's own SSH rows replaced, are
-    // gone from the catalogue)
-    assert_eq!(old, 428 - 21);
+    // start, which Up next does, what CEC did when the TV was switched off, and the skips' steps
+    // and delay; SSH's two, which Home's own SSH rows replaced, are gone from the catalogue, and
+    // so are the discs', the music's and the pictures')
+    assert_eq!(old, 362 - 23);
     // the frost in its place: Interface, under Skin
     assert_eq!(words::place(frost::KEY), ("Interface", "Skin"));
     // a key Home doesn't know still shows, in a section of its own
@@ -334,8 +335,9 @@ fn up_next_and_the_skip_intro_button_are_switches_beside_the_skip_without_chapte
     let rows = r.rows();
     let at = |key: &str| rows.iter().position(|x| x.id == setting(key));
     let skip = at("player.skip_without_chapters").expect("its row");
-    assert_eq!(at("player.up_next"), Some(skip + 1));
-    assert_eq!(at("player.skip_intro"), Some(skip + 2));
+    // the skips' steps and delay come between
+    assert_eq!(at("player.up_next"), Some(skip + 3));
+    assert_eq!(at("player.skip_intro"), Some(skip + 4));
     for (key, label, note) in [
         (
             "player.up_next",
@@ -408,6 +410,115 @@ fn the_skip_without_chapters_is_picked_in_minutes_among_player_s_active_rows() {
     assert!(r.key(Nav::Ok).is_some());
     assert_eq!(r.value(key), Some(Value::Choice("1".into())));
     assert_eq!(r.focused().map(|x| x.value), Some("1 minute".to_string()));
+}
+
+#[test]
+fn the_skip_steps_are_switched_in_a_list_in_words_and_the_delay_is_adjusted() {
+    let mut r = Rig::new();
+    let (steps, delay) = ("player.skip_steps", "player.skip_delay");
+    r.go("Player", &setting(steps));
+    let row = r.focused().expect("its row");
+    assert_eq!(
+        (row.label.as_str(), row.value.as_str()),
+        ("Skip steps", "10 s back, 10 s forward")
+    );
+    assert_eq!(
+        row.note,
+        "Applies at once; how far Left, Right, Rewind and Fast forward skip. Each press goes to \
+         the next longer step that is on; after the longest, that one is added again"
+    );
+    // just after the skip without chapters
+    let rows = r.rows();
+    let at = |key: &str| rows.iter().position(|x| x.id == setting(key));
+    let before = at("player.skip_without_chapters").expect("its row");
+    assert_eq!((at(steps), at(delay)), (Some(before + 1), Some(before + 2)));
+    // what stood for them among the old settings is no longer under Inactive
+    let old = |x: &&Row| x.kind == RowKind::Old && x.label.starts_with("Skip");
+    assert_eq!(rows.iter().filter(old).count(), 0);
+    // the list: switches, from the longest back to the longest on, on the first that is on
+    assert!(r.key(Nav::Ok).is_none());
+    let list = r.view.popup_list().expect("the list open");
+    assert!(list.switches);
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels.len(), 26);
+    assert_eq!(
+        labels[..3],
+        ["1 hour back", "30 minutes back", "15 minutes back"]
+    );
+    assert_eq!(
+        labels[7..18],
+        [
+            "1 minute back",
+            "45 seconds back",
+            "30 seconds back",
+            "15 seconds back",
+            "10 seconds back",
+            "5 seconds back",
+            "5 seconds forward",
+            "10 seconds forward",
+            "15 seconds forward",
+            "30 seconds forward",
+            "45 seconds forward",
+        ]
+    );
+    assert_eq!(labels[25], "1 hour forward");
+    assert_eq!(list.focus, 11);
+    let on: Vec<usize> = (0..26).filter(|i| list.items[*i].on).collect();
+    assert_eq!(on, [11, 14]);
+    // each switched on its own, the list kept open; the row says how long, or how many
+    let value = |r: &Rig| r.focused().map(|x| x.value).unwrap_or_default();
+    assert!(r.key(Nav::Ok).is_some());
+    assert_eq!(value(&r), "10 s forward");
+    for _ in 0..3 {
+        r.key(Nav::Down);
+    }
+    r.key(Nav::Ok);
+    assert_eq!(value(&r), "None");
+    assert!(r.view.popup.is_some());
+    r.key(Nav::Down);
+    r.key(Nav::Down);
+    r.key(Nav::Down);
+    r.key(Nav::Down);
+    r.key(Nav::Ok);
+    assert_eq!(value(&r), "1 min forward");
+    r.key(Nav::Down);
+    r.key(Nav::Ok);
+    assert_eq!(value(&r), "2 forward");
+    for _ in 0..30 {
+        r.key(Nav::Up);
+    }
+    r.key(Nav::Ok);
+    assert_eq!(value(&r), "1 back, 2 forward");
+    // opened again on the first that is on; with none on, on the first
+    r.key(Nav::Back);
+    r.key(Nav::Ok);
+    assert_eq!(r.view.popup_list().map(|l| l.focus), Some(0));
+    r.key(Nav::Ok);
+    r.key(Nav::Back);
+    r.key(Nav::Ok);
+    assert_eq!(r.view.popup_list().map(|l| l.focus), Some(18));
+    r.key(Nav::Back);
+    // the delay: a number, adjusted as the others
+    r.go("Player", &setting(delay));
+    let row = r.focused().expect("its row");
+    assert_eq!(
+        (row.label.as_str(), row.value.as_str()),
+        ("Skip delay", "750 ms")
+    );
+    assert_eq!(
+        row.note,
+        "Applies at once; how long a skip waits for another press before the video jumps, so \
+         several presses make one jump. None: it jumps at each press"
+    );
+    r.key(Nav::Ok);
+    assert!(r.view.adjust);
+    r.key(Nav::Right);
+    assert_eq!(value(&r), "1000 ms");
+    for _ in 0..5 {
+        r.key(Nav::Left);
+    }
+    assert_eq!(value(&r), "None");
+    assert_eq!(r.value(delay), Some(Value::Number(0)));
 }
 
 #[test]

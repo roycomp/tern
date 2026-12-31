@@ -6,7 +6,8 @@
 # categories as they were, so things are found where they used to be. Labels and structure
 # only, by the user's explicit exception to ADR-0008 (no Kodi code, ids or help texts). Taken
 # from the settings inventory of 2026-12-12 (Kodi 897b494674, LibreELEC b20f387 and the
-# Kodi-based Tern's overlay; Live TV, games and controllers left out by the user's decision).
+# Kodi-based Tern's overlay; Live TV, games and controllers left out by the user's decision, and
+# since 2026-12-31 optical discs, music and pictures: Tern plays video files and nothing else).
 #
 # [rows]: SECTION | CATEGORY | GROUP | LABEL | KIND | DEFAULT | OPTIONS
 #   KIND: switch, choice, number, text, action, list, info. GROUP "#N": a group without a
@@ -21,7 +22,7 @@
 # The core knows nothing of these rows.
 
 [rows]
-Player | Videos | Actions | Play next video automatically | list | (none) | Music videos, TV shows, Episodes, Movies, Uncategorized
+Player | Videos | Actions | Play next video automatically | list | (none) | TV shows, Episodes, Movies, Uncategorized
 Player | Videos | Actions | Skip steps | list | -10, 10 | -24 h .. -5 s, +5 s .. +24 h
 Player | Videos | Actions | Skip delay | number | 750 | 0..3000 step 250 (None at 0) unit "N ms"
 Player | Videos | Playback | Adjust display refresh rate | choice | On start / stop | Off, Always, On start / stop, On start
@@ -38,33 +39,6 @@ Player | Videos | Processing | - Allow hardware acceleration with DRM PRIME | sw
 Player | Videos | Processing | - Allow hardware deinterlace with DRM PRIME | switch | off | 
 Player | Videos | Stereoscopic 3D | Playback mode of stereoscopic 3D videos | choice | Ask me | Ask me, Preferred mode, Monoscopic / 2D, Ignore
 Player | Videos | Stereoscopic 3D | Disable stereoscopic 3D mode when playback ended | switch | on | 
-Player | Music | Actions | Play next song automatically | switch | on | 
-Player | Music | Actions | Queue songs on selection | switch | off | 
-Player | Music | Actions | Skip steps | list | -60, -30, -10, 10, 30, 60 | -24 h .. -5 s, +5 s .. +24 h
-Player | Music | Actions | Skip delay | number | 750 | 0..3000 step 250 (None at 0) unit "N ms"
-Player | Music | Playback | Crossfade between songs | number | 0 | 0..15 step 1 (Off at 0) unit "N sec"
-Player | Music | Playback | - Crossfade between songs on the same album | switch | on | 
-Player | Music | Playback | Visualisation | choice | None | None, installed visualisations
-Player | Music | Playback | Volume adjustments | choice | Use album levels | Off, Use track levels, Use album levels
-Player | Music | Playback | - Preamp for files with ReplayGain information | number | 0 | -15..15 step 0.2 unit "N dB"
-Player | Music | Playback | - Preamp for files without ReplayGain information | number | 0 | -15..15 step 0.2 unit "N dB"
-Player | Music | Playback | - Avoid clipping protection on ReplayGained files | switch | off | 
-Player | Discs | DVD | Video disc insert action | choice | None | None, Play, Browse
-Player | Discs | DVD | Forced DVD player region | number | 0 | 0..8 step 1 (Off at 0)
-Player | Discs | DVD | Attempt to skip introduction before DVD menu | switch | off | 
-Player | Discs | Blu-ray | Blu-ray region Code | choice | Region A | Region A, Region B, Region C
-Player | Discs | Blu-ray | Blu-ray playback mode | choice | Automatic menu selection | Automatic menu selection, Show simplified menu, Show Blu-ray menu, Play main movie
-Player | Discs | Audio CDs | Audio CD insert action | choice | None | None, Play, Rip
-Player | Discs | Audio CDs | Load audio CD information from online service | switch | on | 
-Player | Discs | Audio CDs | Saved music folder | text | (empty) | folder path
-Player | Discs | Audio CDs | Track naming template | text | %A/%A - %B/[%N. ][%A - ]%T | 
-Player | Discs | Audio CDs | Encoder | choice | AAC encoder | installed audio encoders (AAC, FLAC, MP3, WAV, ...)
-Player | Discs | Audio CDs | - Settings | action | - | 
-Player | Discs | Audio CDs | Eject disc when the CD ripping is complete | switch | on | 
-Player | Pictures | Slideshow | Amount of time to display each image | number | 5 | 1..100 step 1 unit "N sec"
-Player | Pictures | Slideshow | Use pan and zoom effects | switch | on | 
-Player | Pictures | Slideshow | Randomise | switch | off | 
-Player | Pictures | Slideshow | High quality downscaling | switch | off | 
 Player | Language | Audio | Preferred audio language | choice | Media default | Media default, Original language, User interface language, any language
 Player | Language | Audio | Prefer default audio streams | switch | on | 
 Player | Language | Subtitles | Preferred subtitle language | choice | Forced only | None, Forced only, Original language, User interface language, any language
@@ -107,8 +81,6 @@ Player | Advanced | General | Video file stream display order | choice | Media |
 Player | Advanced | Player audio/video queues | Audio/video queue time | choice | 4 seconds | 0.5, 1, 2, 4, 8, 16 seconds
 Player | Advanced | Player audio/video queues | Video queue maximum size | choice | 256 MB | 16 MB .. 1 GB
 Media | Library | Manage Sources | Videos... | action | - | 
-Media | Library | Manage Sources | Music... | action | - | 
-Media | Library | Manage Sources | Pictures... | action | - | 
 Media | Library | Video Library | Update library on startup | switch | off | 
 Media | Library | Video Library | Hide progress of library updates | switch | off | 
 Media | Library | Video Library | Group the different versions of videos | choice | Auto | Off, Ask, Auto
@@ -117,11 +89,6 @@ Media | Library | Video Library | Ignore video extras on scan | switch | on |
 Media | Library | Video Library | Clean library | action | - | 
 Media | Library | Video Library | Export library | action | - | 
 Media | Library | Video Library | Import library | action | - | 
-Media | Library | Music Library | Update library on startup | switch | off | 
-Media | Library | Music Library | Hide progress of library updates | switch | off | 
-Media | Library | Music Library | Clean library | action | - | 
-Media | Library | Music Library | Export library | action | - | 
-Media | Library | Music Library | Import library | action | - | 
 Media | Library | Maintenance | Clean image cache | action | - | 
 Media | General | All | Show parent folder items | switch | off | 
 Media | General | All | Ignore articles when sorting | switch | on | 
@@ -149,39 +116,13 @@ Media | Videos | Library | Show empty TV shows | switch | on |
 Media | Videos | Library | Select first unwatched TV show season / episode | choice | Always | Never, On first entry, Always
 Media | Videos | Library | - Include "All seasons" and "Specials" | choice | Neither | Neither, Both, Just "All seasons", Just "Specials"
 Media | Videos | Library | Movie set information folder | text | (empty) | folder path
-Media | Videos | Library | Show all performers for music videos | switch | on | 
 Media | Videos | Artwork | Artwork level | choice | Maximum | Maximum, Basic, Custom, None
 Media | Videos | Artwork | - Movie art types whitelist | list | (none) | clearart, discart, keyart, banner, landscape, clearlogo
 Media | Videos | Artwork | - TV show art types whitelist | list | (none) | clearart, discart, keyart, banner, landscape, clearlogo
 Media | Videos | Artwork | - Episode art types whitelist | list | (none) | fanart
-Media | Videos | Artwork | - Music video art types whitelist | list | (none) | clearart, discart, banner, landscape, clearlogo
 Media | Videos | Artwork | Download actor thumbnails | switch | on | 
 Media | Videos | Artwork | Extract thumbnails from video files | switch | on | 
 Media | Videos | Artwork | Retrieve art | choice | After scrape | During scrape, After scrape
-Media | Music | Library Display and Navigation | Show "All items" entry | switch | on | 
-Media | Music | Library Display and Navigation | Show song and album artists | switch | on | 
-Media | Music | Library Display and Navigation | Split albums into individual discs | switch | on | 
-Media | Music | Library Display and Navigation | Use artist sortname when sorting by artist | switch | off | 
-Media | Music | Library Display and Navigation | Use original release date of albums for year | switch | off | 
-Media | Music | Library Information Sources | Fetch additional information during updates | switch | off | 
-Media | Music | Library Information Sources | Artist information folder | text | (empty) | folder path
-Media | Music | Library Information Sources | Default provider for album information | choice | Generic Album Scraper | installed album information providers
-Media | Music | Library Information Sources | Default provider for artist information | choice | Generic Artist Scraper | installed artist information providers
-Media | Music | Library Information Sources | Prefer online information | switch | off | 
-Media | Music | Artwork | Artwork level | choice | Maximum | Maximum, Basic, Custom, None
-Media | Music | Artwork | - Use all local image files as artwork | switch | off | 
-Media | Music | Artwork | - Use all remote artwork fetched by scrapers | switch | off | 
-Media | Music | Artwork | - Artist art types whitelist | list | (none) | banner, clearart, clearlogo, landscape, fanart
-Media | Music | Artwork | - Album art types whitelist | list | (none) | discart, back, spine, 3dcase, 3dflat, 3dface
-Media | Music | Artwork | Thumbnail image files | list | folder.jpg, cover.jpg, cover.jpeg, thumb.jpg | folder.jpg, cover.jpg, cover.jpeg, thumb.jpg
-Media | Music | Artwork | Prefer online album art | switch | off | 
-Media | Music | General | Switch to visualisation on playback | switch | off | 
-Media | Music | General | Track naming template | text | [%N. ]%A - %T | 
-Media | Music | General | Search for thumbnails on remote shares | switch | on | 
-Media | Music | General | Enable tag reading in file view | switch | on | 
-Media | Pictures | Files | Show EXIF picture information | switch | on | 
-Media | Pictures | Files | Automatically generate thumbnails | switch | on | 
-Media | Pictures | Files | Show video files in listings | switch | on | 
 Media | Ratings | MDBList | MDBList API key | text | (empty) | 
 Media | Ratings | Appearance | Style | choice | Coloured icons | Coloured icons, White icons, Text
 Media | Ratings | Movies | IMDb | switch | on | 
@@ -222,11 +163,6 @@ Services | UPnP / DLNA | General | - Look for external subtitles | switch | off 
 Services | UPnP / DLNA | General | - Look for remote UPnP players | switch | off | 
 Services | UPnP / DLNA | General | - Synchronize volume level to remote UPnP players | switch | on | 
 Services | UPnP / DLNA | General | Allow remote control via UPnP | switch | off | 
-Services | AirPlay | General | Enable AirPlay support | switch | off | 
-Services | AirPlay | General | - Allow volume control | switch | on | 
-Services | AirPlay | General | - Enable AirPlay "Videos" and "Pictures" support | switch | off | 
-Services | AirPlay | General | - Use password protection | switch | off | 
-Services | AirPlay | General | - Password | text | (empty) | 
 Services | SMB client | General | Workgroup | text | WORKGROUP | 
 Services | SMB client | Client | WINS server | text | 0.0.0.0 | IP address
 Services | SMB client | Client | Minimum protocol version | choice | SMBv2 and Large MTU | None, SMBv1, SMBv2, SMBv2 and Large MTU, SMBv3
@@ -265,7 +201,6 @@ Interface | Screensaver | General | Screensaver mode | choice | Dim | None, inst
 Interface | Screensaver | General | - Settings | action | - | 
 Interface | Screensaver | General | - Preview | action | - | 
 Interface | Screensaver | General | Wait time | number | 3 | 1..60 step 1 unit "N min"
-Interface | Screensaver | Audio | Disable screensaver when playing audio | switch | on | 
 Interface | Screensaver | Video | Use dim if paused during video playback | switch | on | 
 Interface | Master lock | General | Master lock code and settings | action | - | 
 Interface | Master lock | General | - Ask for master lock code on startup | switch | off | 
@@ -458,6 +393,8 @@ System | Display | Delay after change of refresh rate -> video.refresh_change_de
 Player | Videos | Adjust display refresh rate -> video.adjust_refresh_rate
 Player | Videos | Adjust display HDR mode -> video.hdr10
 Player | Videos | Play next video automatically -> player.up_next
+Player | Videos | Skip steps -> player.skip_steps
+Player | Videos | Skip delay -> player.skip_delay
 System | Audio | Allow passthrough -> audio.passthrough
 System | Audio | Dolby Digital (AC3) capable receiver -> audio.ac3
 System | Audio | Dolby Digital Plus (E-AC3) capable receiver -> audio.eac3

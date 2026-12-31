@@ -284,8 +284,8 @@ fn back_cancels_a_search_and_nothing_else_does() {
         assert_eq!(kind(&r), Some(ListKind::Getting), "{k:?}");
     }
     assert!(r.core.subtitles().running().is_some());
-    r.key(Key::FastForward);
-    assert_eq!(r.seeks(), [10_000], "the film's keys still act");
+    r.key(Key::SkipForward);
+    assert_eq!(r.seeks(), [60_000], "the film's keys still act");
     r.key(Key::Back);
     assert!(r.core.subtitles().running().is_none());
     assert_eq!(kind(&r), Some(ListKind::Languages));

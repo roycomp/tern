@@ -30,7 +30,11 @@ pub const VERSION_KEY: &str = "settings.version";
 /// setting is added, renamed or removed, or takes other values, a test fails and says the mark
 /// to **add** here (one that no image had yet may be replaced). It doesn't see a rule for texts
 /// changed in its own code (`language::parse_preferences`): that needs a mark too.
-const SETS: [u32; 1] = [0x58d3_0330];
+const SETS: [u32; 2] = [
+    0x58d3_0330,
+    // the skips' steps and delay
+    0x0ade_738e,
+];
 
 /// Today's set of settings.
 pub const VERSION: usize = SETS.len();

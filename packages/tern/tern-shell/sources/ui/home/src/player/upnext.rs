@@ -139,6 +139,8 @@ impl Player {
 
     /// OK on what is offered.
     pub(super) fn take_offer(&mut self, offer: Offer, now: Duration) -> Out {
+        // a skip that waits goes with this file, or for the seek to the sequence's end
+        self.count = None;
         match offer {
             Offer::Next => Out {
                 next: self.up_next().cloned().map(Box::new),
