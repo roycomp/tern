@@ -281,6 +281,10 @@ pub fn report_power_status(from: u8, to: u8, status: u8) -> Frame {
     Frame::new(from, to, REPORT_POWER_STATUS, &[status])
 }
 
+pub fn give_device_power_status(from: u8, to: u8) -> Frame {
+    Frame::new(from, to, GIVE_DEVICE_POWER_STATUS, &[])
+}
+
 pub fn feature_abort(from: u8, to: u8, opcode: u8, reason: u8) -> Frame {
     Frame::new(from, to, FEATURE_ABORT, &[opcode, reason])
 }

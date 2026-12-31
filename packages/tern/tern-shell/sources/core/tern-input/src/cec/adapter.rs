@@ -44,6 +44,10 @@ const CONNECTOR_TYPE_DRM: u32 = 1;
 /// How long to wait before trying again when the adapter is busy (another exclusive
 /// follower, a claim in progress) or a call failed.
 const RETRY: Duration = Duration::from_secs(10);
+/// After a sleep the claim is made anew ([`CecPort::woke`]): tried again this soon while the
+/// adapter is busy (the kernel configuring it as the TV's EDID is read), this many times.
+const RECLAIM_RETRY: Duration = Duration::from_secs(1);
+const RECLAIM_TRIES: u32 = 10;
 /// At most this many messages or events are read per wake-up, so the loop stays responsive.
 const BATCH: usize = 64;
 
@@ -108,6 +112,8 @@ pub struct CecPort {
     device: Option<Device>,
     follower: Follower,
     retry_at: Option<Duration>,
+    /// The claim still to be made anew after a sleep: the tries left.
+    reclaim: Option<u32>,
     /// The keys named in the log ([`CecPort::name_keys`]); off: only their kind.
     key_names: bool,
 }
@@ -119,6 +125,7 @@ impl CecPort {
             device: None,
             follower: Follower::new(),
             retry_at: None,
+            reclaim: None,
             key_names: false,
         }
     }
@@ -255,6 +262,7 @@ impl CecPort {
             log!("cec: {} closed: {why}", dev.path.display());
         }
         self.retry_at = None;
+        self.reclaim = None;
         self.follower.set_addresses(msg::PHYS_ADDR_INVALID, 0, now);
     }
 
@@ -271,11 +279,64 @@ impl CecPort {
         self.emit(out, events);
         if self.retry_at.is_some_and(|t| now >= t) {
             self.retry_at = None;
-            if self.device.is_some() {
+            if self.reclaim.is_some() {
+                self.reclaim(now);
+            } else if self.device.is_some() {
                 log!("cec: trying again");
                 self.configure(now);
             }
         }
+    }
+
+    /// The box slept: the follower forgets what it knew of the TV ([`Follower::woke`]), and the
+    /// logical address is claimed anew, however whole the claim looks. The kernel's CEC core
+    /// does nothing at a resume and posts no event, while the driver comes back with
+    /// "unregistered" as the hardware's address (`vc4_hdmi_runtime_resume`): nothing sent to
+    /// the box would arrive. Clearing the claim switches the hardware off, claiming sets it up
+    /// again (`cec_adap_enable`).
+    pub fn woke(&mut self, now: Duration, events: &mut VecDeque<Event>) {
+        let out = self.follower.woke();
+        self.emit(out, events);
+        if self.device.is_some() {
+            self.retry_at = None;
+            self.reclaim = Some(RECLAIM_TRIES);
+            self.reclaim(now);
+        }
+    }
+
+    /// One try at the claim made anew; a state change event says the address claimed.
+    fn reclaim(&mut self, now: Duration) {
+        let (Some(dev), Some(left)) = (self.device.as_ref(), self.reclaim.take()) else {
+            return;
+        };
+        // refused while the kernel configures the adapter (`EBUSY`)
+        let Err(err) = dev.dev.set_log_addrs(&mut CecLogAddrs::zeroed()) else {
+            log!("cec: the box slept: its claim is cleared, to be made anew");
+            return self.claim(now);
+        };
+        if left > 1 {
+            log!(
+                "cec: the box slept: its claim can't be cleared yet ({err}); again in {}s",
+                RECLAIM_RETRY.as_secs()
+            );
+            self.reclaim = Some(left - 1);
+            self.retry_at = Some(now + RECLAIM_RETRY);
+        } else {
+            log!(
+                "cec: the box slept: its claim couldn't be cleared ({err}): the TV may not \
+                 reach the box until its next hot plug"
+            );
+        }
+    }
+
+    /// Asks the TV whether it is on; false when it couldn't be asked: no adapter, no address
+    /// yet, or the claim is still to be made anew (the answer wouldn't arrive).
+    pub fn ask_tv_power(&mut self) -> bool {
+        self.reclaim.is_none()
+            && self
+                .follower
+                .ask_tv_power()
+                .is_some_and(|frame| self.transmit(&frame))
     }
 
     /// The player's state for Give Deck Status, reported to a TV that asked for changes.
@@ -424,9 +485,10 @@ impl CecPort {
         }
     }
 
-    fn transmit(&self, frame: &Frame) {
+    /// Whether the kernel took it (what came of it on the bus comes later).
+    fn transmit(&self, frame: &Frame) -> bool {
         let Some(dev) = self.device.as_ref() else {
-            return;
+            return false;
         };
         let bytes = frame.as_bytes();
         if matches!(frame.opcode(), Some(msg::IMAGE_VIEW_ON | msg::TEXT_VIEW_ON)) {
@@ -434,12 +496,13 @@ impl CecPort {
                 "cec: refused to send {}: Tern never turns the TV on",
                 msg::hex(bytes)
             );
-            return;
+            return false;
         }
         let mut m = CecMsg::zeroed();
         m.len = bytes.len() as u32;
         m.msg[..bytes.len()].copy_from_slice(bytes);
-        match dev.dev.transmit(&mut m) {
+        let sent = dev.dev.transmit(&mut m);
+        match &sent {
             Ok(()) => log!(
                 "cec: tx {}  {} (seq {})",
                 msg::hex(bytes),
@@ -452,6 +515,7 @@ impl CecPort {
                 msg::describe(frame)
             ),
         }
+        sent.is_ok()
     }
 
     /// Sets the mode and claims the logical address, keeping a claim an earlier run left

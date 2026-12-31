@@ -868,7 +868,13 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
     says "Left and Right change it; OK or Back when done".
 - **Locks:** a row held by Auto, fixed by the box's configuration or read from the TV is
   greyed and takes no change; OK on it says why for a moment (a locked number doesn't start
-  adjusting). A change the core refuses goes back and says why.
+  adjusting). A change the core refuses goes back and says why. A switch for something the box
+  can't do reads "Not available" in place of the switch, greyed, its line saying why.
+- **Suspend with CEC** (System, Power saving, just after the CEC device type; 2026-12-31; it
+  stands for the old "When the TV is switched off" row, so that one isn't listed under
+  Inactive): a switch, on by default. Its line: "The box sleeps when the TV is switched off and
+  wakes with it; while asleep it can't be reached over the network". On a box that can't
+  sleep: "Not available", "This box can't sleep: it stays on when the TV is switched off".
 - **Glass frost** (Interface, Skin): a number like any other, adjusted in steps of 10 %, the
   glass following at once. **Hero rotation** (Interface, Skin) the same, in seconds (4 to
   30, by 1).
@@ -1237,12 +1243,17 @@ and on the GPU before the hero shows them (`Home::near`, `layout::near_keys`,
 - **What is near**, the likeliest first: on a shelf's row and in a collection's row, the
   focused title (the hero follows it after a quarter of a second), then the titles along the
   row, three the way the focus last moved and one behind, then the tile the focus would land
-  on in the row below and in the one above (the way it moves first). Of each: its tile's
+  on in the row below and in the one above (the way it moves first). On the hero and on Top
+  rated's window chooser, the tile Down lands on and those along its row; on the bar, the
+  other shelf's hero (its tab shows a key away; both shelves' from Explore and Search)
+  (2026-12-31). Of each: its tile's
   poster (a wide tile's still), its backdrop and its logo, by the very keys the layout asks
-  with once they show. At most 16 pictures. Only a title's own artwork, never one of its
+  with once they show. On a full list, the focused title's backdrop and logo, for its screen,
+  and the posters alone of the next two rows the way the focus moves (2026-12-31). At most 16
+  pictures. Only a title's own artwork, never one of its
   alternatives; nothing of Explore's titles (they are not the library's: none of their
   pictures is fetched before it shows, beyond the next hero's as before); nothing under a
-  menu, a list or a screen; while a file plays only the next episode's picture, for its card
+  menu or a title's screen; while a file plays only the next episode's picture, for its card
   (asked and prepared then, uploaded with the card's first frame). The next hero pick is asked
   by the layout itself, unseen, as before.
 - **After what is seen.** What a frame wants is asked first and has six of the eight
@@ -1280,6 +1291,15 @@ and on the GPU before the hero shows them (`Home::near`, `layout::near_keys`,
   over the held one with the change's own cross-fade, a poster is there as it scrolls in).
   With every picture present, the frames are the same to the pixel as without any of this
   (the audit's `AUDIT_WARM` lock).
+
+### After a sleep (2026-12-31)
+
+The box sleeps with the TV and wakes with it (ADR-0024); the core then says
+`PlaneEvent::Redraw`. The UI has no screen or state for it. The first frame after a wake is
+drawn whole, an unchanged one too, with the time and the day read first: the clock bar, "Next
+episode <day>" and the backups' days are right in it. The UI's own clock stands still in a sleep, so what
+moved, a message's time and the hero's change go on from where they were to their end; a key
+held repeats only as the core says it.
 
 ## Frames and flips (2026-12-20)
 

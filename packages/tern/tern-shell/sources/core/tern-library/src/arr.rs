@@ -35,6 +35,7 @@
 //! with its root folders ([`title_list`]: `GET /api/v3/rootfolder`, then `GET /api/v3/movie`
 //! or `GET /api/v3/series`), for the titles taken out whole, which leave no history. Both
 //! lists may be large: they alone are read up to [`http::LARGE_BODY`] ([`LARGE_JSON`]).
+//! The titles' ids also put right what Tern matched by a name alone ([`rematch`]).
 //!
 //! **When the coming episodes air** ([`calendar`]): Sonarr's `GET /api/v3/calendar` from
 //! [`CALENDAR_BACK`] days ago to [`CALENDAR_AHEAD`] days on, a show named by its id there.
@@ -48,6 +49,7 @@ pub mod events;
 pub mod hook;
 pub mod http;
 pub mod paths;
+pub mod rematch;
 pub mod seasons;
 pub mod state;
 

@@ -325,6 +325,87 @@ fn the_titles_gone_from_the_instance_go_where_their_files_are_gone() {
     nothing_private_said();
 }
 
+/// TMDB's search knows the year's obscure namesake alone; the film Radarr has is there by
+/// its id.
+struct Namesakes;
+
+impl tern_library::tmdb::http::Transport for Namesakes {
+    fn get(&mut self, req: &tern_library::tmdb::http::Request) -> Result<Response, NetError> {
+        let film = |id: u32, year: u32| {
+            format!(
+                r#"{{"id":{id},"title":"Low Tide","release_date":"{year}-05-01","popularity":0.4,
+                    "poster_path":"/p{id}.jpg"}}"#
+            )
+        };
+        let t = req.target.as_str();
+        let body = if req.host == tern_library::tmdb::http::IMAGE_HOST {
+            vec![0xFF, 0xD8, 0xFF, 0xE0]
+        } else if t.starts_with("/3/search/movie?query=Low%20Tide") {
+            format!(r#"{{"results":[{}]}}"#, film(77, 2019)).into_bytes()
+        } else if t.starts_with("/3/movie/77?") {
+            film(77, 2019).into_bytes()
+        } else if t.starts_with("/3/movie/42?") {
+            film(42, 2020).into_bytes()
+        } else {
+            br#"{"results":[]}"#.to_vec()
+        };
+        Ok(Response {
+            status: 200,
+            body,
+            ..Response::default()
+        })
+    }
+}
+
+/// A film matched by its name to a namesake of the year it gives, long ago, is matched anew
+/// by the id Radarr has its folder under, at the next reading of its list; the user's state
+/// stays.
+#[test]
+fn a_film_radarr_has_under_another_id_is_matched_anew() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let film = "/media/network/films/Low Tide (2020)/Low Tide (2019).mkv";
+    let fs = Fs::with(&[(film, 5)]);
+    let stand = Stand::new();
+    *stand.movies.lock().expect("movies") = r#"[
+        {"id":1,"path":"/data/movies/Low Tide (2020)","tmdbId":42,"hasFile":true,
+         "movieFile":{"path":"/data/movies/Low Tide (2020)/Low Tide (2019).mkv"}}
+    ]"#
+    .into();
+    let mut cfg = told_config(&scratch, &fs, &stand);
+    cfg.transport =
+        Arc::new(|| Some(Box::new(Namesakes) as Box<dyn tern_library::tmdb::http::Transport>));
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(super::tmdb::prefs());
+    r.scanned();
+    let matched = |lib: &mut Library, tmdb: i64| {
+        row_id(lib, film)
+            .and_then(|id| lib.item(id).ok().flatten())
+            .and_then(|(item, _)| item.title)
+            .is_some_and(|t| t.tmdb == tmdb)
+    };
+    until(&scratch, "the namesake", |lib| matched(lib, 77));
+    let mut state = None;
+    until(&scratch, "the user's state", |lib| {
+        let id = row_id(lib, film).expect("its row");
+        lib.save_progress(id, 60_000, Some(7_200_000), 1_700_000_000)
+            .is_ok_and(|()| {
+                state = lib.state(id).ok();
+                true
+            })
+    });
+    r.heard.clear();
+    r.host.set_arr(radarr());
+    until(&scratch, "Radarr's film", |lib| matched(lib, 42));
+    let mut lib = Library::open(&scratch.db()).expect("the store");
+    let id = row_id(&mut lib, film).expect("the same row");
+    assert_eq!(lib.state(id).ok(), state);
+    assert_eq!(lib.hint_of(id), Ok(Some((true, Some(42), None))));
+    nothing_private_said();
+}
+
 #[test]
 fn a_request_goes_before_the_catch_up_and_an_instance_unset_stops_it() {
     if no_sqlite() {

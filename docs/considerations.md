@@ -59,12 +59,16 @@ test" became milestone 0.
 - **Default audio language:** the program has none (the best format decides); a build can
   set a starting value (`TERN_AUDIO_LANG` in its options), and the settings page changes
   it. Whether it should follow a language setting of the UI waits for the real UI.
-- **Sleep with the TV (off for now, the user 2026-12-12):** nothing in Tern suspends the
-  Pi when the TV goes off (Kodi did, before Tern replaced it); `tern-shell` only pauses. The
-  user wants the box awake with the TV off so it stays reachable. Don't wire `TvStandby` to
-  a suspend until they ask. `tern-sleep` still keeps the bootloader's wake settings right;
-  it never suspends, and rewrites the bootloader's settings only when the CEC address
-  changes.
+- **Sleep with the TV (asked for 2026-12-31, on by default, ADR-0024):** `tern-shell`
+  suspends the Pi to memory when the TV goes to standby; the bootloader's CEC wake, kept by
+  `tern-sleep`, wakes it. A box asleep is not reachable (turn the setting off to keep it
+  awake). Open, and only the box can show: that a wake by the power button isn't also read
+  as a power-key press (logind powers off on it, `HandlePowerKey=poweroff`); Wi-Fi, USB
+  drives and the SD card after a resume (a card that doesn't come back takes the root with
+  it); and how long the shares take.
+- **The display's mode after a sleep:** Tern doesn't set it anew; the kernel does, and only
+  logs it when that fails. The screen would then stay dark until the next mode change (a hot
+  plug with the same TV makes none). To be looked at on the box first.
 - **CEC device type (Playback, the user 2026-12-12; open points):** address 4, 8 or 11;
   `TERN_CEC_DEVICE_TYPE=recording` gives the earlier claim. Open after it: a TV that sends Play
   when it selects the box would start the focused file on the file list; if another player holds

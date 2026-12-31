@@ -44,6 +44,11 @@ check(m.wake_values({"pa": 0x3000, "la": 8})["WAKE_CEC_PA"] == 0x3000, "other in
 check(m.wake_values({"pa": 0x1000, "la": None}) is None, "no address claimed yet")
 check(m.wake_values({"pa": 0xFFFF, "la": 4}) is None, "no TV")
 check(m.wake_values(None) is None, "no HDMI0 adapter")
+NEW = m.ROUTING_CHANGE_SINCE                  # the 2026-12-15 bootloader
+check(m.wake_values({"pa": 0x1000, "la": 4}, 1796195647) == V, "2026-12-02: no bit 6")
+for build in (NEW, NEW + 86400):
+    check(m.wake_values({"pa": 0x1000, "la": 4}, build) == dict(V, WAKE_SOURCES=0x55),
+          "routing change too from 2026-12-15")
 check(m.pa_text(0x1200) == "1.2.0.0" and m.pa_text(0xFFFF) is None, "pa_text")
 check(m.day(None) == "unknown" and m.day(1796195647) == "2026-12-02", "day")
 
@@ -347,6 +352,20 @@ check(m.config_values(st["apply"][0][0])
       and "2.0.0.0" in out and "logical address 1" in out, (st["apply"], out))
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
 check(m.with_hdmi1_kept({}, V) == V, "nothing to keep")
+
+# a Tern that ships the 2026-12-15 bootloader, on a box running it: bit 6 is written too,
+# once, over the values an older one had
+st = fresh(config=both, running=NEW, shipped=NEW); install(st)
+code, out, err = call(m.watch)
+check(m.config_values(st["apply"][0][0])["WAKE_SOURCES"] == 0x150055, (st["apply"], out, err))
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+st = fresh(config=st["apply"][0][0], running=NEW, shipped=NEW); install(st)
+code, out, err = call(m.watch)
+check(not st["apply"] and out.startswith("Unchanged:"), out)
+# a box the user moved to it, on a Tern that ships 2026-12-02: not written at all
+st = fresh(running=NEW); install(st)
+code, out, err = call(m.watch)
+check(not st["apply"] and "isn't the build this system ships" in out, out)
 
 # another build: told once, across restarts
 st = fresh(running=1796195647 + 86400); install(st)

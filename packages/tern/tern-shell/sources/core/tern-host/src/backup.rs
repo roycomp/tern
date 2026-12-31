@@ -24,6 +24,7 @@
 //! newest is [`EVERY`] old (or as far in the future: a clock that was wrong holds nothing
 //! back for ever), or there is none; no file plays, no scan runs, and the clock is set
 //! ([`Keeper::clock_is_set`]). One that couldn't be made is tried again after [`TRY_AGAIN`].
+//! Before the box sleeps with the TV the loop has it look at once ([`Backups::look_now`]).
 //! It is written, read back from the card and only then given its name
 //! (`tern_core::store::save_checked`), and only after that the oldest go, down to [`KEEP`]:
 //! those of which nothing reads first. What a power cut left half written goes at the next
@@ -155,10 +156,20 @@ pub(crate) enum Reply {
     Done(PartDone),
 }
 
+/// What the thread does next.
+enum Job {
+    Ask(BackupRequest),
+    /// [`Backups::look_now`].
+    Look,
+}
+
 /// News of the thread for the loop.
 pub(crate) enum BackupNote {
     /// For the UI.
     Event(BackupEvent),
+    /// The look [`Backups::look_now`] asked for is over: one that was due is made, if it could
+    /// be.
+    Looked,
     /// Answered on `reply`.
     Call {
         call: Call,
@@ -170,7 +181,7 @@ type Post = Arc<dyn Fn(BackupNote) + Send + Sync>;
 
 /// The thread, and the loop's way to it.
 pub(crate) struct Backups {
-    jobs: Option<SyncSender<BackupRequest>>,
+    jobs: Option<SyncSender<Job>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -210,10 +221,21 @@ impl Backups {
         let Some(jobs) = &self.jobs else {
             return Err(request.refused(BackupError::Unavailable));
         };
-        jobs.try_send(request).map_err(|e| match e {
-            TrySendError::Full(r) => r.refused(BackupError::Backlog),
-            TrySendError::Disconnected(r) => r.refused(BackupError::Unavailable),
-        })
+        let (job, error) = match jobs.try_send(Job::Ask(request)) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Full(job)) => (job, BackupError::Backlog),
+            Err(TrySendError::Disconnected(job)) => (job, BackupError::Unavailable),
+        };
+        match job {
+            Job::Ask(r) => Err(r.refused(error)),
+            Job::Look => Ok(()),
+        }
+    }
+
+    /// Makes one now if one is due, before the box sleeps: answered [`BackupNote::Looked`].
+    /// False when the thread can't be asked.
+    pub(crate) fn look_now(&self) -> bool {
+        (self.jobs.as_ref()).is_some_and(|jobs| jobs.try_send(Job::Look).is_ok())
     }
 }
 
@@ -295,18 +317,24 @@ fn named(name: &str) -> Option<u64> {
 }
 
 impl Keeper {
-    fn run(mut self, jobs: &Receiver<BackupRequest>) {
+    fn run(mut self, jobs: &Receiver<Job>) {
         loop {
             match jobs.recv_timeout(self.next.saturating_duration_since(Instant::now())) {
                 Ok(_) if self.stopping() => return,
-                Ok(request) => self.answer(&request),
-                Err(RecvTimeoutError::Timeout) => {
-                    let after = self.look();
-                    self.next = Instant::now() + after;
+                Ok(Job::Ask(request)) => self.answer(&request),
+                Ok(Job::Look) => {
+                    self.look_and_plan();
+                    (self.post)(BackupNote::Looked);
                 }
+                Err(RecvTimeoutError::Timeout) => self.look_and_plan(),
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+
+    fn look_and_plan(&mut self) {
+        let after = self.look();
+        self.next = Instant::now() + after;
     }
 
     fn stopping(&self) -> bool {

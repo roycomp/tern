@@ -2361,6 +2361,7 @@ mod ahead;
 mod backup;
 mod pacing;
 mod series;
+mod sleep;
 mod upnext;
 mod wireguard;
 mod wizard;

@@ -1303,14 +1303,16 @@ impl Front {
     /// takes the plane off when nothing shows over a file.
     pub fn tick(&mut self, now: Duration, plane: &mut dyn Plane) {
         self.ticked = now;
+        // the time of day and the day first (after a sleep both have gone on): what is told by
+        // the day below is told by this one
+        let (wall, today) = self.clock.now().unzip();
+        let moved = self.home.set_today(today) | self.home.set_wall(wall);
         let (changed, actions) = self.home.tick(now);
         if changed {
             self.dirty = true;
         }
         // the clock's minute changed: drawn where it shows (Home's bar, the player's overlay)
         // and with it the day, which says when a series' next episode comes
-        let (wall, today) = self.clock.now().unzip();
-        let moved = self.home.set_today(today) | self.home.set_wall(wall);
         if moved && (self.home.playing.is_none() || self.home.player_shows(now)) {
             self.dirty = true;
         }

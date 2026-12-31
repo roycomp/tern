@@ -92,7 +92,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 58] = {
+const BOX: [Row; 59] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -161,6 +161,7 @@ const BOX: [Row; 58] = {
             Shape::Choice(&["playback", "recording"], "playback"),
             Some(Applies::NextStart),
         ),
+        (SUSPEND_WITH_CEC, None, Shape::Switch, Some(Applies::Now)),
         ("player.audio_language", None, Shape::Languages, NEXT),
         (
             "player.subtitles",
@@ -459,6 +460,7 @@ fn plain(v: &str) -> bool {
         })
 }
 
+const SUSPEND_WITH_CEC: &str = "power.suspend_with_cec";
 const RESOLUTION: &str = "video.resolution";
 const REFRESH: &str = "video.refresh_rate";
 const MODES: &str = "video.modes";
@@ -480,6 +482,8 @@ pub struct FakeSettings {
     secrets: BTreeMap<&'static str, String>,
     /// The system's time zones offered ([`FakeSettings::with_time_zones`]).
     time_zones: Vec<String>,
+    /// A box that can't sleep ([`FakeSettings::without_suspend`]).
+    no_suspend: bool,
 }
 
 impl FakeSettings {
@@ -493,6 +497,13 @@ impl FakeSettings {
     /// (the core also checks the system has the zone).
     pub fn with_time_zones(mut self, zones: Vec<String>) -> FakeSettings {
         self.time_zones = zones;
+        self
+    }
+
+    /// A box whose kernel can't suspend it: `power.suspend_with_cec` is off and
+    /// [`Lock::ReadOnly`].
+    pub fn without_suspend(mut self) -> FakeSettings {
+        self.no_suspend = true;
         self
     }
 
@@ -605,6 +616,9 @@ impl FakeSettings {
     }
 
     fn switch(&self, key: &str, group: Option<AutoGroup>) -> bool {
+        if key == SUSPEND_WITH_CEC && self.no_suspend {
+            return false;
+        }
         match (group, self.user.get(key)) {
             (Some(g), _) if self.auto(g) => self.auto_switch(key),
             (_, Some(Value::Switch(on))) => *on,
@@ -843,6 +857,7 @@ impl FakeSettings {
         };
         let lock = match (shape, group) {
             (Shape::Channels, _) => Lock::ReadOnly,
+            _ if key == SUSPEND_WITH_CEC && self.no_suspend => Lock::ReadOnly,
             (_, Some(g)) if self.auto(g) => Lock::Auto,
             _ => Lock::Open,
         };
@@ -1212,9 +1227,32 @@ mod tests {
     }
 
     #[test]
+    fn a_box_that_can_t_sleep_says_so() {
+        let mut s = FakeSettings::new();
+        assert_eq!(value(&s, "power.suspend_with_cec"), Value::Switch(true));
+        s.request(&set("power.suspend_with_cec", Value::Switch(false)));
+        assert_eq!(value(&s, "power.suspend_with_cec"), Value::Switch(false));
+
+        let mut s = FakeSettings::new().without_suspend();
+        let snap = s.snapshot();
+        let sleep = snap.get("power.suspend_with_cec").expect("a setting");
+        assert_eq!(
+            (&sleep.value, &sleep.lock),
+            (&Value::Switch(false), &Lock::ReadOnly)
+        );
+        assert_eq!(
+            s.request(&set("power.suspend_with_cec", Value::Switch(true))),
+            SettingsEvent::Refused {
+                id: SettingsId(1),
+                refusal: Refusal::ReadOnly
+            }
+        );
+    }
+
+    #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 58);
+        assert_eq!(s.settings.len(), 59);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

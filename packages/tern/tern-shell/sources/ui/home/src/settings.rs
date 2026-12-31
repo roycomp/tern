@@ -836,7 +836,8 @@ impl SettingsView {
         let mut dim = s.lock != Lock::Open;
         let mut note = words::note(s, &self.snap);
         let control = match (&s.kind, &s.value) {
-            (Kind::Switch, Value::Switch(on)) => Control::Switch(*on),
+            // (one for something this box can't do says so instead)
+            (Kind::Switch, Value::Switch(on)) if s.lock != Lock::ReadOnly => Control::Switch(*on),
             (Kind::Number { min, max, .. }, Value::Number(n)) => {
                 let mut n = *n;
                 if glass && let Some(f) = live {

@@ -850,7 +850,7 @@ UI needs is made first, as its own commit. Its rules:
 | Playback | `Request::Playback(PlaybackRequest::Open { session, path }, Play { session }, Pause { session }, SeekBy { session, millis }, Chapter { session, step }, Stop { session }, CycleSubtitles { session }, CycleAudio { session }, SelectAudio { session, track }, SelectSubtitles { session, track }, SetSubtitles { session, mode }, Progress { session })`; `CoreEvent::Playback(PlaybackEvent::Opening, Started, Paused, Resumed, Seeking, Seeked, Fallback { fallback, errno }, Ended { end }, Media { media }, Decoding { decoding }, Output { output }, Audio { audio }, Subtitles { subtitles }, Progress { progress }, each with its session; Refused { request, refusal })`; `End`, `Failure { kind: FailureKind, errno }`, `Fallback`, `Refusal` (with `NoSuchTrack`, `NotPlayable`); the status and track types (above) | a seek's target, a file's-end policy: when needed |
 | Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8); its GPU path (`Plane::gpu`, `plane::gpu::GpuPlane`: `lend` a `BufferSet` of `LentBuffer { info: BufferInfo { id: BufferId { set, index }, width, height, format, modifier, offset, pitch }, fd }`, `submit(Submit { buffer, fence, target: Target::Next / Flip { sequence } })` refused by `SubmitError` (`NotReady`, `Revoked`, `Unknown`, `InUse`), `next` a `GpuEvent` (`Shown { buffer, flip: Flip { sequence, at, period }, late_by }`, `Released { buffer, why: Release }`, `Output(Output { mode, period, transfer })`, `Revoked { set, why: Revoke }`), `output`, `last_flip`, `counters`; ADR-0012 points 2 and 3: the host offers it, `tern-display`'s `display::gpu` under it); the video tap (`plane::tap`, ADR-0012 point 4: `GpuPlane::set_tap`, `tap` a `TapFrame { tap, picture, fourcc, modifier, width, height, crop, pixel_aspect, objects: [TapObject { fd, size }], planes: [TapPlane { object, offset, pitch }], colour: TapColour { tags, hdr }, shown }` refused by `TapError` (`Off`, `NoPicture`, `Unavailable(Software / NoRoom)`, `Limit`, `NotReady`, `Failed`), `untap(tap, fence)`; `GpuEvent::Video(TapEvent)`: `Picture { picture, flip }`, `Stopped`, `Unavailable`, `Revoked { tap }`; at most `MAX_TAPS` held; `tern-display`'s `display::tap` under it) | |
 | Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) (the start's in `ui::Start`) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
-| Power | `Request::Power(PowerRequest::Reboot / ShutDown)`; `CoreEvent::Power(PowerEvent::Accepted { request }, Refused { request, refusal })`, `PowerRefusal` (`Backlog`, `Busy`, `Unavailable { errno }`, `Failed { status }`): only on a UI's request, the current file stopped first as a `Stop` (no file opens after), then `/usr/bin/systemctl --no-block reboot` or `poweroff` (no shell; `tern-host`'s `power`; no D-Bus client in the core yet) | suspend and sleep's events (logind's delay inhibitor, `PrepareForSleep`): not yet planned (the box doesn't suspend: [considerations](../considerations.md), "Sleep with the TV") |
+| Power | `Request::Power(PowerRequest::Reboot / ShutDown)`; `CoreEvent::Power(PowerEvent::Accepted { request }, Refused { request, refusal })`, `PowerRefusal` (`Backlog`, `Busy`, `Unavailable { errno }`, `Failed { status }`): only on a UI's request, the current file stopped first as a `Stop` (no file opens after), then `/usr/bin/systemctl --no-block reboot` or `poweroff` (no shell; `tern-host`'s `power`; no D-Bus client in the core yet) | a UI can't ask for a sleep: the box sleeps with the TV by the core's policy ([0024](../decisions/0024-suspend-with-the-tv.md)), without logind's events (`PrepareForSleep`): the clocks show a wake |
 | Library | `Request::Library(LibraryRequest::Row { id, row: Row (Resume / RecentlyAdded / TopOfYear / Continue / TopRated(Window), Row::ALL), kind, limit }, All { id, kind, sort }, Play { session, item }, SetWatched { item, watched }, ClearResume { item }, Scan, Places { id }, SetPlace { place, setting }, Picture { id, picture, max_width, max_height }, Episodes { id, show }, Details { id, item })`; `CoreEvent::Library(LibraryEvent::Row { id, row, kind, items }, All { id, kind, sort, list }, Places { id, places }, Place { place }, Item { item }, RowChanged { row, kind }, ListChanged { kind }, Scanning { counts }, Scanned { counts }, Refused { request, refusal }, Picture { id, picture, image: Result<Image, LibraryError> }, PictureReady { picture }, Episodes { id, show, episodes: Result<Box<ShowEpisodes { item (the show's own, which its whole-show requests take), seasons }>, LibraryError> }, Details { id, item, details }, ItemChanged { item }, Matching { progress: MatchProgress })`; `MatchProgress { activity: MatchActivity (Running / Done / NoKey / KeyRefused / Offline { retry_in }), films, shows: MatchCounts { total, matched, unmatched, to_do }, pictures, pictures_to_fetch }`; `Item { id, title: Title::Film / Episode / Show { name, episodes, seasons } / Unknown, year, state: UserState { resume, duration, watched }, artwork: Option<Box<Artwork { poster, backdrop, logo, still }>>, show: Option<ShowId>, matched: MatchState (Pending / Matched / Unmatched / NotAsked), details: Option<Box<Details>>, show_details: Option<Box<Details>> }`; `Details { title, original_title, year, overview, runtime, genres, certification, cast: Vec<CastMember { name, character, profile: Option<PictureId> }> (MAX_CAST 20), directors, writers, creators (MAX_CREW 10 each), date, tmdb_id, imdb_id, versions: Vec<Version { item, label, edition, tags, runtime, state }>, collection: Option<Box<Collection { tmdb_id, name, overview, films, parts, members }>>, in_collection: Option<ItemId> }` (a film's versions and its collection's entry in its films' place, `Item::versions()`, `Item::collection()`: [ADR-0018](../decisions/0018-versions-and-collections.md)); a file's information: `LibraryRequest::FileInfo { id, item }` → `LibraryEvent::FileInfo { id, item, info: Result<Box<FileInfo { name, container, size, duration, video: Option<VideoInfo { codec, profile, width, height, frame_rate, bit_depth, dynamic, dolby_vision: Option<DolbyVisionInfo { profile, level, compatibility, base }>, hdr10_plus, max_luminance, max_cll, max_fall }>, audio: Vec<AudioInfo { id, codec, format, atmos, dts_x, channels, layout, rate, language, language_code, title, flags }>, subtitles: Vec<SubtitleInfo> }>, LibraryError> }` (`LibraryError::Probe(ProbeError: NotFound / Unreadable / NotMedia / TimedOut / NoProbe)`, `PROBE_WITHIN`); arrivals: `LibraryEvent::Arrived { arrival: Arrival { kind, tmdb_id, title, year, episode, count, item, requested } }` (`REQUESTED_FOR`, ADR-0016, 9); `Season { number, name, poster, episodes }`; `Image { width, height, rgba: Arc<Vec<u8>> }` (RGBA, premultiplied, rows packed); `TMDB_NOTICE`; ratings: `Details::ratings: Ratings { imdb, rt_critics, rt_audience: Option<Score { value: u8 (of 100), votes }> }`, `Item::ratings()`, `RatingSource`, `FRESH` (60), `MDBLIST_NOTICE`, `LibraryEvent::RatingsChanged { kind }`; Explore: `LibraryRequest::Explore { id, list: ExploreList (Popular / TopRated(Window)) }`, `ExploreDetails { id, tmdb_id }`, `LibraryEvent::Explore { id, list, explore: Result<Explore { items: Vec<ExploreItem { tmdb_id, title, year, overview, poster, backdrop, ratings, rank, in_library }>, by, refreshing }, ExploreError (Loading / NoKey / KeyRefused / Unreachable / Library(_))> }`, `ExploreChanged { list, error }`, `ExploreDetails { id, tmdb_id, details }`; `LibraryError` (`NotYet(Ratings / Details / Episodes / Picture)`, `NoLibrary`, `Store { code }`, `Busy`, `NoSuchItem`, `Missing`, `Playback(Refusal)`, `Backlog`, `NoPicture`); requests to Radarr and Sonarr (ADR-0015, ADR-0016): `LibraryRequest::RequestTitle { id, kind, tmdb_id }` (`LibraryEvent::TitleRequested`), `RequestSeasons { id, tmdb_id, seasons: SeasonPick (All / Only(Vec<u16>)) }` (`TitleRequested`, kind `Shows`; seasons monitored, never unmonitored), `ArrTitleState { id, kind, tmdb_id }` (`LibraryEvent::ArrTitleState { id, kind, tmdb_id, state: Result<TitleState, RequestError>, seasons: Vec<ArrSeason { number, special, episodes, total, files, monitored, downloading, complete }> }`, `MAX_SEASONS`), `ArrStatus { id }` (`LibraryEvent::ArrStatus`, an `ArrState` for each `ArrApp` and the `HookState` of Tern's notification entry), and the entry's own requests `ArrHookPreview { id, app }`, `ArrHookInstall { id, app }`, `ArrHookRemove { id, app }` (`LibraryEvent::ArrHookPreview`, `ArrHookDone`, a failure a `HookFailure`): nothing is written to an instance unless the user confirms the preview; a `Play` opens the item's file as a session at its resume point less 5 s (a UI never sees a library path; a show's item plays its next episode); the recording rules (`Recording::of`) and their constants; `tern_api::library`'s top comment is the contract (steps 1b, 2 and 3 of [ADR-0013](../decisions/0013-the-library.md)) | `TopOfYear` and `Continue` rows, the `Rating` sort (`NotYet`) |
 | Setup | `Request::Setup(SetupRequest::Start { id }, End { id }, Finish { id }, Again { id }, SshStatus { id }, SshSwitch { id, on }, SshPassword { id, password: SecretText })`; `CoreEvent::Setup(SetupEvent::Started { id, session: SetupSession }, Ended { by, reason }, Section { section, result }, Done { id, done }, Ssh { id, status: Result<SshStatus, SshError> }, Refused { id, error: SetupError })`, `id` a `SetupId` the UI minted (ADR-0017): a `Start` opens one setup session (the page's address with its code, the code, a QR matrix, the time left; `Busy` while one is open) that ends on `End`, its time (`SESSION_FOR`), `WRONG_CODES` wrong codes or a server failure; each section the phone saves is told with no value; `setup.done` (`SETUP_DONE`) is the wizard's setting, `Finish` and `Again` switch it; `check_ssh_password` | |
 | Subtitles online | ([ADR-0021](../decisions/0021-subtitles-found-online.md); `tern_api::subtitles`' top comment is the contract) `Request::Subtitles(SubtitlesRequest::Offer { id }, Find { id, session, language: Language { code, region }, content: Content (Full / ForcedOnly) }, Cancel { id })`; `CoreEvent::Subtitles(SubtitlesEvent::Offer { id, offer: Offer { key: KeyState (Missing / Set / Refused), account: AccountState (None / Set / Refused), languages, preferred } }, Step { id, step (Searching / Downloading / Checking) }, Found { id, session, result: Result<Shown { track, matched: Match (Likely / SameRelease / ThisFile), timing: Timing (NotCompared / InTime / Corrected { shift_millis, rate }), left_today }, FindError (NoKey, KeyRefused, AccountNeeded, NoNetwork, NothingFound, AllTried, DailyLimit { resets_in }, Service, NoneFits, Unreadable, Failed, Cancelled, SessionOver)> }, Refused { request, refusal })`; `LANGUAGES`, `languages(preferred)`; the track got joins the session's list (`PlaybackEvent::SubtitleTracks { session, tracks }`, in place of `Media::subtitles`) and shows; `SubtitleTrack::origin` (`Stream`, `Beside`, `Online`) | |
@@ -1090,7 +1090,7 @@ takes only the CPU time they leave. A thread without a line in the table stops a
 | 5 | `library` (the worker), `library-pictures`, `lister` | the screen has a gap until they answer; the `ui` draws on meanwhile |
 | 10 | `library-tmdb` (the versions' lengths asked on it too), `library-search`, `library-search-tmdb`, `library-arr`, `library-probe`, `setup-page`, `ssh-helper`, `wireguard-helper`, `time-zone`, `backups` | the user asked and is told when it is done, mostly the network's or a helper's time |
 | 15 | `library-hook`, `settings-saver` | nobody waits |
-| 19 | `library-scan`, `library-told`, `library-ffprobe`, `subtitles-online` | long work through many files; a search for subtitles, always beside a film playing |
+| 19 | `library-scan`, `library-told`, `library-ffprobe`, `library-warm`, `subtitles-online` | long work through many files; a search for subtitles, always beside a film playing |
 
 A thread and a child process start at the priority of the thread that starts them:
 `library-hook` from `library-arr`, `library-search-tmdb` from `library-search`,
@@ -1160,8 +1160,25 @@ journal), a core's stop "Stopped <name>: <why>". The TV's standby stops the file
 policy: "Stopped <name>: the TV went to standby"), and so does the TV staying on another
 input for 3 s ("Stopped <name>: the TV switched to another input"); the stop closes the audio,
 so the sound system is let go.
-It does not suspend the Pi: the box stays awake with the TV off, by the user's word
-(2026-12-12), until they ask for sleep with the TV again.
+
+Sleep with the TV ([0024](../decisions/0024-suspend-with-the-tv.md); setting
+`power.suspend_with_cec`, on by default): 10 s after the TV's standby the box suspends to memory
+(`systemctl --no-block suspend`), and the bootloader wakes it over CEC or a hot plug.
+`tern-host`'s `sleep` has the rules, with no clock, process or device of its own: what holds a
+sleep back, the weekly backup made first, the second try, and a wake with the TV still off. The
+loop tells it how long the box has slept (`tern_input::slept`, CLOCK_BOOTTIME less
+CLOCK_MONOTONIC), and the kernel's count of suspends (`/sys/power/suspend_stats/success`): either
+grown, it woke, whoever put it to sleep, once for both. In that pass, before anything else is
+taken, `Shell::look_for_a_sleep` has the CEC claim made anew (`CecPort::woke`: vc4 comes back
+with "unregistered" as the hardware's address, while the claim looks whole and no event says
+otherwise), the connector probed as after a hot plug (the kernel reads the EDID again only then)
+and the UI told `Redraw`. The TV is asked its power (Give Device Power Status) 2 s later: the
+answer is a message to the box, so it needs the claim. Once the box is to stay awake, each share
+is listed, again every 5 s while it can't be, and then the library looks at everything
+(`LibraryHost::woke`), after 3 min at the latest. Every deadline in the program is on
+CLOCK_MONOTONIC, which stands still in a sleep, so none runs out because of one; the UI's time
+to read an event counts from the wake (`Front::woke`), as that clock runs while the kernel stops
+the devices and starts them.
 
 Start-up and failure: the display is opened on the screen thread and retried while it can't
 be (no TV, HDMI not up), each attempt logged; the program stays up meanwhile, answering CEC,
@@ -1858,13 +1875,24 @@ a share.
   theatrical release first). Only a parsed title or show name, a year, an id, the language and
   the adult switch leave the box: never a path or a file's name (tested on the requests).
 - `tmdb::matcher`: titles compared normalised (case, accents, punctuation, `&`, a leading
-  article); the title (or original title) and year; else a year off; else, without a year, the
+  article); the title (or original title) and year, unless one of that title a year off is at
+  least 10 times as popular (`FAR_AHEAD`; the search of the year alone leaves it out, so an
+  answer less popular than `WELL_KNOWN` is looked at beside a search without the year); else a
+  year off; else, without a year, the
   title; else the top result only if its title holds the name's (or the other way), its year
   within one, and it is the only result or 3× as popular as the next. Otherwise unmatched:
-  never a guess.
+  never a guess. An id TMDB has no title under any more is matched by the name.
+- `arr::rematch`: at each reading of an instance's title list (`library-told`, ADR-0016), a
+  file matched by its name to another title than the one Radarr (or Sonarr, when it gives a
+  TMDB id) keeps its folder under is recognised again with the instance's id, kept as an
+  import's hint is, and matched by it in the round that follows. Only a file the instance
+  names itself, or one named as its folder is (a year apart at most), with the files matched
+  as one with it; never one with an id in its name. Marks and resume points stay; a poster or
+  backdrop picked stays with the old title.
 - `tmdb::fetch`: a round: the pictures a UI asked for, the groups to match, the seasons new
   episodes need, then the matched titles' posters, backdrops and logos (stills only when
-  asked); paced at one request per 250 ms; a `429` waits its `Retry-After` (else 10 s,
+  asked); with at most `FEW_NEW` (10) groups never tried (new arrivals, not a first scan) a
+  new title's poster, backdrop, logo and ratings come right after its match; paced at one request per 250 ms; a `429` waits its `Retry-After` (else 10 s,
   doubling, 5 tries); a 5xx or a network failure ends the round (`Offline`); a `401` is a bad
   key; while a file plays it waits before each request.
 - `store` (schema 4): `groups` (what is matched as one: a film's files, a show's episodes; keyed
@@ -1884,10 +1912,12 @@ a share.
   FNV-1a of the TMDB path and size (`ab/ab…`), written through `tern_core::store::save_bytes`
   and removed through `tern_core::store::remove` (both refuse the shares), read through
   `readonly::MediaFile`; the format from the first bytes (JPEG, PNG, WebP); held under
-  `library.picture_cache_mb` (2 GB by default) by dropping the least recently used (a dropped
-  picture is fetched again only when asked).
+  `library.picture_cache_mb` (2 GB by default) by dropping the least recently used, those of
+  the titles there and the collections shown last, their posters, backdrops and logos only for
+  what these alone take past the limit (`evict_pictures`). One of theirs dropped is fetched
+  again by itself, any other only when asked.
 
-`tern-host`'s `library` adds two threads, each on its own connection:
+`tern-host`'s `library` adds three threads, each on its own connection:
 
 - `library-tmdb` (`fetcher`): rounds once the store is open, after each scan, when the
   library's settings change (a change ends the round under way between two requests), and at
@@ -1910,7 +1940,15 @@ a share.
 - `library-pictures` (`pictures`): the UI's `Picture` requests from a bounded queue (32; past
   it `Busy`): a cached picture read and decoded at the size asked, premultiplied, answered
   `Picture { image: Ok(Image) }`; one not cached yet `NotYet(Picture)` (marked wanted, the TMDB
-  thread woken, `PictureReady` follows); unknown or failed 3 times `NoPicture`.
+  thread woken, `PictureReady` follows); unknown or failed 3 times `NoPicture`. Answered
+  before anything is written: what is wanted, gone or bad goes to the store once no request
+  waits, a picture's use (at most once a day) once nothing was asked for 10 s.
+- `library-warm` (`warm`): the kept pictures of the titles there and the collections shown read
+  through once, into a buffer thrown away, so that the kernel has them in memory and
+  `library-pictures` seldom waits on the card: posters, backdrops, logos, then the rest; at
+  most a quarter of `MemAvailable` and 512 MB. At the start and again 5 s after each file
+  played; not while one plays, nor while a UI waits for a picture. A journal line a pass, in
+  counts.
 - The worker answers `All { kind: Shows }` with one item per show (`Title::Show`, its id
   `1 << 62 | group`, never a file's) then the shelf's unrecognised files; `Episodes { show }`
   the seasons and their episodes; `Details { item }` the item as it is. A show's item plays
@@ -1946,8 +1984,9 @@ Step 3 (MDBList's ratings, Explore's lists; ADR-0013 section 9; no crate added) 
 `library-tmdb` too. `tern-library`'s `mdblist` (requests and tolerant readers), `explore`
 (lists, windows, vote floors), `store::ratings` (schema step 9: `ratings`, `explore_lists`,
 `explore_items`; MDBList's daily count in `state`) and `tmdb::fetch`'s `ratings` and `explore`
-parts: the matched titles' ratings after TMDB's work in each round (batches of 200, 250
-requests a UTC day at most, 6-day refresh, 7-day drop), Explore's lists and a film's details
+parts: the matched titles' ratings after TMDB's work in each round, a few new titles' right
+after their pictures (batches of 200, 250 requests a UTC day at most, 6-day refresh, 7-day
+drop), Explore's lists and a film's details
 when a UI waits for them (taken first, as artwork). The worker answers `Explore` at once from
 the store and queues the fetch; the TMDB thread says `ExploreChanged` (or why it failed) and
 answers `ExploreDetails`; `RatingsChanged { kind }` with the kind's rows after each batch; a

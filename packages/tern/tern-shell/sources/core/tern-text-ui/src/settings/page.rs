@@ -54,7 +54,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 55] = [
+pub const PAGE: [Entry; 56] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -108,6 +108,12 @@ pub const PAGE: [Entry; 55] = [
         "Idle signal for TrueHD",
     ),
     entry("cec.device_type", "System", "Input", "CEC device type"),
+    entry(
+        SUSPEND_WITH_CEC,
+        "System",
+        "Power saving",
+        "Suspend with CEC",
+    ),
     entry(
         "player.audio_language",
         "Player",
@@ -391,6 +397,7 @@ const DEBUG_OVERLAY: &str = "ui.debug_overlay";
 const LIBRARY_LANGUAGE: &str = "library.language";
 const HERO_SECONDS: &str = "interface.hero_seconds";
 const TIME_ZONE: &str = "interface.time_zone";
+const SUSPEND_WITH_CEC: &str = "power.suspend_with_cec";
 
 /// One of a choice's options (or a text's suggestions) as the options list shows it.
 pub fn option_label(key: &str, option: &str) -> String {
@@ -570,6 +577,7 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
             }
             Detection::Nothing => "Set by Auto: no TV detected yet, so Tern's default".into(),
         },
+        Lock::ReadOnly if key == SUSPEND_WITH_CEC => "This box can't sleep".into(),
         Lock::ReadOnly => match &snap.detection {
             Detection::Live { sink: n } => format!("Read from {}", sink(n)),
             Detection::Cached { sink: n } => format!("Last read from {} (no TV now)", sink(n)),
@@ -590,6 +598,10 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         Lock::Open if ["audio.ac3", "audio.eac3", "audio.truehd", "audio.dts"].contains(&key) => {
             format!("{}; off: decoded and sent as PCM", applies_note(s.applies))
         }
+        Lock::Open if key == SUSPEND_WITH_CEC => format!(
+            "{}; the box sleeps when the TV is switched off, and wakes with it",
+            applies_note(s.applies)
+        ),
         // what it is for: the sound system holds its signal, so the sound comes back with the
         // picture; how long in one pause is the value
         Lock::Open if key == KEEP_ALIVE => format!(

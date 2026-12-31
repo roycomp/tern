@@ -42,7 +42,7 @@ use tern_core::status::PlayerState;
 
 pub use cec::follower::{FollowerState as CecState, TvPower};
 pub use cec::{CecConfig, CecVersion, DeviceType};
-pub use sys::{monotonic_now, wait_readable};
+pub use sys::{monotonic_now, slept, wait_readable};
 
 use cec::adapter::{self, CecPort, Readiness};
 use evdev::{Keyboard, Skip};
@@ -237,6 +237,22 @@ impl Input {
         if let Some(port) = self.cec.as_mut() {
             port.set_deck(info, &mut self.queue);
         }
+    }
+
+    /// The box slept: what CEC knew of the TV is forgotten and the logical address claimed anew
+    /// ([`CecPort::woke`]).
+    pub fn woke(&mut self) {
+        if let Some(port) = self.cec.as_mut() {
+            port.woke(monotonic_now(), &mut self.queue);
+        }
+        self.arm_timer();
+    }
+
+    /// Asks the TV whether it is on (Give Device Power Status): its answer comes as
+    /// `Event::TvOn` or `Event::TvStandby` when that is news. False when it couldn't be asked
+    /// (no adapter, no address yet).
+    pub fn ask_tv_power(&mut self) -> bool {
+        self.cec.as_mut().is_some_and(CecPort::ask_tv_power)
     }
 
     /// Whether keys are named in the log ([`InputConfig::key_names`]): a caller logging an

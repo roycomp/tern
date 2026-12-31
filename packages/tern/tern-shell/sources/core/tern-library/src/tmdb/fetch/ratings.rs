@@ -7,7 +7,8 @@
 //! - **Which titles:** the matched ones with a file there whose ratings were never fetched
 //!   (newly matched first) or are due again (`store::ratings::RATINGS_REFRESH`), by kind, in
 //!   batches of at most [`crate::mdblist::BATCH`]. A title MDBList has nothing for is kept with
-//!   no score, so it isn't asked again before it is due.
+//!   no score, so it isn't asked again before it is due. At the round's end, and right after
+//!   a new arrival's match and pictures ([`Fetcher::ratings_of_new`]).
 //! - **A batch refused** (a `4xx` other than `401` and `429`, or an answer that can't be
 //!   read): the titles asked one by one instead, at most [`SINGLES`] in a step, for the rest of
 //!   the thread's life (or until the key changes). Asked alone, a title is kept with no score
@@ -363,15 +364,49 @@ impl Fetcher<'_> {
             if ids.is_empty() {
                 continue;
             }
-            let Some(got) = self.rate(kind, &ids, true, ctl)? else {
-                return Ok(false);
-            };
-            let now = ctl.wall();
-            self.store_ratings(kind, &got, now)?;
-            ctl.tell(self.lib, News::Ratings { kind });
-            return Ok(true);
+            return self.rate_and_store(kind, &ids, ctl);
         }
         Ok(false)
+    }
+
+    /// The ratings of `ids` asked, stored and told; false: MDBList can't be asked now.
+    fn rate_and_store(
+        &mut self,
+        kind: TitleKind,
+        ids: &[i64],
+        ctl: &mut dyn Control,
+    ) -> Step<bool> {
+        let Some(got) = self.rate(kind, ids, true, ctl)? else {
+            return Ok(false);
+        };
+        let now = ctl.wall();
+        self.store_ratings(kind, &got, now)?;
+        ctl.tell(self.lib, News::Ratings { kind });
+        Ok(true)
+    }
+
+    /// The ratings of `tmdb`, a title just matched, if they are due, not left for the
+    /// round's end: with the others of its kind due, in the one request (alone where batches
+    /// are refused).
+    pub(super) fn ratings_of_new(
+        &mut self,
+        kind: TitleKind,
+        tmdb: i64,
+        ctl: &mut dyn Control,
+    ) -> Step<()> {
+        let now = ctl.wall();
+        if !self.mdb.usable(now) {
+            return Ok(());
+        }
+        let mut ids = self.lib.ratings_due(kind, now, BATCH)?;
+        if !ids.contains(&tmdb) {
+            return Ok(());
+        }
+        if self.mdb.batch_refused {
+            ids = vec![tmdb];
+        }
+        self.rate_and_store(kind, &ids, ctl)?;
+        Ok(())
     }
 
     pub(super) fn store_ratings(

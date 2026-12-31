@@ -114,15 +114,7 @@ fn what_is_near_is_the_focused_title_then_the_row_the_way_the_focus_travels() {
 }
 
 #[test]
-fn nothing_is_near_off_the_rows_under_a_screen_or_while_a_file_plays() {
-    // on the bar and on the hero: the next hero is the layout's own to ask ahead
-    let mut r = Rig::new();
-    r.rest();
-    assert!(near(&r, Travel::Right).is_empty());
-    r.key(Key::Down);
-    r.rest();
-    assert!(matches!(r.front.home.focus, Focus::Hero(_)));
-    assert!(near(&r, Travel::Down).is_empty());
+fn nothing_is_near_on_explore_under_a_screen_or_while_a_file_plays() {
     // Explore's titles are not the library's: none of their pictures before they show
     let mut r = Rig::new();
     r.rest();
@@ -151,6 +143,115 @@ fn nothing_is_near_off_the_rows_under_a_screen_or_while_a_file_plays() {
     assert!(near(&r, Travel::Right).is_empty());
     assert!(r.front.near.is_empty());
     assert!(!r.front.pictures.has_ahead_uploads());
+}
+
+#[test]
+fn on_the_bar_the_other_tab_s_hero_is_near_and_on_the_hero_the_row_below() {
+    // on Movies' icon: TV's hero, a key away (its backdrop and logo; no tile of it)
+    let mut r = Rig::new();
+    r.rest();
+    assert!(matches!(r.front.home.focus, Focus::Bar(_)));
+    let hero = |r: &Rig, k: usize| {
+        (
+            r.front.home.content[k].hero.expect("a hero"),
+            NearAs::Focused,
+        )
+    };
+    assert_eq!(near(&r, Travel::Right), [hero(&r, 1)]);
+    r.key(Key::Right);
+    r.rest();
+    assert_eq!(r.front.home.tab, crate::home::Tab::Tv);
+    assert_eq!(near(&r, Travel::Right), [hero(&r, 0)]);
+    r.key(Key::Left);
+    r.rest();
+    // on the hero: the tile Down lands on, then those along its row
+    r.key(Key::Down);
+    r.rest();
+    assert!(matches!(r.front.home.focus, Focus::Hero(_)));
+    let n = near(&r, Travel::Down);
+    r.key(Key::Down);
+    let Focus::Row { row: 0, col } = r.front.home.focus else {
+        panic!("the first row");
+    };
+    assert_eq!(n[0], at(&r, 0, col));
+    assert_eq!(n[1], at(&r, 0, col + 1));
+    // Movies has no other row in the fake: the same titles as on the tile itself
+    let ids = |n: Vec<(ItemId, NearAs)>| n.into_iter().map(|(i, _)| i).collect::<Vec<_>>();
+    assert_eq!(ids(n), ids(near(&r, Travel::Down)));
+    // on Top rated's chooser: its tile, as the row had it last
+    let mut top = r.front.home.content[0].rows[0].clone();
+    top.which = LibRow::TopRated(crate::library::DEFAULT_TOP);
+    top.lead = 0;
+    top.col = 3;
+    r.front.home.content[0].rows.truncate(1);
+    r.front.home.content[0].rows.push(top);
+    r.front.home.focus = Focus::Window;
+    assert_eq!(near(&r, Travel::Down)[0], at(&r, 1, 3));
+}
+
+#[test]
+fn on_a_full_list_the_focused_title_s_screen_and_the_next_rows_posters_are_near() {
+    use crate::all::COLUMNS;
+    use crate::home::Item;
+    let mut r = Rig::new();
+    r.rest();
+    r.front.home.focus = Focus::Bar(Item::Movies);
+    r.key(Key::Select);
+    r.rest();
+    let films = crate::testing::films(900, 5 * COLUMNS);
+    let all = r.front.home.all.as_mut().expect("the full list");
+    assert!(all.chooser.is_none());
+    all.items = films.clone();
+    all.focus = 2 * COLUMNS + 3;
+    let posters = |rows: [usize; 2]| {
+        let tiles = rows
+            .into_iter()
+            .flat_map(|w| &films[w * COLUMNS..(w + 1) * COLUMNS]);
+        let mut out = vec![(films[2 * COLUMNS + 3].id, NearAs::Focused)];
+        out.extend(tiles.map(|i| (i.id, NearAs::Poster)));
+        out
+    };
+    // down, before a key and along the row too; up once it moved up
+    for way in [Travel::Down, Travel::Right, Travel::Left, Travel::None] {
+        assert_eq!(near(&r, way), posters([3, 4]));
+    }
+    assert_eq!(near(&r, Travel::Up), posters([1, 0]));
+    // the list's ends
+    let all = r.front.home.all.as_mut().expect("the full list");
+    all.focus = 5 * COLUMNS - 1;
+    assert_eq!(near(&r, Travel::Down).len(), 1);
+    // on the chooser: nothing
+    let all = r.front.home.all.as_mut().expect("the full list");
+    all.chooser = Some(tern_api::library::Sort::Title);
+    assert!(near(&r, Travel::Down).is_empty());
+}
+
+#[test]
+fn a_film_opened_from_the_full_list_has_its_pictures_there() {
+    use crate::home::Item;
+    let mut r = Rig::new();
+    r.rest();
+    r.front.home.focus = Focus::Bar(Item::Movies);
+    r.key(Key::Select);
+    r.rest();
+    let all = r.front.home.all.as_mut().expect("the full list");
+    let own = |i: &tern_api::library::Item| i.artwork.as_ref().and_then(|a| a.backdrop);
+    all.focus = (all.items.iter())
+        .position(|i| own(i).is_some())
+        .expect("a film with a backdrop");
+    let backdrop = own(&all.items[all.focus]).expect("a backdrop");
+    // a second and a half at rest on it, then OK: its screen's backdrop is whole at once
+    for _ in 0..90 {
+        r.frame();
+    }
+    let k = keys(&r, Travel::None);
+    assert_eq!(k[0].picture, backdrop);
+    assert!(r.front.pictures.texture(k[0]).is_some(), "uploaded ahead");
+    r.key(Key::Select);
+    r.frame();
+    assert!(r.front.home.detail.is_some(), "its screen");
+    let log = r.log.borrow();
+    assert!(drawn(log.scene.as_ref().expect("a frame")).contains(&k[0]));
 }
 
 #[test]

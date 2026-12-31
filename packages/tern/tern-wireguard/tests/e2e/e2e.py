@@ -225,6 +225,28 @@ def boot():
     box.go_on()
     connected(40)
 
+    section("a stop keeps the newest handshake's time, not only each quarter hour's")
+
+    def kept():
+        with open(KEPT) as f:
+            return max(json.load(f).values())
+
+    def shaken():
+        return int(sh("wg show tern-wg0 latest-handshakes", "box").split()[1])
+    wait("handshake kept", 10, lambda: os.path.exists(KEPT))
+    first = kept()
+    time.sleep(1)                               # a later second than the first's
+    box.server_down()
+    box.server_up()
+    # data with no answer to it: the box starts a new handshake
+    wait("a new handshake", 60, lambda: reaches(WEB) is not None and shaken() > first)
+    time.sleep(12)                              # the service looks every 10 s
+    check(kept() == first, "not written again so soon")
+    box.supervisor.stop_service()
+    check(kept() == shaken(), "written at the stop: %d %d" % (kept(), shaken()))
+    box.go_on()
+    connected(40)
+
     section("a clock behind the last handshake")
     with open(KEPT) as f:
         kept = json.load(f)
@@ -489,9 +511,11 @@ def storage():
     os.unlink("/storage/fill")
 
     section("/storage read-only")
+    box.stop_for_good()         # a running one would mend the mode before the remount
     os.chmod(CONFIG, 0o644)
     sh("mount -o remount,ro /storage")
-    restart(box)
+    box.new_log()
+    box.go_on()
     connected(40)
     wait("says it", 10, lambda: "could not keep the last handshake's time" in read(LOG))
     holds_on(box, "on a read-only disk")

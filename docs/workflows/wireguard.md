@@ -87,7 +87,12 @@ minutes old; nothing gets out in the meantime either way. When the tunnel's stat
   through it. No DNS query goes to the local network, the router included.
 - **The time:** the box asks NTP (`pool.ntp.org`) through the tunnel, and moves the clock by
   more than a minute only when two servers agree. A clock far behind (no power for weeks) is
-  first moved up to the last handshake's time, or the server would refuse.
+  first moved up to the last handshake's time, or the server would refuse. That time is kept on
+  the SD card at most every 5 minutes (and when the tunnel stops), so after a power cut with
+  the clock behind, the tunnel may take up to 5 minutes longer to come up: the server may have
+  seen a later time, which the clock has to pass.
+- **Sleep with the TV:** the tunnel's rules stay over a suspend, and after the wake it is
+  connected anew (the endpoint looked up, a new handshake, NTP).
 - **The time zone** is not looked up (it would be the server's country): the last one stays, or
   write yours to `/storage/.config/tern-timezone`.
 

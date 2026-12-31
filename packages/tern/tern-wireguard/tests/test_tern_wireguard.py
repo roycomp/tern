@@ -655,6 +655,119 @@ with tempfile.TemporaryDirectory() as d:
     check(look(), "a raised tunnel's first handshake is new whatever the clock says")
     m.link_present, m.run = real_present, real_run
 
+# --- the handshake's time on the card: seldom, and once more at the end ---
+real = {n: getattr(m, n) for n in ("link_present", "run", "keep_handshake", "take_down",
+                                   "something_to_undo", "CACHE")}
+written = []
+wg = {"when": int(time.time())}
+m.link_present = lambda: True
+m.run = lambda args, data=None: (0, "key\t%d\n" % wg["when"])
+m.keep_handshake = lambda k, when: written.append(when)
+check(m.RECORD_EVERY == 300, "every five minutes")
+service = m.Service()
+service.config, service.raised = parse(GOOD), True
+
+
+def handshake(later):
+    wg["when"] += later
+    service.handshake_read = None
+    service.watch_handshake()
+
+
+handshake(0)
+first = wg["when"]
+check(written == [first], "the first at once")
+for _ in range(2):
+    handshake(120)
+    service.recorded -= 120
+check(written == [first] and service.unkept[1] == first + 240, "not every handshake")
+service.recorded -= 120
+handshake(120)
+check(written == [first, first + 360] and service.unkept is None, "after five minutes")
+handshake(120)
+service.keep()
+service.keep()
+check(written == [first, first + 360, first + 480], "at a stop, once")
+# a failed write is tried again at the stop
+m.keep_handshake = lambda k, when: (_ for _ in ()).throw(OSError(28, "full"))
+handshake(120)
+service.keep()
+check(service.unkept is not None, "still to be written")
+m.keep_handshake = lambda k, when: written.append(when)
+service.keep()
+check(written[-1] == first + 600 and service.unkept is None, "and then written")
+# switched off: written before the tunnel is taken down
+with tempfile.TemporaryDirectory() as d:
+    order = []
+    m.CACHE = d
+    m.keep_handshake = lambda k, when: order.append("kept")
+    m.take_down = lambda: order.append("down")
+    m.something_to_undo = lambda: True
+    real_config, m.CONFIG = m.CONFIG, os.path.join(d, "none.conf")
+    real_status, m.record_status = m.record_status, lambda **values: None
+    handshake(120)
+    check(service.step() is False and order == ["kept", "down"], order)
+    m.CONFIG, m.record_status = real_config, real_status
+
+for name, value in real.items():
+    setattr(m, name, value)
+
+# --- after a suspend: not connected until a new handshake, which is asked for ---
+real = {n: getattr(m, n) for n in ("link_present", "run", "keep_handshake", "slept",
+                                   "since_boot", "resolve_endpoint")}
+ran, clocks = [], {"asleep": 100.0, "boot": 5000.0}
+wg = {"when": int(time.time())}
+m.slept = lambda: clocks["asleep"]
+m.since_boot = lambda: clocks["boot"]
+m.link_present = lambda: True
+m.keep_handshake = lambda k, when: ran.append(("kept", when))
+m.run = lambda args, data=None: ran.append(tuple(args)) or (0, "key\t%d\n" % wg["when"])
+service = m.Service()
+service.config, service.raised = parse(GOOD), True
+service.address, service.network = "203.0.113.1", m.Network(gateways=[("192.0.2.1", "eth0")])
+service.looked_up = service.checked = time.monotonic()
+check(service.watch_handshake(), "connected")
+ran.clear()
+service.see_a_wake()
+check(not ran and service.fresh(), "no sleep, nothing done")
+clocks["asleep"] += 0.2
+service.see_a_wake()
+check(not ran and service.fresh(), "nor for the clocks' jitter")
+service.trying_since -= 1000
+service.ntp_due += 3600
+clocks["asleep"] += 3600
+clocks["boot"] += 3600
+service.see_a_wake()
+check([a[-2:] for a in ran] == [("persistent-keepalive", "0"),
+                                ("persistent-keepalive", str(service.config.keepalive))],
+      "a handshake asked for: %s" % ran)
+check(all(a[:3] == ("wg", "set", m.IFACE) for a in ran), ran)
+check(not service.fresh() and service.looked_up is None and service.checked is None
+      and time.monotonic() - service.trying_since < 1
+      and service.ntp_due <= time.monotonic(), "everything looked at anew")
+ran.clear()
+service.see_a_wake()
+check(not ran, "once for a sleep")
+# the old handshake doesn't pass for a new one
+service.handshake_read = None
+check(not service.watch_handshake(), "not connected on the old handshake")
+# the lookup is tried again soon, until it works
+answers = [None, "203.0.113.2"]
+m.resolve_endpoint = lambda host, network, query=None: answers.pop(0)
+service.connect()
+check(service.lookup_failed and service.lookup_soon, "no network yet")
+service.looked_up -= m.LOOKUP_RETRY
+service.connect()
+check(service.address == "203.0.113.2" and not service.lookup_soon, "found")
+# the new handshake: connected, and written, as more than RECORD_EVERY has passed
+ran.clear()
+wg["when"] += 3600
+service.handshake_read = None
+check(service.watch_handshake(), "connected again")
+check(("kept", wg["when"]) in ran, "written after a long sleep: %s" % ran)
+for name, value in real.items():
+    setattr(m, name, value)
+
 # --- the tunnel's addresses are single hosts ---
 done = []
 m.ip = lambda v, *args: (done.append(args) or (0, ""))

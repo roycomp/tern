@@ -126,6 +126,8 @@ pub(crate) struct Front {
     cfg: FrontConfig,
     /// Sends before the loop's current pass began.
     mark: u64,
+    /// When the box last woke from a sleep, on the link's clock ([`Front::woke`]).
+    woke: Duration,
 }
 
 impl Front {
@@ -155,6 +157,7 @@ impl Front {
             thread: Some(thread),
             cfg,
             mark: 0,
+            woke: Duration::ZERO,
         })
     }
 
@@ -171,6 +174,13 @@ impl Front {
         self.mark = self.link.sent();
     }
 
+    /// The box slept: an event sent before that counts as unread from now on. The clock stands
+    /// still in a sleep, but it runs while the kernel stops the program and the devices and
+    /// starts them again.
+    pub(crate) fn woke(&mut self) {
+        self.woke = self.link.now();
+    }
+
     /// Whether the UI is still there ([`Health`]).
     pub(crate) fn health(&self) -> Health {
         if let Some(how) = *self.done.lock() {
@@ -181,7 +191,7 @@ impl Front {
         }
         match self.link.unread_since(self.mark) {
             Some(at) => {
-                let unread = self.link.now().saturating_sub(at);
+                let unread = self.link.now().saturating_sub(at.max(self.woke));
                 if unread >= self.cfg.hang_after {
                     Health::Unread(unread)
                 } else {
@@ -196,7 +206,7 @@ impl Front {
     /// waits; none otherwise (nothing to wake for).
     pub(crate) fn deadline(&self) -> Option<Duration> {
         let at = self.link.unread_since(self.mark)?;
-        Some((at + self.cfg.hang_after).saturating_sub(self.link.now()))
+        Some((at.max(self.woke) + self.cfg.hang_after).saturating_sub(self.link.now()))
     }
 
     /// Asks the UI to stop and waits for its thread to end, [`FrontConfig::stop_within`] at

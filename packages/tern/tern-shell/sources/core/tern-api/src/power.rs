@@ -3,8 +3,7 @@
 
 //! The box's power: a UI asks the core to reboot the box or shut it down
 //! ([`PowerRequest`]), and the core answers once ([`PowerEvent`]). The core does either only
-//! on a UI's request, never by a policy of its own or as a side effect of anything else. No
-//! suspend yet.
+//! on a UI's request, never by a policy of its own or as a side effect of anything else.
 //!
 //! # What the core does
 //!
@@ -19,6 +18,17 @@
 //!   ([`PowerRefusal`]); nothing more happens then, and the UI may ask again.
 //! - **One at a time:** once one is asked, every later one is refused
 //!   [`PowerRefusal::Busy`] until it is refused (after an `Accepted`, for good).
+//!
+//! # Sleep
+//!
+//! The box also sleeps (suspend to memory) with the TV, by the core's own policy and the
+//! setting `power.suspend_with_cec` ([`crate::settings`]): some seconds after
+//! [`crate::tv::TvEvent::Standby`], unless something holds it back (a file, an update being
+//! copied, the phone's setup page). A UI asks for nothing and is told nothing beforehand: the
+//! program stands still and goes on where it was. After the wake the core sends
+//! [`crate::plane::PlaneEvent::Redraw`]: the wall clock has gone on, and with it perhaps the
+//! day; [`crate::tv::TvEvent::On`] comes once the TV says it is on. The core's clock
+//! ([`crate::ui::Core::now`]) stood still.
 
 /// What a UI asks of the box's power.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

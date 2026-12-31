@@ -208,6 +208,28 @@ impl Follower {
         }
     }
 
+    /// The box slept. What the TV did meanwhile isn't known: its power is asked anew
+    /// ([`Follower::ask_tv_power`]), its next Standby is no repeat of one before the sleep (the
+    /// clock stood still), and the box answers Request Active Source only once selected again,
+    /// as after a long loss of its address. A key held then is let go.
+    pub fn woke(&mut self) -> Output {
+        self.tv = TvPower::Unknown;
+        self.last_standby = None;
+        self.confirmed = false;
+        self.gone_at = None;
+        Output {
+            frames: Vec::new(),
+            events: self.keys.release(),
+        }
+    }
+
+    /// The question to the TV whether it is on; none while the box has no address to ask from.
+    /// The answer (Report Power Status) is taken in [`Follower::receive`].
+    pub fn ask_tv_power(&self) -> Option<Frame> {
+        self.la
+            .map(|la| msg::give_device_power_status(la, msg::LA_TV))
+    }
+
     /// One received message.
     pub fn receive(&mut self, frame: &Frame, now: Duration) -> Output {
         let mut out = self.expire(now);
@@ -289,7 +311,11 @@ impl Follower {
                 if from_tv && let Some(&status) = ops.first() {
                     match status {
                         msg::POWER_STATUS_ON | msg::POWER_STATUS_TO_ON => self.tv_on(&mut out),
-                        msg::POWER_STATUS_STANDBY | msg::POWER_STATUS_TO_STANDBY => {
+                        // an answer that says what is known already is no news (the box may
+                        // ask more than once)
+                        msg::POWER_STATUS_STANDBY | msg::POWER_STATUS_TO_STANDBY
+                            if self.tv != TvPower::Standby =>
+                        {
                             self.standby(true, now, &mut out)
                         }
                         _ => {}

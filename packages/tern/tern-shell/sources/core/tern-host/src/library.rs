@@ -33,6 +33,10 @@
 //! - `library-pictures` ([`pictures`]): a UI's `Picture` requests from a bounded queue
 //!   ([`PICTURE_JOBS`]), read from the box's picture cache ([`PICTURES_PATH`]) and decoded.
 //!
+//! And one that only reads ([`warm`]): `library-warm`, the kept pictures of the titles there
+//! into the kernel's memory, at the start and after each file played, so that
+//! `library-pictures` seldom waits on the card.
+//!
 //! The lengths of a film's versions are read on `library-tmdb` too, after each of its rounds,
 //! by the file's probe ([`runtimes`]), never while a file plays; after them, once a week,
 //! IntroDB's data is fetched (ADR-0022, [`fetcher`]), which the worker looks an episode up in
@@ -80,10 +84,12 @@ mod runtimes;
 mod scanner;
 mod search;
 pub(crate) mod told;
+mod warm;
 mod worker;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -203,6 +209,10 @@ pub(crate) struct LibraryConfig {
     /// A file's probe (`tern_media::probe::probe`), and how long a UI waits for it.
     pub(crate) probe: probe::ProbeFn,
     pub(crate) probe_within: Duration,
+    /// How long nothing has played before the pictures are read ahead again
+    /// ([`warm::SETTLE`]), and the memory available, which bounds them.
+    pub(crate) warm_settle: Duration,
+    pub(crate) available: warm::Available,
     /// TMDB is searched this long after the last `Search` (`SEARCH_WAIT`).
     pub(crate) search_wait: Duration,
     /// TMDB unreachable to a search: not asked again for this long ([`search::SEARCH_RETRY`]).
@@ -244,6 +254,8 @@ impl LibraryConfig {
             decoder: Arc::new(tern_library::pictures::box_decoder),
             probe: Arc::new(tern_media::probe::probe),
             probe_within: tern_api::library::PROBE_WITHIN,
+            warm_settle: warm::SETTLE,
+            available: Arc::new(warm::available),
             search_wait: tern_api::library::SEARCH_WAIT,
             search_retry: search::SEARCH_RETRY,
             zone: region::ZoneFiles::on_the_box(),
@@ -459,6 +471,9 @@ pub(crate) struct LibraryHost {
     teller: Option<JoinHandle<()>>,
     fetcher: Option<JoinHandle<()>>,
     decoder: Option<JoinHandle<()>>,
+    /// The pictures asked for and not answered yet: the read ahead steps back for them.
+    waiting: Arc<AtomicUsize>,
+    warmer: Option<JoinHandle<()>>,
     searcher: Option<JoinHandle<()>>,
     arrer: Option<JoinHandle<()>>,
     prober: Option<probe::Prober>,
@@ -480,6 +495,7 @@ impl LibraryHost {
         let (ready_tx, ready_rx) = mpsc::channel::<bool>();
         let (fetch_ready_tx, fetch_ready_rx) = mpsc::channel::<bool>();
         let (pictures_ready_tx, pictures_ready_rx) = mpsc::channel::<bool>();
+        let (warm_ready_tx, warm_ready_rx) = mpsc::channel::<bool>();
         let (search_ready_tx, search_ready_rx) = mpsc::channel::<bool>();
         let (told_ready_tx, told_ready_rx) = mpsc::channel::<bool>();
         let (arr_ready_tx, arr_ready_rx) = mpsc::channel::<bool>();
@@ -506,6 +522,7 @@ impl LibraryHost {
                     ready_tx,
                     fetch_ready_tx,
                     pictures_ready_tx,
+                    warm_ready_tx,
                     search_ready_tx,
                     arr_ready_tx,
                     told_ready_tx,
@@ -521,6 +538,8 @@ impl LibraryHost {
             teller: None,
             fetcher: None,
             decoder: None,
+            waiting: Arc::default(),
+            warmer: None,
             searcher: None,
             arrer: None,
             prober: Some(prober),
@@ -574,14 +593,27 @@ impl LibraryHost {
         })?);
         let p = pictures::PictureThread {
             path: cfg.path.clone(),
-            cache,
+            cache: cache.clone(),
             decoder: (cfg.decoder)(),
             wall: cfg.wall.clone(),
             notify: notify.clone(),
             fetch: fetch.clone(),
+            waiting: host.waiting.clone(),
         };
         host.decoder = Some(threads::spawn("library-pictures", move || {
             p.run(pictures_rx, pictures_ready_rx)
+        })?);
+        let ahead = warm::WarmThread {
+            path: cfg.path.clone(),
+            cache,
+            shared: shared.clone(),
+            waiting: host.waiting.clone(),
+            available: cfg.available.clone(),
+            settle: cfg.warm_settle,
+            said: warm::journal(),
+        };
+        host.warmer = Some(threads::spawn("library-warm", move || {
+            ahead.run(warm_ready_rx)
         })?);
         let q = search::SearchThread {
             path: cfg.path.clone(),
@@ -688,9 +720,13 @@ impl LibraryHost {
                 max_width,
                 max_height,
             };
-            return tx.try_send(job).map_err(|e| match e {
-                TrySendError::Full(_) => LibraryError::Busy,
-                TrySendError::Disconnected(_) => LibraryError::NoLibrary,
+            self.waiting.fetch_add(1, Ordering::Relaxed);
+            return tx.try_send(job).map_err(|e| {
+                self.waiting.fetch_sub(1, Ordering::Relaxed);
+                match e {
+                    TrySendError::Full(_) => LibraryError::Busy,
+                    TrySendError::Disconnected(_) => LibraryError::NoLibrary,
+                }
             });
         }
         if let LibraryRequest::Search { id, query } = r {
@@ -771,6 +807,14 @@ impl LibraryHost {
         });
     }
 
+    /// The box slept and its shares list again: every place scanned now, and what waits for the
+    /// network (TMDB, the ratings) asked at once. The waits of both are on a clock that stood
+    /// still. (Radarr's and Sonarr's histories: `arr` sees a sleep by itself.)
+    pub(crate) fn woke(&self) {
+        self.scan();
+        self.fetch.network_up();
+    }
+
     /// Whether a file plays: the scanner steps back while one does.
     pub(crate) fn playing(&self, playing: bool) {
         if self.shared.lock().playing != playing {
@@ -816,6 +860,10 @@ impl Drop for LibraryHost {
         // its jobs' end gone with the worker: between two jobs, or in a probe (left)
         if let Some(mut p) = self.prober.take() {
             p.stop(SCANNER_PATIENCE);
+        }
+        // between two reads, or in one of the card's: left at once
+        if let Some(t) = self.warmer.take() {
+            warm::leave(t);
         }
     }
 }

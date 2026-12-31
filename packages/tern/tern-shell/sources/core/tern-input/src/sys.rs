@@ -535,12 +535,23 @@ fn timespec(d: Duration) -> libc::timespec {
 
 /// The monotonic clock (CLOCK_MONOTONIC, the clock of CEC timestamps and of the timer).
 pub fn monotonic_now() -> Duration {
+    clock(libc::CLOCK_MONOTONIC)
+}
+
+/// How long the box has been suspended since its start: CLOCK_BOOTTIME, which goes on through a
+/// sleep, less CLOCK_MONOTONIC, which stands still. Grown, the box slept.
+pub fn slept() -> Duration {
+    let monotonic = clock(libc::CLOCK_MONOTONIC);
+    clock(libc::CLOCK_BOOTTIME).saturating_sub(monotonic)
+}
+
+fn clock(id: libc::clockid_t) -> Duration {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: `ts` is a live timespec the kernel writes; CLOCK_MONOTONIC always exists.
-    let ret = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    // SAFETY: `ts` is a live timespec the kernel writes; an unknown clock is an error it returns.
+    let ret = unsafe { libc::clock_gettime(id, &mut ts) };
     if ret != 0 {
         return Duration::ZERO;
     }
@@ -675,6 +686,8 @@ mod tests {
     fn the_clock_moves_forward() {
         let a = monotonic_now();
         let b = monotonic_now();
+        // however long this machine has slept, not in between
+        assert!(slept().abs_diff(slept()) < Duration::from_millis(100));
         assert!(b >= a);
         assert!(a > Duration::ZERO);
     }

@@ -485,7 +485,7 @@ fn recognised(rel: &[u8], kind: PlaceKind, hint: Option<&Hint>) -> recognise::Re
 }
 
 /// `id` recognised from `rel` with `hint`'s ids (kept for it), else those kept for it.
-fn put_hinted(
+pub(crate) fn put_hinted(
     lib: &mut Library,
     id: FileId,
     rel: &[u8],

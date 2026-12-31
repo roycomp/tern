@@ -60,6 +60,8 @@ pub(crate) fn tier(name: &str) -> Option<libc::c_int> {
         // an instance's calls; the settings' file
         "library-hook" | "settings-saver" => Some(UNSEEN),
         "library-scan" | "library-told" | "library-ffprobe" => Some(LOWEST),
+        // the pictures read ahead into memory
+        "library-warm" => Some(LOWEST),
         // a search the user waits for, but always while a film plays: behind all of it
         "subtitles-online" => Some(LOWEST),
         _ => {
@@ -114,7 +116,7 @@ mod tests {
     use crate::threads;
 
     /// Every thread's priority, as the module's comment gives it.
-    const THREADS: [(&str, libc::c_int); 22] = [
+    const THREADS: [(&str, libc::c_int); 23] = [
         ("ui", 0),
         ("screen", 0),
         ("player-events", 0),
@@ -136,6 +138,7 @@ mod tests {
         ("library-scan", 19),
         ("library-told", 19),
         ("library-ffprobe", 19),
+        ("library-warm", 19),
         ("subtitles-online", 19),
     ];
 

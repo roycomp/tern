@@ -67,8 +67,9 @@ pub enum PlaneEvent {
     Ready,
     /// What the plane shows may be stale: the output changed (its mode, the plane refitted to
     /// it, or its curve: [`Plane::info`]), or the player's state changed, and a frame given
-    /// while it drove the commits may not have gone out. Draw what should show again, an
-    /// unchanged frame too.
+    /// while it drove the commits may not have gone out; or the box slept, and the time and the
+    /// day moved on with the program standing still ([`crate::power`], "Sleep"). Draw what
+    /// should show again, an unchanged frame too.
     Redraw,
 }
 

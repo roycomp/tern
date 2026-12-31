@@ -1185,3 +1185,21 @@ Added while it was under way: "also in the tv home view, move the SNNENN tag to 
 underneath the poster instead of on it. also, for all hero views, when a title is clicked and
 the hero view slides down into focus, show the full summary. leave the truncated one in the
 normal hero view though."
+
+"Yes" (2026-12-31: build from `main` and update the Pi, of `2396916`).
+
+"check for sd card errors now. posters arent loading up for some movies. or at least not for some time" (2026-12-31, on `2396916`).
+
+"is there anything in tern, our code, which could be causing these issues? or wearing the sd card down more than necessary? i am using one of these sd cards" (2026-12-31, with a picture of the card).
+
+## 2026-12-31 — Artwork and details there before a title is focused; suspend with the TV
+
+"yes, lets load posters opportunistically into memory, but also prefetch the main chosen poster and backdrop for all the media
+in our local library in the background. every title should have its one poster and one backdrop downloaded before they are ever
+highlighted. same with its description and ratings and clearlogo. tern should pre-download everything needed to display when a
+movie is focussed/highlighted before it gets focussed. check that this is the case. after that, implement "suspend to memory"
+the pi5 has had this added in a recent update, I enabled it on my pi already. tern should suspend whenever the tv is powered
+off and sends a cec signal to tern to state so. tern should then wake through cec too. i believe it should be a very simple
+change as the command is simply `systemctl suspend`. to wake, im not sure, but hopefully also simple. add a setting to
+enable/disable 'suspend with cec'. default on."
+(The yes: also fewer saves of the tunnel's handshake, and one film's wrong match put right; the box not updated yet.)

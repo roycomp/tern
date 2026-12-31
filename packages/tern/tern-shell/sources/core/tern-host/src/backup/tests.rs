@@ -8,7 +8,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicI64, AtomicU32};
 
 use tern_api::backup::BackupId;
 use tern_library::store::State;
@@ -46,6 +46,8 @@ struct Loop {
     told: Mutex<Vec<BackupEvent>>,
     /// Ends the program at the settings' restore instead of answering it.
     ends: AtomicBool,
+    /// The looks asked for that are over.
+    looked: AtomicU32,
 }
 
 struct Rig {
@@ -142,12 +144,16 @@ impl Rig {
             sources: Mutex::new(sources),
             told: Mutex::default(),
             ends: AtomicBool::new(false),
+            looked: AtomicU32::new(0),
         });
         let clock = Arc::new(AtomicI64::new(NOW));
         let stop = Arc::new(AtomicBool::new(false));
         let (told, ended) = (looped.clone(), stop.clone());
         let post: Post = Arc::new(move |note| match note {
             BackupNote::Event(e) => told.told.lock().expect("told").push(e),
+            BackupNote::Looked => {
+                told.looked.fetch_add(1, Ordering::SeqCst);
+            }
             BackupNote::Call { call, reply } => {
                 let answer = match call {
                     Call::Settings => Reply::Settings(told.settings.lock().expect("set").clone()),
@@ -743,6 +749,37 @@ fn a_box_with_nothing_of_a_part_says_so() {
     r.look();
     let states: Vec<PartState> = r.list().kept[0].parts.iter().map(|p| p.1).collect();
     assert_eq!(states[1..4], [PartState::Empty; 3]);
+}
+
+/// Before the box sleeps: one that is due is there once the look is said to be over, and the
+/// next look makes no second one.
+#[test]
+fn a_look_asked_for_makes_the_one_that_is_due_at_once() {
+    let Some(mut r) = Rig::new(line!()) else {
+        return;
+    };
+    let looped = r.looped.clone();
+    let b = Backups::start(
+        BackupsConfig {
+            first_look: Duration::from_secs(3600),
+            ..r.keeper.cfg
+        },
+        r.keeper.library.take(),
+        None,
+        r.keeper.post.clone(),
+    )
+    .expect("a thread");
+    let made = || std::fs::read_dir(&r.dir).map_or(0, Iterator::count);
+    assert_eq!(made(), 0);
+    for looks in 1..=2 {
+        assert!(b.look_now());
+        let end = Instant::now() + Duration::from_secs(10);
+        while looped.looked.load(Ordering::SeqCst) < looks {
+            assert!(Instant::now() < end, "an answer");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(made(), 1);
+    }
 }
 
 #[test]

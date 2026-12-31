@@ -150,7 +150,7 @@ fn a_view_lists_active_then_inactive() {
         .iter()
         .find(|r| r.label == "System")
         .expect("System");
-    assert!(system.value.starts_with("22 active · "), "{}", system.value);
+    assert!(system.value.starts_with("23 active · "), "{}", system.value);
     let player = sections
         .iter()
         .find(|r| r.label == "Player")

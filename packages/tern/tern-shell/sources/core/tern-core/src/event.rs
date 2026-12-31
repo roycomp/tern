@@ -34,8 +34,8 @@ impl Event {
     }
 
     /// True for anything the user did on purpose (a key that isn't a power key), which keeps
-    /// the box awake during the settle delay before a sleep with the TV (the box doesn't sleep
-    /// yet: docs/considerations.md, "Sleep with the TV").
+    /// the box awake in the seconds before a sleep with the TV
+    /// (docs/decisions/0024-suspend-with-the-tv.md).
     pub fn is_user_activity(&self) -> bool {
         matches!(self, Event::Key { key, state } if state.is_down() && !key.is_power())
     }

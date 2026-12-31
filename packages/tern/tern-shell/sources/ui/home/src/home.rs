@@ -233,12 +233,17 @@ pub enum NearAs {
     /// A tile of a row whose tiles take this many columns, a key or two away: its tile's
     /// picture as it scrolls in, and the hero's once the focus rests on it.
     Tile(usize),
+    /// A tile of the full list, a row or two away: its poster alone, as it scrolls in.
+    Poster,
 }
 
 /// The tiles beyond the focused one that are prepared the way the focus travels, and
 /// behind it.
 const NEAR_ON: usize = 3;
 const NEAR_BACK: usize = 1;
+/// The rows of the full list beyond the focused one whose posters are prepared, the way the
+/// focus travels: the next one shows in part already, the one after comes in with a key.
+const NEAR_ROWS: usize = 2;
 
 /// The hero's Play button's words.
 pub const PLAY: &str = "Play";
@@ -890,6 +895,33 @@ impl Cmd {
             | Cmd::Pause
             | Cmd::Stop
             | Cmd::Other => false,
+        }
+    }
+}
+
+/// The full list's titles near its focused one ([`Home::near`]): that one, then the posters of
+/// the next [`NEAR_ROWS`] rows the way the focus travels (down, before it moved up).
+fn near_in_grid(
+    items: &[lib::Item],
+    focus: usize,
+    travel: Travel,
+    visit: &mut dyn FnMut(&lib::Item, NearAs),
+) {
+    let columns = crate::all::COLUMNS;
+    if let Some(i) = items.get(focus) {
+        visit(i, NearAs::Focused);
+    }
+    let row = focus / columns;
+    for d in 1..=NEAR_ROWS {
+        let to = match travel {
+            Travel::Up => row.checked_sub(d),
+            Travel::Down | Travel::Left | Travel::Right | Travel::None => row.checked_add(d),
+        };
+        let Some(first) = to.map(|r| r * columns) else {
+            return;
+        };
+        for i in items.iter().skip(first).take(columns) {
+            visit(i, NearAs::Poster);
         }
     }
 }
@@ -1961,10 +1993,13 @@ impl Home {
     /// after [`HERO_FOLLOWS_AFTER`]), then the titles along the row, those the way the
     /// focus travels first ([`NEAR_ON`] of them, [`NEAR_BACK`] behind), then the tile the
     /// focus would land on in the row below and in the one above (the way it travels
-    /// first). Nothing of Explore's titles (they are not the library's: no picture of
-    /// theirs is fetched before it is shown), nothing under a menu, a list or a screen, and
-    /// nothing while a file plays. The next hero pick is asked by the layout itself, as
-    /// before.
+    /// first). On the hero, and on Top rated's window chooser, the tile Down lands on and
+    /// those along its row. On the bar, the hero of the other shelf, whose tab shows a key
+    /// away. On a full list, the focused title (its screen, a key away, is its hero) and the
+    /// posters of the next [`NEAR_ROWS`] rows the way the focus travels. Nothing of Explore's
+    /// titles (they are not the library's: no picture of theirs is fetched before it is
+    /// shown), nothing under a menu or a title's screen, and nothing while a file plays. The
+    /// next hero pick is asked by the layout itself, as before.
     pub fn near(&self, travel: Travel, visit: &mut dyn FnMut(&lib::Item, NearAs)) {
         if self.playing.is_some()
             || self.going_down.is_some()
@@ -1991,17 +2026,52 @@ impl Home {
                 right.chain(left).for_each(visit);
             }
         };
-        if self.all.is_some() || self.show.is_some() {
+        if self.show.is_some() {
             return;
         }
-        let (Some(c), Focus::Row { row, col }) = (self.shown(), self.focus) else {
+        if let Some(all) = &self.all {
+            // (on the chooser, what OK there lists isn't known)
+            if all.chooser.is_none() {
+                near_in_grid(&all.items, all.focus, travel, visit);
+            }
             return;
+        }
+        if let Focus::Bar(_) = self.focus {
+            let others = (0..self.content.len()).filter(|k| Some(*k) != self.tab.shelf());
+            for c in others.filter_map(|k| self.content.get(k)) {
+                let mut items = c.rows.iter().flat_map(|r| &r.items);
+                if let Some(i) = items.find(|i| Some(i.id) == c.hero) {
+                    visit(i, NearAs::Focused);
+                }
+            }
+            return;
+        }
+        let Some(c) = self.shown() else {
+            return;
+        };
+        // where the focus is, or the tile Down lands on (`Home::focus_first_row`,
+        // `Home::key_window`)
+        let (row, col, on) = match self.focus {
+            Focus::Row { row, col } => (row, col, true),
+            Focus::Hero(_) => (0, c.rows.first().map_or(0, |r| r.col), false),
+            Focus::Window => match self.top_row() {
+                Some(t) => (t, c.rows.get(t).map_or(0, |r| r.col), false),
+                None => return,
+            },
+            Focus::Bar(_) | Focus::Explore(_) | Focus::Search => return,
         };
         let Some(r) = c.rows.get(row) else {
             return;
         };
         if let Some(i) = r.items.get(col) {
-            visit(i, NearAs::Focused);
+            visit(
+                i,
+                if on {
+                    NearAs::Focused
+                } else {
+                    NearAs::Tile(r.span)
+                },
+            );
         }
         let in_row = |visit: &mut dyn FnMut(&lib::Item, NearAs)| {
             along(col, r.items.len(), &mut |c| {

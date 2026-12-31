@@ -93,16 +93,20 @@ packet only says which way its path back is looked up; nothing goes out by it.
 
 The clock. A server refuses a handshake whose timestamp is not later than the last one it
 accepted from this key, and a box that lost power can start weeks behind, with NTP behind
-the tunnel. So the time of the last handshake is kept (on the box's storage, rewritten at
-most once a minute; a handshake comes every two minutes or so), and before a tunnel is
-raised a clock that is behind it is moved to one second past it. It is never moved back,
-and never when it is already later. What follows:
+the tunnel. So the time of the last handshake is kept (on the box's storage, which is an SD
+card: written at the first handshake, then at most every RECORD_EVERY, 5 minutes, though a
+handshake comes every two minutes or so, and once more when the tunnel is taken down or the
+service stopped), and before a tunnel is raised a clock that is behind it is moved to one
+second past it. It is never moved back, and never when it is already later. What follows:
 
 - The kept time is a past, true time, so the moved clock is still behind the real one, and
   NTP through the tunnel moves it forward again: every later handshake is later still.
-- Should the kept time be up to a minute or two older than what the server saw (the rate
-  limit, a power cut), the first handshakes are refused; the kernel tries again every 5
-  seconds with the then time, so the tunnel is up once the clock has passed it.
+- After a power cut the kept time can be up to RECORD_EVERY older than what the server saw:
+  the first handshakes are refused; the kernel tries again every 5 seconds with the then
+  time, so the tunnel is up once the clock has passed it. The clock is not put further
+  ahead for want of an answer: the box can't tell "refused" from "no internet yet" (a router
+  that restarts with it is slower), and with a clock ahead of the real time the server would
+  refuse every handshake after NTP had set it right.
 - A time kept while the clock was ahead of the real one would leave the server refusing
   until the real time has passed it; this program can't know that, and `remove` and a new
   key are the way out.
@@ -114,6 +118,15 @@ is in the image but runs only after a network boot (ConditionPathExists=
 /dev/.kernel_ipconfig). ConnMan can still set the clock from a server it has by
 address, one the local network's DHCP names: both then agree as long as that server is
 right, and a wrong one and this program would take turns.
+
+A suspend to memory (the box sleeps with the TV, ADR-0024). The interface, the routes,
+the rules and the nftables table are the kernel's and stay as they are, so nothing opens at
+any moment. The wall clock only goes on over a sleep (the kernel adds the time slept to where
+it stood), so no handshake after a wake is refused for its time. The kernel drops the tunnel's keys
+going to sleep, and the monotonic clock stands still, so the last handshake would pass for fresh: a wake is seen by the two clocks
+drifting apart, and then the tunnel is not connected until a new handshake, the endpoint is
+looked up again, the handshake is asked for at once and NTP once connected. No hook or unit
+runs for it.
 
 What it costs while on: a look at the files every 2 seconds, which starts nothing; every
 10 seconds, and when a link, address, route or rule changes, `ip`, `nft` and `wg` are
@@ -175,7 +188,8 @@ FAILING_AFTER = 30     # not connected this long: state=failed (it goes on tryin
 LOOKUP_AGAIN = 30      # the endpoint looked up again this often while not connected
 LOOKUP_RETRY = 5       # and this soon while it has no address yet
 STATUS_STALE = 60      # a status file older than this: the service is stuck
-RECORD_EVERY = 60      # the last handshake's time written at most this often
+RECORD_EVERY = 300     # the last handshake's time written to the card at most this often
+WOKE = 1.0             # the box has slept when its two clocks drifted apart by this much
 NTP_AGAIN = 3600
 NTP_RETRY = 30
 NTP_BIG = 60           # a step larger than this needs two servers
@@ -1203,6 +1217,17 @@ def clock_target(now, last_handshake):
     return last_handshake + 1
 
 
+def since_boot():
+    """Seconds since the box started, its suspends included."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def slept():
+    """How long the box has been suspended since it started: that clock counts it, the
+    monotonic one stands still."""
+    return since_boot() - time.monotonic()
+
+
 def server_key(config):
     return digest((config.public_key + str(config.addresses[0])).encode())[:16]
 
@@ -1458,7 +1483,10 @@ class Service:
         self.handshake_at = None      # when it was, monotonic
         self.handshake_read = None    # when the kernel was last asked, monotonic
         self.unread = False           # that last time it gave no answer
-        self.recorded = None          # when a handshake's time was last written
+        self.recorded = None          # when a handshake's time was last written, since boot
+        self.unkept = None            # (the server's key, a time) still to be written
+        self.slept = slept()          # as seen last
+        self.lookup_soon = False      # after a wake, until the endpoint is looked up
         self.ntp_due = now
         self.ntp = None               # the thread asking the time
 
@@ -1486,6 +1514,8 @@ class Service:
             log("the config is not usable (%s); nothing changed" % reason)
         else:
             # an earlier config's tunnel goes at once
+            self.keep()
+            self.recorded = None
             if link_present():
                 ip(4, "link", "del", "dev", IFACE)
             self.config, self.raised, self.address = config, False, None
@@ -1527,7 +1557,8 @@ class Service:
         now = time.monotonic()
         config = self.config
         stale = self.handshake_at is None or now - self.handshake_at > FRESH
-        again = LOOKUP_RETRY if self.address is None else LOOKUP_AGAIN
+        again = LOOKUP_RETRY if self.address is None or self.lookup_soon \
+            else LOOKUP_AGAIN
         due = self.looked_up is None or (stale and now - self.looked_up >= again)
         if self.raised and not link_present():
             self.raised = False
@@ -1538,7 +1569,7 @@ class Service:
             found = resolve_endpoint(config.host, self.network)
             self.lookup_failed = found is None
             if found is not None:
-                self.address = found
+                self.address, self.lookup_soon = found, False
         if self.address is None:
             return
         if not self.raised:
@@ -1593,12 +1624,42 @@ class Service:
             if self.raised and not missed and age > 2 * FULL_EVERY:
                 age = 0.0
             self.handshake_at, self.handshake = now - age, when
-            last = self.recorded
-            if self.config and (last is None or now - last >= RECORD_EVERY):
-                key = server_key(self.config)
-                quietly("keep the last handshake's time", lambda: keep_handshake(key, when))
-                self.recorded = now
+            if self.config:
+                self.unkept = (server_key(self.config), when)
+                # counted with the time asleep, or a long sleep would leave the kept time
+                # far behind what the server has seen since
+                if self.recorded is None or since_boot() - self.recorded >= RECORD_EVERY:
+                    self.keep()
         return self.fresh()
+
+    def keep(self):
+        """Writes the last handshake's time, if one is waiting to be."""
+        if not self.unkept:
+            return
+        key, when = self.unkept
+        self.recorded = since_boot()
+        if quietly("keep the last handshake's time", lambda: keep_handshake(key, when)):
+            self.unkept = None
+
+    def see_a_wake(self):
+        """After a suspend the kernel has dropped the tunnel's keys, and the network and the
+        endpoint's address may be others than before (this file's docstring)."""
+        asleep = slept()
+        if asleep - self.slept < WOKE:
+            return
+        self.slept = asleep
+        log("awake again: connecting anew")
+        now = time.monotonic()
+        self.checked, self.looked_up, self.lookup_soon = None, None, True
+        self.trying_since, self.ntp_due = now, now
+        # the handshake's own time is kept: forgotten, the old one would be read as new
+        self.handshake_at, self.handshake_read = None, None
+        if self.raised and link_present():
+            # a keepalive set from none is sent at once, and without keys that starts a
+            # handshake, which the kernel repeats until the link is back
+            for seconds in ("0", str(self.config.keepalive)):
+                run(["wg", "set", IFACE, "peer", self.config.public_key,
+                     "persistent-keepalive", seconds])
 
     def ask_the_time(self):
         """In a thread of its own: names that don't resolve hold nothing else up."""
@@ -1609,12 +1670,14 @@ class Service:
         """One turn; False once switched off."""
         data, config = self.read_config()
         if not os.path.lexists(CONFIG) or not is_enabled(data, config):
+            self.keep()
             if something_to_undo():
                 take_down()
                 log("off")
             record_status(state="off")
             return False
         drop_stale_notes()
+        self.see_a_wake()
 
         if self.look_due():
             self.look()
@@ -1674,7 +1737,14 @@ def netlink():
 
 def cmd_run():
     import select
+    import signal
     service = Service()
+
+    def stop(*_):               # systemd's stop and shutdown: the clock's note first
+        service.keep()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
     events = netlink()
     while service.step():
         if events is None:

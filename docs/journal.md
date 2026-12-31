@@ -3939,3 +3939,59 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   port that held a number the log was searched for (`tern-host`).
 - To see on the Pi: `backup: made in N ms` about 5 minutes after the start, the modes, the
   WireGuard part there.
+
+## 2026-12-31 — `2396916` on the box
+
+- Installed at the user's word: gate 17 of 17, `tern-shell` up, WireGuard connected and the way
+  round it blocked, `/flash/SYSTEM` as built, the database at step 20 and sound.
+- The first backup came 5 minutes after the start: made in 116 ms, about 0.5 MB, all five parts,
+  the folder 0700 and the file 0600, the same in three reads from the card. No "Card stuck" by then.
+
+## 2026-12-31 — Posters late: the card's stalls (looked at only, nothing changed)
+
+- The user: posters of some films don't show, or only after some time. `Card stuck being
+  busy!` four times in the first 16 minutes of the start of 12:05 (12:06:03, 12:10:39,
+  12:19:52, 12:20:44); no I/O, ext4 or squashfs error, nothing "malformed".
+- Two of them hold posters up: the rows' `last_used` (set once a picture is read and
+  decoded) has nothing from 12:19:21 to 12:19:53 and from 12:20:12 to 12:20:44, with keys
+  pressed in both, then 3 and 10 pictures in the very second the card answers again.
+- So it is the read of the file that waits, in the one `library-pictures` thread: after a
+  start none is in the kernel's cache. The write of `last_used` comes after the read and
+  before the answer: it can hold a poster up too, but these times don't show it did.
+- All the kept pictures read whole in a few seconds (none slower than 12 ms) between stalls; that
+  read leaves them in the page cache until memory is needed or the next start.
+- Could be done in Tern: read the kept pictures into the page cache soon after a start,
+  and answer before writing `last_used`. Asked the user; not built.
+
+## 2026-12-31 — Does Tern cause the card's stalls, or wear it? (looked at only)
+
+- Written since the start of 12:05: 9 MB in 23 minutes, the most of it new artwork; at rest about 100 KB each time the
+  tunnel's last handshake is kept (every two minutes or so), else nothing in 50 s. `lifetime_write_kbytes`: a
+  small part of the card once, about half of it the updates' files. The journal (logs) is in memory. No wear.
+- The card: command queueing isn't used (no "Command Queue Engine enabled"), its own write cache is on. Errors counted:
+  timeouts only, no CRC or tuning error.
+  Power: 5.14 V, `throttled=0x0`. Average ext4 commit 10 ms between stalls.
+- So: nothing Tern writes explains a card busy for over 10 s. Not ruled out: the kernel and this model's write cache, or
+  the slot; a card of another make tells.
+- Could be trimmed: the handshake's time (a file and its flushes every two minutes), a picture's `last_used`, the flush of
+  each picture saved. Offered with the pictures read into memory after a start; not built.
+
+## 2026-12-31 — Artwork there before a title is highlighted; the box sleeps with the TV
+
+- Asked: every title's poster, backdrop, logo, description and ratings on the box before it is highlighted, and in memory;
+  suspend to memory with the TV, by a setting, on by default (ADR-0024).
+- Checked on a copy of the box's library: every film and show has all of them, but one extra TMDB has no picture of and one
+  film matched to an obscure namesake of the file name's year (its folder says a year later).
+- **Artwork:** `library-warm` reads the library's pictures into the kernel's cache after a start and after each file; pictures
+  are answered before anything is written, their use noted once a day; the library's own are evicted last, and fetched again by
+  themselves (they weren't after six months); up to 10 new titles get poster, backdrop, logo and ratings right after the match.
+  The UI readies the titles near from the hero, the bar and the full lists too; a hero asks for nothing but pictures.
+- **Wrong matches:** a file whose folder Radarr or Sonarr has under another id is matched anew by that id at the next reading of
+  its list; a namesake a year off wins by name only when ten times as popular.
+- **Suspend** (`tern-host/src/sleep.rs`): 10 s after the TV's standby unless held back; after a wake (the clocks, or the
+  kernel's count) CEC claimed anew, since vc4 comes back without its address, the TV asked, the shares waited for; asleep
+  again if the TV is off, at most three times in 30 minutes. `tern-sleep`: suspend to RAM only; Routing Change as a wake for
+  bootloaders of 2026-12-15. `tern-wireguard`: a new handshake after a wake; its time kept every 5 minutes, not every one. (15
+  with the clock stepped on was built and taken out: with the router slower than the box the clock would run ahead.)
+- 2,448 tests, clippy, fmt, target-check. **Nothing has run on the box.** First there: one sleep with a timed wake, the user
+  near (steps in the log); the journal's "sleep: awake again after …"; remote keys after it; the picture; the card.

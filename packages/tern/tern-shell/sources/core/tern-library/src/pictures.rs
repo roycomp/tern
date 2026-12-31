@@ -112,6 +112,31 @@ impl Cache {
         Ok(out)
     }
 
+    /// Reads the file `name` through (at most [`MAX_FILE`]) into `buf` again and again, only
+    /// for the kernel to have it in memory, asking `go_on` before each read; the bytes read,
+    /// none if told to stop.
+    pub fn read_through(
+        &self,
+        name: &str,
+        buf: &mut [u8],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Option<u64>> {
+        let mut file = tern_core::readonly::MediaFile::open(&self.path(name)?)?;
+        let mut done: u64 = 0;
+        while done < MAX_FILE as u64 {
+            if !go_on() {
+                return Ok(None);
+            }
+            match file.read(buf) {
+                Ok(0) => break,
+                Ok(n) => done += n as u64,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Some(done))
+    }
+
     /// The size of the file `name` and when it was written (s since the epoch): a regular
     /// file only.
     pub fn stat(&self, name: &str) -> io::Result<(u64, i64)> {
@@ -289,6 +314,20 @@ mod tests {
         c.save(&n, &[0xFF, 0xD8, 0xFF, 1]).expect("saved");
         assert_eq!(c.read(&n).ok(), Some(vec![0xFF, 0xD8, 0xFF, 1]));
         assert!(c.stat(&n).is_ok_and(|(size, at)| size == 4 && at > 0));
+        let mut buf = [0; 3];
+        let mut asked = 0;
+        let mut go = |most: u32| {
+            asked += 1;
+            asked <= most
+        };
+        let read = c.read_through(&n, &mut buf, &mut || go(9)).expect("read");
+        assert_eq!(read, Some(4), "in two reads, and the end");
+        assert_eq!(asked, 3);
+        assert!(matches!(
+            c.read_through(&n, &mut buf, &mut || false),
+            Ok(None)
+        ));
+        assert!(c.read_through("../../x", &mut buf, &mut || true).is_err());
         c.remove(&n).expect("removed");
         assert!(c.read(&n).is_err() && c.stat(&n).is_err());
         c.remove(&n).expect("gone: no error");

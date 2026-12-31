@@ -43,6 +43,7 @@ mod settings;
 mod setup;
 mod shell;
 mod signals;
+mod sleep;
 mod sources;
 mod ssh;
 #[cfg(test)]
@@ -111,7 +112,10 @@ fn load_settings(
     if zones.is_empty() {
         eprintln!("tern-shell: no time zones found in {}", timezone::ZONEINFO);
     }
-    let mut prefs = prefs.with_keys(keys).with_time_zones(zones);
+    let mut prefs = prefs
+        .with_keys(keys)
+        .with_time_zones(zones)
+        .with_suspend(sleep::can_suspend(std::path::Path::new("/sys/power")));
     // the time zone shown is the one the box goes by (its service's choice file)
     time_zone.follow_choice(&mut prefs);
     // the network wait shown is the one the box's unit goes by (its marker)
@@ -219,6 +223,7 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
     let roots = tern_core::browse::default_roots();
     let sources_cfg = sources::SourcesConfig::on_the_box();
     let folders = sources_cfg.clone();
+    let shares = sources_cfg.clone();
     let cfg = shell::ShellConfig {
         library: Some(library::LibraryConfig::on_the_box(
             roots.clone(),
@@ -237,6 +242,9 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         tv: session::TvPolicy::default(),
         front: front::FrontConfig::default(),
         power: Some(power::systemctl()),
+        sleep: Some(sleep::SleepConfig::on_the_box(Box::new(move || {
+            shares.folders().unwrap_or_default()
+        }))),
         backups: Some(backup::BackupsConfig::on_the_box(sources_cfg.clone())),
         time_zone: Some(time_zone),
         network_wait: Some(network_wait),

@@ -23,6 +23,8 @@
 //!   has** (its list compared): the rows dropped at once, not after `KEEP_MISSING`, only
 //!   where the place's root lists and the file's `stat` says it isn't there; anything else
 //!   is left to the scans. A title removed with its files kept changes nothing.
+//! - **A title matched by its name to another than the instance has its folder under** (its
+//!   list compared): matched anew by the instance's id (`tern_library::arr::rematch`).
 //!
 //! Nothing is written to a share: the folders are listed and the files `stat`ed through the
 //! scanner's read-only [`Source`]. The journal says what was done and how many rows, never a
@@ -35,9 +37,11 @@ use std::time::{Duration, Instant};
 
 use tern_library::arr::Service;
 use tern_library::arr::TitleList;
-use tern_library::arr::events::{ArrEvent, TitleRef};
+use tern_library::arr::events::{ArrEvent, ArrTitle, TitleRef};
 use tern_library::arr::paths::{self, Mapping};
+use tern_library::arr::rematch::{self, Named};
 use tern_library::scan::{self, Control, Hint, Source};
+use tern_library::store::meta::TitleKind;
 use tern_library::store::{FileAt, FileId, Library, PlaceId};
 
 /// Events waiting for the scanner at most (past it, one is lost: the scans cover it).
@@ -126,17 +130,20 @@ pub(crate) struct Done {
     pub(crate) scanned: usize,
     pub(crate) carried: usize,
     pub(crate) dropped: usize,
+    /// Rows to be matched anew by the instance's id.
+    pub(crate) rematched: usize,
 }
 
 impl Done {
     pub(crate) fn changed(&self) -> bool {
-        self.scanned + self.carried + self.dropped > 0
+        self.scanned + self.carried + self.dropped + self.rematched > 0
     }
 
     fn add(&mut self, o: Done) {
         self.scanned += o.scanned;
         self.carried += o.carried;
         self.dropped += o.dropped;
+        self.rematched += o.rematched;
     }
 }
 
@@ -500,7 +507,7 @@ impl Teller {
             Ok(Done {
                 carried: usize::from(carried),
                 dropped: usize::from(dropped),
-                scanned: 0,
+                ..Done::default()
             })
         });
         match done {
@@ -514,8 +521,10 @@ impl Teller {
 
     /// The instance's titles against the library's rows, root folder by root folder: the
     /// rows of a title it no longer has, or has without a file, dropped where known gone (at
-    /// most [`MAX_CHECKS`] looked at in all). Each root folder needs a mapping: learnt from
-    /// its titles' files (Radarr's) or folders (Sonarr's) when none has it.
+    /// most [`MAX_CHECKS`] looked at in all), and those matched to another title than the
+    /// instance has their folder under matched anew by its id. Each root folder needs a
+    /// mapping: learnt from its titles' files (Radarr's) or folders (Sonarr's) when none has
+    /// it.
     fn compare(
         &mut self,
         service: Service,
@@ -528,7 +537,13 @@ impl Teller {
         let name = service.name();
         let mut checks: Vec<FileAt> = Vec::new();
         let mut unmapped = 0;
-        let mut seen: HashSet<tern_library::store::FileId> = HashSet::new();
+        let mut seen: HashSet<FileId> = HashSet::new();
+        let mut named: HashMap<FileId, Named> = HashMap::new();
+        let folders: Vec<(Vec<&str>, &ArrTitle)> = list
+            .titles
+            .iter()
+            .filter_map(|t| Some((paths::parts(&t.folder)?, t)))
+            .collect();
         for root in &list.roots {
             if self.to_box(service, root).is_none() {
                 let under = TitleList {
@@ -580,10 +595,20 @@ impl Teller {
                 let Some(inst) = m.to_instance(&row.path()) else {
                     continue;
                 };
-                let has = list
-                    .titles
-                    .iter()
-                    .any(|t| t.has_file && paths::below(&inst, &t.folder));
+                let (has, title) = title_of(&folders, &inst);
+                if let Some((folder, t)) = title
+                    && let Some(tmdb) = t.tmdb
+                    && !row.missing
+                {
+                    let own = t.file.as_deref().and_then(paths::parts);
+                    named.entry(row.id).or_insert_with(|| Named {
+                        row: row.clone(),
+                        folder: folder.to_string(),
+                        tmdb,
+                        tvdb: t.tvdb,
+                        own: own.is_some_and(|f| f == inst),
+                    });
+                }
                 if !has {
                     seen.insert(row.id);
                     checks.push(row);
@@ -607,11 +632,53 @@ impl Teller {
                 }
             );
         }
+        let kind = match service {
+            Service::Radarr => TitleKind::Film,
+            Service::Sonarr => TitleKind::Show,
+        };
+        let named: Vec<Named> = named.into_values().collect();
+        let rematched = rematch::rematch(lib, kind, &named).unwrap_or_else(|e| {
+            log!("library: matching by {name}'s ids failed: {e}");
+            0
+        });
+        if rematched > 0 {
+            log!(
+                "library: {name} has {rematched} file(s) under another title than their names gave: matched anew by its id"
+            );
+        }
         Done {
             dropped,
+            rematched,
             ..Done::default()
         }
     }
+}
+
+/// Of the titles in `folders` (each by its folder's components), whether one with a file has
+/// `inst` in its folder, and the title whose folder is the nearest above it, with that
+/// folder's name; no title when two of different ids share it.
+fn title_of<'a>(
+    folders: &[(Vec<&'a str>, &'a ArrTitle)],
+    inst: &[String],
+) -> (bool, Option<(&'a str, &'a ArrTitle)>) {
+    let mut has = false;
+    let mut nearest: Option<&(Vec<&str>, &ArrTitle)> = None;
+    let mut two = false;
+    for f in folders {
+        if f.0.len() > inst.len() || f.0.iter().zip(inst).any(|(a, b)| a != b) {
+            continue;
+        }
+        has |= f.1.has_file;
+        match nearest {
+            Some(n) if n.0.len() > f.0.len() => {}
+            Some(n) if n.0.len() == f.0.len() => two |= n.1.tmdb != f.1.tmdb,
+            _ => (nearest, two) = (Some(f), false),
+        }
+    }
+    let title = nearest
+        .filter(|_| !two)
+        .and_then(|(p, t)| Some((*p.last()?, *t)));
+    (has, title)
 }
 
 /// The path of `rel` (bytes) as a relative path.

@@ -31,6 +31,13 @@ fn pic(path: &str, size: &'static str) -> Option<PictureRef> {
     })
 }
 
+/// The row of the picture `path` at `size`, made if new.
+fn named(lib: &mut Library, path: &str, size: &'static str) -> PictureId {
+    lib.picture_ref(pic(path, size).as_ref())
+        .expect("row")
+        .expect("made")
+}
+
 fn film_record(tmdb: i64) -> TitleRecord {
     TitleRecord {
         tmdb,
@@ -291,7 +298,7 @@ fn old_pictures_are_fetched_again_or_dropped() {
     lib.picture_fetched(poster, "bb/bb00000000000002", 500, NOW + refresh + 1)
         .expect("fetched");
     assert_eq!(ids(&mut lib, NOW + refresh + 1), vec![]);
-    // no file there any more: not fetched again by itself
+    // kept six months without TMDB: dropped, and fetched anew by itself, as it is the title's
     let keep = to_i64(PICTURE_KEPT_AT_MOST.as_secs());
     assert_eq!(lib.drop_old_pictures(NOW + 100 * DAY + keep), Ok(vec![]));
     let gone = lib
@@ -301,8 +308,6 @@ fn old_pictures_are_fetched_again_or_dropped() {
     let row = lib.picture(backdrop).expect("row").expect("there");
     assert_eq!(row.file, None);
     assert_eq!(lib.pictures_bytes(), Ok(500));
-    assert!(!ids(&mut lib, NOW + 100 * DAY + keep + 1).contains(&backdrop));
-    lib.want_picture(backdrop).expect("want");
     assert!(ids(&mut lib, NOW + 100 * DAY + keep + 1).contains(&backdrop));
 }
 
@@ -513,11 +518,16 @@ fn pictures_wanted_fetched_and_dropped_oldest_first() {
     assert_eq!(lib.groups_of_picture(poster), Ok(vec![g]));
     assert_eq!(lib.pictures_to_fetch(NOW, 10).map(|v| v.len()), Ok(0));
     // used recently: kept; the backdrop is older and goes
-    lib.touch_picture(backdrop, NOW + 2 * 3600).expect("touch");
-    lib.touch_picture(backdrop, NOW + 2 * 3600 + 5)
+    let used = |lib: &mut Library| lib.picture(backdrop).expect("row").expect("there").used;
+    lib.touch_picture(backdrop, NOW + DAY).expect("touch");
+    assert_eq!(used(&mut lib), NOW, "used within the day: not written");
+    lib.touch_picture(backdrop, NOW + DAY + 5).expect("touch");
+    assert_eq!(used(&mut lib), NOW + DAY + 5);
+    lib.touch_picture(backdrop, NOW + DAY + 3600)
         .expect("not written again");
-    assert_eq!(lib.evict_pictures(2000), Ok(vec![]));
-    let gone = lib.evict_pictures(700).expect("evict");
+    assert_eq!(used(&mut lib), NOW + DAY + 5);
+    assert_eq!(lib.evict_pictures(2000, NOW + DAY), Ok(vec![]));
+    let gone = lib.evict_pictures(700, NOW + DAY).expect("evict");
     assert_eq!(gone, vec![(poster, "bb/bb00000000000002".to_string())]);
     assert_eq!(lib.pictures_bytes(), Ok(700));
     // dropped: fetched again only when asked
@@ -607,11 +617,6 @@ fn pictures_nothing_names_are_dropped() {
         }],
     )
     .expect("explore");
-    let named = |lib: &mut Library, path: &str, size| {
-        lib.picture_ref(pic(path, size).as_ref())
-            .expect("row")
-            .expect("made")
-    };
     let poster = named(&mut lib, "/p.jpg", "w342");
     let backdrop = named(&mut lib, "/b.jpg", "original");
     let season = named(&mut lib, "/s1.jpg", "w342");
@@ -671,7 +676,7 @@ fn pictures_nothing_names_are_dropped() {
     // a title's picture dropped stays (fetched again when asked)
     lib.picture_fetched(poster, "pp/pp00000000000001", 100, NOW)
         .expect("fetched");
-    let gone = lib.evict_pictures(0).expect("evict");
+    let gone = lib.evict_pictures(0, NOW + DAY).expect("evict");
     assert_eq!(gone.len(), 2);
     assert_eq!(lib.drop_unused_pictures(&[]), Ok(2));
     assert_eq!(lib.picture(with_file), Ok(None));
@@ -680,7 +685,7 @@ fn pictures_nothing_names_are_dropped() {
     // a wanted one fetched, then dropped by the cache: not wanted any more, it goes
     lib.picture_fetched(wanted, "ww/ww00000000000001", 100, NOW)
         .expect("fetched");
-    lib.evict_pictures(0).expect("evict");
+    lib.evict_pictures(0, NOW + DAY).expect("evict");
     assert_eq!(lib.drop_unused_pictures(&[]), Ok(1));
     assert_eq!(lib.picture(wanted), Ok(None));
     // the Explore list gone, its film's picture goes too
@@ -1132,4 +1137,221 @@ fn a_season_still_airing_is_fetched_again_daily() {
     assert!(lib.episodes_of(g).expect("episodes")[0].episode.is_some());
     assert_eq!(lib.keep_season(t, 2, "en-US", later), Ok(false), "none had");
     assert_eq!(lib.keep_season(t, 1, "fr-FR", later), Ok(false));
+}
+
+/// The library's own go last when the cache is past its size, whenever each was used: first
+/// what no title there has, then the titles' stills, seasons' posters and portraits, then,
+/// only for what they alone take past it, the posters, backdrops and logos of the titles
+/// there and the collections shown. What a UI just had fetched stays.
+#[test]
+fn the_library_s_own_pictures_are_dropped_last() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-evict-own");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    add(&mut lib, place, "Quiet Meadow (2004).mkv", 2);
+    let gone = add(&mut lib, place, "Ten Lanterns (1999).mkv", 3);
+    let collection = CollectionRecord {
+        tmdb: 9001,
+        name: "Boats and Meadows".into(),
+        poster: pic("/cp.jpg", "w342"),
+        backdrop: None,
+    };
+    for (i, task) in lib
+        .groups_to_match(NOW, "en-US", 10)
+        .expect("tasks")
+        .into_iter()
+        .enumerate()
+    {
+        let n = 501 + i as i64;
+        let record = TitleRecord {
+            poster: pic(&format!("/p{n}.jpg"), "w342"),
+            backdrop: pic(&format!("/b{n}.jpg"), "w1920"),
+            logo: pic(&format!("/l{n}.png"), "w500"),
+            cast: vec![(
+                n,
+                format!("Actor {n}"),
+                None,
+                pic(&format!("/a{n}.jpg"), "w185"),
+            )],
+            collection: (n < 503).then(|| collection.clone()),
+            ..film_record(n)
+        };
+        let t = lib
+            .put_title(TitleKind::Film, &record, "en-US", NOW)
+            .expect("title");
+        lib.set_matched(task.id, t, NOW).expect("matched");
+    }
+    // the third film's file left: its pictures are no title's there any more
+    lib.set_missing(gone, NOW).expect("missing");
+    let explore = named(&mut lib, "/explore.jpg", "w342");
+    let fresh = named(&mut lib, "/fresh.jpg", "w342");
+    // the library's never used since they came, Explore's a moment ago: 100 bytes each
+    let all: Vec<(PictureId, String)> = lib
+        .stmt("SELECT id, path FROM pictures ORDER BY id")
+        .expect("stmt")
+        .query(&[], |r| Ok((PictureId(r.int(0)?), r.text(1)?)))
+        .expect("rows");
+    for (id, path) in &all {
+        let file = crate::pictures::file_name("x", path);
+        let own = path.as_str() != "/explore.jpg" && !path.contains("503");
+        let at = if own { NOW } else { NOW + DAY };
+        lib.picture_fetched(*id, &file, 100, at).expect("fetched");
+    }
+    let now = NOW + 2 * DAY;
+    lib.touch_picture(fresh, now - 60).expect("touch");
+    let path = |id: &PictureId| {
+        let found = all.iter().find(|(i, _)| i == id).expect("a picture");
+        found.1.clone()
+    };
+    let drop_to = |lib: &mut Library, cap: u64| -> Vec<String> {
+        let mut gone: Vec<String> = lib
+            .evict_pictures(cap, now)
+            .expect("evict")
+            .iter()
+            .map(|(id, _)| path(id))
+            .collect();
+        gone.sort();
+        gone
+    };
+    assert_eq!(all.len(), 15, "{all:?}");
+    // the title gone's four and Explore's first, though used last
+    assert_eq!(
+        drop_to(&mut lib, 1000),
+        [
+            "/a503.jpg",
+            "/b503.jpg",
+            "/explore.jpg",
+            "/l503.png",
+            "/p503.jpg"
+        ]
+    );
+    // then the portraits
+    assert_eq!(drop_to(&mut lib, 800), ["/a501.jpg", "/a502.jpg"]);
+    // the library's seven fit 700: only the one a UI just had is past it, and stays
+    assert_eq!(drop_to(&mut lib, 700), Vec::<String>::new());
+    assert!(
+        lib.picture(fresh)
+            .expect("row")
+            .expect("there")
+            .file
+            .is_some()
+    );
+    // a cap under the library's own: only then do they go
+    assert_eq!(drop_to(&mut lib, 500).len(), 2);
+    // dropped for room, the library's aren't fetched again by themselves (no round fetches
+    // and drops them without end); Explore's would be once a title there names it
+    assert_eq!(lib.pictures_to_fetch(now, 50), Ok(vec![]));
+    let row = |lib: &mut Library, id: PictureId| -> Option<i64> {
+        lib.stmt("SELECT fetched FROM pictures WHERE id = ?1")
+            .expect("stmt")
+            .query_one(&[Value::Int(id.0)], |r| r.opt_int(0))
+            .expect("row")
+            .flatten()
+    };
+    assert_eq!(row(&mut lib, explore), None);
+}
+
+/// What the kept pictures' reader is given: the posters, the backdrops, the logos, the rest,
+/// each the used last first; nothing of a title whose files left, nor of Explore's; and the
+/// pictures a title just matched lacks, one had and dropped among them.
+#[test]
+fn the_library_s_own_pictures_kept_in_order_and_those_a_title_lacks() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-own-kept");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    add(&mut lib, place, "Quiet Meadow (2004).mkv", 2);
+    assert_eq!(lib.groups_never_tried(10), Ok(2));
+    assert_eq!(lib.groups_never_tried(1), Ok(1), "counted that far");
+    // an Explore list's poster, had and dropped for room, then the film's own
+    let poster = named(&mut lib, "/p501.jpg", "w342");
+    lib.picture_fetched(poster, "aa/aa00000000000001", 10, NOW)
+        .expect("fetched");
+    assert_eq!(lib.evict_pictures(0, NOW + DAY).map(|v| v.len()), Ok(1));
+    let mut titles = Vec::new();
+    for (i, task) in lib
+        .groups_to_match(NOW, "en-US", 10)
+        .expect("tasks")
+        .into_iter()
+        .enumerate()
+    {
+        let n = 501 + i as i64;
+        let record = TitleRecord {
+            poster: pic(&format!("/p{n}.jpg"), "w342"),
+            backdrop: pic(&format!("/b{n}.jpg"), "w1920"),
+            logo: pic(&format!("/l{n}.png"), "w500"),
+            cast: vec![(1, "Ada Marlow".into(), None, pic("/a.jpg", "w185"))],
+            ..film_record(n)
+        };
+        let t = lib
+            .put_title(TitleKind::Film, &record, "en-US", NOW)
+            .expect("title");
+        lib.set_matched(task.id, t, NOW).expect("matched");
+        titles.push(t);
+    }
+    assert_eq!(lib.groups_never_tried(10), Ok(0));
+    let lacks = |lib: &mut Library, t: i64| -> Vec<String> {
+        lib.title_pictures_missing(t)
+            .expect("missing")
+            .into_iter()
+            .map(|p| p.path)
+            .collect()
+    };
+    assert_eq!(
+        lacks(&mut lib, titles[0]),
+        ["/p501.jpg", "/b501.jpg", "/l501.png"]
+    );
+    assert_eq!(lacks(&mut lib, 999), Vec::<String>::new());
+    let mut names = std::collections::HashMap::new();
+    for (i, path) in [
+        "/a.jpg",
+        "/l501.png",
+        "/b501.jpg",
+        "/p501.jpg",
+        "/p502.jpg",
+        "/b502.jpg",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = lib
+            .stmt("SELECT id FROM pictures WHERE path = ?1")
+            .expect("stmt")
+            .query_one(&[Value::Text(path)], |r| r.int(0))
+            .expect("row")
+            .expect("there");
+        let file = crate::pictures::file_name("x", path);
+        lib.picture_fetched(PictureId(id), &file, 10 + i as u64, NOW + i as i64)
+            .expect("fetched");
+        names.insert(file, path);
+    }
+    let explore = named(&mut lib, "/explore.jpg", "w342");
+    lib.picture_fetched(explore, "ee/ee00000000000001", 5, NOW + 50)
+        .expect("fetched");
+    let kept: Vec<(&str, Which, u64)> = lib
+        .own_pictures_kept()
+        .expect("kept")
+        .iter()
+        .map(|p| (names[&p.file], p.which, p.bytes))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("/p502.jpg", Which::Poster, 14),
+            ("/p501.jpg", Which::Poster, 13),
+            ("/b502.jpg", Which::Backdrop, 15),
+            ("/b501.jpg", Which::Backdrop, 12),
+            ("/l501.png", Which::Logo, 11),
+            ("/a.jpg", Which::Other, 10),
+        ]
+    );
+    assert_eq!(lacks(&mut lib, titles[0]), Vec::<String>::new());
+    assert_eq!(lacks(&mut lib, titles[1]), ["/l502.png"]);
 }

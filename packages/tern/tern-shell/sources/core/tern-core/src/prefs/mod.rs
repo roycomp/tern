@@ -118,6 +118,9 @@ pub const MAX_TIME_ZONE: usize = 64;
 /// `tern-host` writes it (absent: wait; present: don't) and the setting follows it at start.
 /// It takes effect at the box's next start.
 pub const NETWORK_WAIT_AT_BOOT: &str = "network.wait_at_boot";
+/// Whether the box sleeps when the TV is switched off (docs/decisions/0024-suspend-with-the-tv.md):
+/// on by default; off and not to be changed where it can't sleep ([`Prefs::with_suspend`]).
+pub const POWER_SUSPEND_WITH_CEC: &str = "power.suspend_with_cec";
 /// The library's TMDB key (docs/decisions/0013-the-library.md, section 3): an API key (v3,
 /// 32 hexadecimal digits) or a read access token (v4, a JWT); a secret.
 pub const LIBRARY_TMDB_KEY: &str = "library.tmdb_key";
@@ -666,7 +669,7 @@ pub enum Lock {
         variable: &'static str,
         value: String,
     },
-    /// Information only.
+    /// Information only, or a switch for what this box can't do ([`Prefs::with_suspend`]).
     Info,
 }
 
@@ -768,7 +771,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 60] = [
+const DEFS: [Def; 61] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -888,6 +891,13 @@ const DEFS: [Def; 60] = [
         Shape::Choice,
         Some("TERN_CEC_DEVICE_TYPE"),
         Some(Applies::NextStart),
+    ),
+    def(
+        POWER_SUSPEND_WITH_CEC,
+        None,
+        Shape::Switch,
+        None,
+        Some(Applies::Now),
     ),
     def(
         PLAYER_LANGUAGE,
@@ -1171,6 +1181,8 @@ pub struct Prefs {
     /// The system's time zones, offered for [`INTERFACE_TIME_ZONE`]
     /// ([`Prefs::with_time_zones`]).
     time_zones: Vec<String>,
+    /// Whether the box can sleep ([`Prefs::with_suspend`]).
+    can_suspend: bool,
     /// This run's detection.
     live: Option<Detected>,
     /// What the display last made of [`Prefs::ui_mode`] (the screen shows a refusal).
@@ -1252,6 +1264,7 @@ impl Prefs {
             store,
             keys: Store::new(),
             time_zones: Vec::new(),
+            can_suspend: true,
             live: None,
             ui_outcome: None,
         };
@@ -1357,6 +1370,19 @@ impl Prefs {
     pub fn time_zone(&self) -> String {
         self.layered(INTERFACE_TIME_ZONE)
             .map_or(String::new(), |v| v.trim().to_string())
+    }
+
+    /// With whether the kernel can suspend the box to memory (taken for so until told): where
+    /// it can't, [`POWER_SUSPEND_WITH_CEC`] is off and can't be changed, whatever the store
+    /// holds (it is kept).
+    pub fn with_suspend(mut self, can: bool) -> Prefs {
+        self.can_suspend = can;
+        self
+    }
+
+    /// Whether the box sleeps when the TV is switched off ([`POWER_SUSPEND_WITH_CEC`]).
+    pub fn suspend_with_cec(&self) -> bool {
+        self.bool_value(POWER_SUSPEND_WITH_CEC)
     }
 
     /// Whether the box waits for the network at start ([`NETWORK_WAIT_AT_BOOT`]).
@@ -1621,6 +1647,9 @@ impl Prefs {
         }
         if self.fixed_by(key).is_some() {
             return self.base_bool(key);
+        }
+        if key == POWER_SUSPEND_WITH_CEC && !self.can_suspend {
+            return false;
         }
         let detected = self.detected();
         match d.group {
@@ -1903,7 +1932,7 @@ impl Prefs {
     }
 
     fn lock_of(&self, d: &Def) -> Lock {
-        if d.shape == Shape::Info {
+        if d.shape == Shape::Info || (d.key == POWER_SUSPEND_WITH_CEC && !self.can_suspend) {
             return Lock::Info;
         }
         if let Some(variable) = self.fixed_by(d.key) {

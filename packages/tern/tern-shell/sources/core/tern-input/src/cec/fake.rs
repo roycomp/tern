@@ -13,7 +13,10 @@
 //! - every change of address is a state change event, and a new descriptor gets the state
 //!   as its first event (`CEC_EVENT_FL_INITIAL_STATE`);
 //! - an adapter with no logical address transmits nothing (`ENONET`) and hears nothing but
-//!   what a monitor would (`cec_received_msg_ts`: `log_addr_mask == 0`).
+//!   what a monitor would (`cec_received_msg_ts`: `log_addr_mask == 0`);
+//! - after a sleep ([`FakeKernel::sleep`]) the driver's hardware has forgotten its address
+//!   (`vc4_hdmi_runtime_resume`): the claim looks whole, no event says otherwise, and nothing
+//!   sent to the box arrives until it is claimed anew.
 //!
 //! The test holds the [`FakeKernel`] to change the physical address, put messages on the
 //! bus and read what the box sent.
@@ -45,6 +48,10 @@ pub struct FakeKernel {
     pub sent: Vec<Vec<u8>>,
     /// Claims made (each time the adapter was configured).
     pub claims: u32,
+    /// Refuses this many claims or clearings, `EBUSY` (the kernel configuring the adapter).
+    pub busy: u32,
+    /// The hardware has the logical address: messages to it are taken from the bus.
+    listening: bool,
     events: VecDeque<CecEvent>,
     received: VecDeque<CecMsg>,
 }
@@ -78,9 +85,10 @@ impl FakeKernel {
     }
 
     /// A message on the bus for the box. Dropped as the kernel does when the box has no
-    /// logical address.
+    /// logical address, and as the hardware does with one directed to an address it lost.
     pub fn bus(&mut self, bytes: &[u8]) {
-        if self.las.log_addr_mask == 0 {
+        let broadcast = bytes.first().is_some_and(|b| b & 0xf == 0xf);
+        if self.las.log_addr_mask == 0 || !(self.listening || broadcast) {
             return;
         }
         let mut m = CecMsg::zeroed();
@@ -89,6 +97,11 @@ impl FakeKernel {
         m.len = n as u32;
         m.rx_status = RX_STATUS_OK;
         self.received.push_back(m);
+    }
+
+    /// The box slept and woke.
+    pub fn sleep(&mut self) {
+        self.listening = false;
     }
 
     /// Whether the box sent a message with this opcode.
@@ -117,6 +130,7 @@ impl FakeKernel {
         self.las.log_addr[0] = la;
         self.las.log_addr_mask = 1 << la;
         self.claims += 1;
+        self.listening = true;
         self.post_state(false);
     }
 
@@ -142,6 +156,8 @@ impl FakeAdapter {
             mode: 0,
             sent: Vec::new(),
             claims: 0,
+            busy: 0,
+            listening: false,
             events: VecDeque::new(),
             received: VecDeque::new(),
         }));
@@ -182,6 +198,10 @@ impl CecDevice for FakeAdapter {
 
     fn set_log_addrs(&self, las: &mut CecLogAddrs) -> io::Result<()> {
         let mut k = self.k();
+        if k.busy > 0 {
+            k.busy -= 1;
+            return Err(io::Error::from_raw_os_error(libc::EBUSY));
+        }
         // a new claim while one is configured: the kernel refuses it (cec-api.c,
         // `cec_adap_s_log_addrs`); clearing (no addresses) is always taken
         if las.num_log_addrs > 0 && k.las.log_addr_mask != 0 {
@@ -305,6 +325,82 @@ mod tests {
         for op in [msg::IMAGE_VIEW_ON, msg::TEXT_VIEW_ON, msg::ACTIVE_SOURCE] {
             assert!(!k.sent_opcode(op), "sent 0x{op:02x}: {:?}", k.sent);
         }
+    }
+
+    /// After a sleep the claim looks whole and nothing directed arrives: the port claims anew,
+    /// however often the kernel is busy at first, and asks the TV only once that is done. The
+    /// box doesn't announce itself.
+    #[test]
+    fn a_sleep_loses_the_address_and_the_port_claims_it_anew() {
+        for busy in [0u32, 3] {
+            let (adapter, kernel) = FakeAdapter::new(0x1000);
+            let mut t = Duration::from_secs(1);
+            let mut port = CecPort::with_device(
+                CecConfig::default(),
+                Path::new("/dev/cec0"),
+                Box::new(adapter),
+                t,
+            );
+            pump(&mut port, t);
+            // the TV's standby, then the sleep
+            lock(&kernel).bus(&[0x0f, 0x36]);
+            assert_eq!(pump(&mut port, t), [Event::TvStandby]);
+            lock(&kernel).sleep();
+            lock(&kernel).bus(&[0x04, 0x44, 0x01]);
+            assert!(pump(&mut port, t).is_empty(), "a key that doesn't arrive");
+
+            lock(&kernel).busy = busy;
+            let mut events = VecDeque::new();
+            port.woke(t, &mut events);
+            for left in (0..busy).rev() {
+                assert!(!port.ask_tv_power(), "not before the claim is made anew");
+                assert!(lock(&kernel).sent.is_empty());
+                t += Duration::from_secs(1);
+                assert_eq!(port.deadline(), Some(t), "{left} more refusals");
+                port.on_timer(t, &mut events);
+            }
+            assert!(events.is_empty());
+            pump(&mut port, t);
+            assert_eq!(lock(&kernel).claims, 2);
+            assert_eq!(port.state().logical_address, Some(4));
+            assert_eq!(port.deadline(), None);
+            assert!(port.ask_tv_power());
+            assert_eq!(lock(&kernel).sent, [vec![0x40, 0x8f]]);
+            // its answers: standby (within the time a repeat would be left out in: the clock
+            // stood still), the same again (no news), then on
+            lock(&kernel).bus(&[0x04, 0x90, 0x01]);
+            assert_eq!(pump(&mut port, t), [Event::TvStandby]);
+            lock(&kernel).bus(&[0x04, 0x90, 0x01]);
+            assert!(pump(&mut port, t).is_empty());
+            lock(&kernel).bus(&[0x04, 0x90, 0x00]);
+            assert_eq!(pump(&mut port, t), [Event::TvOn]);
+            assert_eq!(lock(&kernel).sent.len(), 1);
+        }
+    }
+
+    /// An adapter that stays busy is given up after some tries.
+    #[test]
+    fn a_claim_that_can_t_be_made_anew_is_given_up() {
+        let (adapter, kernel) = FakeAdapter::new(0x1000);
+        let mut t = Duration::from_secs(1);
+        let mut port = CecPort::with_device(
+            CecConfig::default(),
+            Path::new("/dev/cec0"),
+            Box::new(adapter),
+            t,
+        );
+        pump(&mut port, t);
+        lock(&kernel).busy = u32::MAX;
+        let mut events = VecDeque::new();
+        port.woke(t, &mut events);
+        let mut tries = 1;
+        while let Some(at) = port.deadline() {
+            t = at;
+            port.on_timer(t, &mut events);
+            tries += 1;
+        }
+        assert_eq!(tries, 10);
+        assert_eq!(u32::MAX - lock(&kernel).busy, 10);
     }
 
     #[test]

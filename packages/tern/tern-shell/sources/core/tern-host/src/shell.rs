@@ -38,7 +38,7 @@
 //! waits on the display, a share, the SD card, the player or the UI, so the TV's CEC messages
 //! are answered at once whatever else happens.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -48,7 +48,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tern_api::backup::{BackupError, BackupEvent, BackupRequest, PartDone};
-use tern_api::browse::BrowseRequest;
+use tern_api::browse::{BrowseRequest, ListId};
 use tern_api::library::{ItemId, LibraryError, LibraryEvent, LibraryRequest, start_at};
 use tern_api::plane::PlaneEvent;
 use tern_api::playback::status::PlayState;
@@ -97,6 +97,7 @@ use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, OnTheBox, Outcome};
 use crate::setup::{Call, Reply, Session, SetupConfig, SetupNote};
 use crate::signals::SignalFd;
+use crate::sleep::{Do, Hold, Length, Sleep, SleepConfig};
 use crate::sources::{OwnSources, SourcesKeeper};
 use crate::ssh::{SshGate, SshJob, SshWorker, Wiped};
 use crate::subtitles::{Ask, Online, OnlineConfig, OnlineNote};
@@ -128,6 +129,10 @@ pub(crate) trait EventSource {
     fn key_names(&self) -> bool {
         false
     }
+    /// The box slept: CEC is set up again.
+    fn woke(&mut self);
+    /// Asks the TV whether it is on; false when it couldn't be asked.
+    fn ask_tv_power(&mut self) -> bool;
 }
 
 impl EventSource for Input {
@@ -142,6 +147,12 @@ impl EventSource for Input {
     }
     fn key_names(&self) -> bool {
         Input::key_names(self)
+    }
+    fn woke(&mut self) {
+        Input::woke(self)
+    }
+    fn ask_tv_power(&mut self) -> bool {
+        Input::ask_tv_power(self)
     }
 }
 
@@ -244,6 +255,8 @@ pub(crate) struct ShellConfig {
     /// How the box is rebooted or shut down at a UI's request (`power::systemctl` on the
     /// box); none: such a request is refused `Unavailable`.
     pub(crate) power: Option<PowerFn>,
+    /// How the box sleeps with the TV (`sleep::SleepConfig::on_the_box`); none: it doesn't.
+    pub(crate) sleep: Option<SleepConfig>,
     /// The library (its store, places and clocks); none: the UI's library requests are
     /// answered `NoLibrary`, and nothing played is recorded.
     pub(crate) library: Option<LibraryConfig>,
@@ -276,6 +289,13 @@ pub(crate) struct ShellConfig {
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
 /// the player's queue couldn't take yet ([`Pending`]).
 const PENDING_RETRY: Duration = Duration::from_millis(50);
+
+/// After a wake the shares come back some seconds after the network does: how often one that
+/// can't be listed yet is looked at again, and how long the library waits for them all.
+const SHARE_AGAIN: Duration = Duration::from_secs(5);
+const SHARES_WITHIN: Duration = Duration::from_secs(3 * 60);
+/// The id of the loop's own looks at a share; a UI counts its ids up from the start.
+const A_SHARE: ListId = ListId(u64::MAX);
 
 /// How long the TV must stay on another source before the core's policy for it acts: the TV
 /// coming back to the box sooner (a route's flicker) leaves the file alone. A receiver between
@@ -626,6 +646,19 @@ fn on_the_box(
     }
 }
 
+/// How long the box slept, for the journal.
+fn length_text(length: Length) -> String {
+    let s = match length {
+        Length::Known(d) => d.as_secs(),
+        Length::NotKnown => return "a time not known (the clocks show no sleep)".into(),
+    };
+    match (s / 3600, s / 60 % 60) {
+        (0, 0) => format!("{s} s"),
+        (0, m) => format!("{m} min {} s", s % 60),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
 /// Whether an event may mean a TV is there now to open the display on.
 fn wakes_the_display(e: &Event) -> bool {
     match e {
@@ -633,6 +666,14 @@ fn wakes_the_display(e: &Event) -> bool {
         Event::Key { state, .. } => state.is_down(),
         Event::TvStandby | Event::SourceLost => false,
     }
+}
+
+/// The shares looked at after a wake, one at a time, before the library is scanned.
+struct SharesBack {
+    left: VecDeque<PathBuf>,
+    /// When the next one is looked at; none while one is.
+    next: Option<Duration>,
+    until: Duration,
 }
 
 pub(crate) struct Shell<S: EventSource> {
@@ -659,6 +700,11 @@ pub(crate) struct Shell<S: EventSource> {
     /// How the box is rebooted or shut down, and the request under way, if any.
     power: Option<PowerFn>,
     pub(crate) powering: Option<Powering>,
+    /// When the box sleeps with the TV, if it can; and the shares waited for after a wake.
+    sleep: Option<(SleepConfig, Sleep)>,
+    shares_back: Option<SharesBack>,
+    /// A UI asked for a check of the library's store, and it isn't answered.
+    checking: bool,
     /// The library's threads, if it runs.
     library: Option<LibraryHost>,
     /// The backups' thread, if it runs, and whether a restore is under way.
@@ -959,6 +1005,9 @@ impl<S: EventSource> Shell<S> {
             repairing: None,
             power: cfg.power,
             powering: None,
+            sleep: cfg.sleep.map(|s| (s, Sleep::new())),
+            shares_back: None,
+            checking: false,
             library,
             backups,
             restoring: false,
@@ -1063,6 +1112,8 @@ impl<S: EventSource> Shell<S> {
         if let Some(f) = self.front.as_mut() {
             f.begin_pass();
         }
+        // (before anything that came in since is taken)
+        self.look_for_a_sleep(now);
         self.wake.drain();
         let notes: Vec<Note> = match &self.notes {
             Some(rx) => rx.try_iter().collect(),
@@ -1091,6 +1142,10 @@ impl<S: EventSource> Shell<S> {
                         tern_input::event_text(&event, names)
                     );
                 }
+            }
+            let suspends = self.settings.prefs().suspend_with_cec();
+            if let Some((_, sleep)) = self.sleep.as_mut() {
+                sleep.event(&event, now, suspends);
             }
             // the core's policies, once the UI knows what the TV did
             match event {
@@ -1133,7 +1188,14 @@ impl<S: EventSource> Shell<S> {
             Some(lister) => lister.poll(now),
             None => Vec::new(),
         };
-        for (ids, dir, listing) in done {
+        for (mut ids, dir, listing) in done {
+            if ids.contains(&A_SHARE) {
+                ids.retain(|id| *id != A_SHARE);
+                self.share_looked_at(&dir, listing.is_ok(), now);
+                if ids.is_empty() {
+                    continue;
+                }
+            }
             match &listing {
                 Ok(l) => log!(
                     "listed {}: {} entries{}",
@@ -1192,6 +1254,8 @@ impl<S: EventSource> Shell<S> {
                 .is_some_and(|s| s != PlayState::Paused);
             lib.playing(playing);
         }
+        self.sleep_due(now);
+        self.look_at_the_shares(now);
         self.check_the_ui();
 
         let mut next: Option<Duration> = None;
@@ -1210,6 +1274,12 @@ impl<S: EventSource> Shell<S> {
         }
         if let Some(at) = self.sources_scan {
             consider(at);
+        }
+        if let Some((_, sleep)) = &self.sleep {
+            consider(sleep.next(now));
+        }
+        if let Some(s) = &self.shares_back {
+            consider(s.next.map_or(s.until, |at| at.min(s.until)));
         }
         if let Some(s) = &self.setup {
             consider(s.ends_at);
@@ -1334,11 +1404,17 @@ impl<S: EventSource> Shell<S> {
             }
             Note::Display(_) => {}
             Note::SinkGone => {
+                if let Some((_, sleep)) = self.sleep.as_mut() {
+                    sleep.sink(false);
+                }
                 let out = self.settings.sink_lost();
                 log!("settings: no TV now; the last detection stands in");
                 self.settings_outcome(out);
             }
             Note::Sink(d) => {
+                if let Some((_, sleep)) = self.sleep.as_mut() {
+                    sleep.sink(true);
+                }
                 let out = self.settings.sink_detected(d);
                 log!("settings: {}", self.settings.prefs().describe());
                 self.settings_outcome(out);
@@ -2269,6 +2345,136 @@ impl<S: EventSource> Shell<S> {
         self.send(event.into());
     }
 
+    /// Whether the box slept since the last pass, and what is set up again at once then: CEC
+    /// (the adapter comes back without its address, and what the TV did isn't known), the
+    /// display (its TV looked at as after a hot plug: the kernel looks at neither its EDID nor
+    /// a hot plug that came in the sleep), and the UI, for which the time went on.
+    fn look_for_a_sleep(&mut self, now: Duration) {
+        let Some((cfg, sleep)) = self.sleep.as_mut() else {
+            return;
+        };
+        let Some(length) = sleep.signs(now, (cfg.slept)(), (cfg.count)()) else {
+            return;
+        };
+        log!("sleep: awake again after {}", length_text(length));
+        if let Some(f) = self.front.as_mut() {
+            f.woke();
+        }
+        if let Some(input) = self.input.as_mut() {
+            input.woke();
+        }
+        if let Some(s) = &self.screen {
+            s.hotplug(vec![DrmHotplug {
+                devname: None,
+                connector: None,
+            }]);
+        }
+        self.shares_back = None;
+        self.plane_event(PlaneEvent::Redraw);
+    }
+
+    /// What the sleep with the TV asks of the loop now ([`Sleep::tick`]).
+    fn sleep_due(&mut self, now: Duration) {
+        let Some((mut cfg, mut sleep)) = self.sleep.take() else {
+            return;
+        };
+        let on = self.settings.prefs().suspend_with_cec();
+        while let Some(what) = sleep.tick(now, on, &mut || self.holds(&cfg)) {
+            match what {
+                Do::BackUp => {
+                    if !self.backups.as_ref().is_some_and(Backups::look_now) {
+                        sleep.backed_up(now);
+                    }
+                }
+                Do::Suspend => {
+                    log!("sleep: the box sleeps now");
+                    let failed = (cfg.failures)().count;
+                    let answer = (cfg.suspend)();
+                    sleep.answered(answer, failed, now);
+                }
+                Do::NotSlept => sleep.not_slept(&(cfg.failures)(), now),
+                Do::AskTv => {
+                    let sent = (self.input.as_mut()).is_some_and(|i| i.ask_tv_power());
+                    sleep.asked(sent, now);
+                }
+                Do::StartAgain => {
+                    self.shares_back = Some(SharesBack {
+                        left: (cfg.shares)().into(),
+                        next: Some(now),
+                        until: now + SHARES_WITHIN,
+                    });
+                }
+            }
+        }
+        self.sleep = Some((cfg, sleep));
+    }
+
+    /// What holds a sleep back now.
+    fn holds(&self, cfg: &SleepConfig) -> Option<Hold> {
+        let ending = self.powering.is_some()
+            || self.restart.is_some()
+            || self.ending.is_some()
+            || self.stopped;
+        if ending {
+            Some(Hold::Ending)
+        } else if self.sessions.current_open().is_some() || self.looking_up.is_some() {
+            Some(Hold::File)
+        } else if self.checking || self.repairing.is_some() {
+            Some(Hold::Store)
+        } else if self.restoring {
+            Some(Hold::Restore)
+        } else if self.setup.is_some() {
+            Some(Hold::Setup)
+        } else if self.saver.as_ref().is_some_and(Saver::busy) {
+            Some(Hold::Settings)
+        } else {
+            (cfg.ssh)().then_some(Hold::Ssh)
+        }
+    }
+
+    /// After a wake: each share listed once, tried again while it can't be (the look mounts
+    /// it, if it can), then the library's places scanned; [`SHARES_WITHIN`] at the latest (a
+    /// place that can't be listed loses nothing in the library).
+    fn look_at_the_shares(&mut self, now: Duration) {
+        let Some(s) = self.shares_back.as_mut() else {
+            return;
+        };
+        let Some(dir) = s.left.front().filter(|_| now < s.until) else {
+            log!(
+                "sleep: {}: the library is looked at again",
+                match s.left.len() {
+                    0 => "the shares are back".to_string(),
+                    n => format!("{n} share(s) still not there"),
+                }
+            );
+            self.shares_back = None;
+            if let Some(lib) = &self.library {
+                lib.woke();
+            }
+            return;
+        };
+        if s.next.is_some_and(|at| now >= at)
+            && let Some(lister) = self.lister.as_mut()
+        {
+            s.next = None;
+            lister.request(A_SHARE, dir, now);
+        }
+    }
+
+    /// The look at the share `dir` is over: the next one at once, or this one again later.
+    fn share_looked_at(&mut self, dir: &Path, listed: bool, now: Duration) {
+        let Some(s) = self.shares_back.as_mut() else {
+            return;
+        };
+        if s.left.front().is_none_or(|d| d != dir) {
+            return;
+        }
+        if let Some(dir) = s.left.pop_front().filter(|_| !listed) {
+            s.left.push_back(dir);
+        }
+        s.next = Some(if listed { now } else { now + SHARE_AGAIN });
+    }
+
     /// One request from the front end: a folder to the lister, the player's to the player
     /// (by its session: [`Shell::playback`]), the settings' to the keeper, a power request
     /// to [`Shell::power_request`].
@@ -2320,6 +2526,11 @@ impl<S: EventSource> Shell<S> {
                     self.restoring = false;
                 }
                 self.send(event.into());
+            }
+            BackupNote::Looked => {
+                if let Some((_, sleep)) = self.sleep.as_mut() {
+                    sleep.backed_up(self.clock);
+                }
             }
             BackupNote::Call { call, reply } => {
                 let answer = match call {
@@ -2823,6 +3034,10 @@ impl<S: EventSource> Shell<S> {
                     Err(e) => self.library_refused(r, e),
                 }
             }
+            LibraryRequest::CheckStore => match lib.ask(r.clone()) {
+                Ok(()) => self.checking = true,
+                Err(e) => self.library_refused(r, e),
+            },
             LibraryRequest::Row { .. }
             | LibraryRequest::All { .. }
             | LibraryRequest::SetWatched { .. }
@@ -2833,7 +3048,6 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::Artwork { .. }
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::ResetArtwork
-            | LibraryRequest::CheckStore
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
@@ -3104,6 +3318,11 @@ impl<S: EventSource> Shell<S> {
                         request: LibraryRequest::RepairStore,
                         ..
                     } => self.repairing = None,
+                    LibraryEvent::StoreChecked { .. }
+                    | LibraryEvent::Refused {
+                        request: LibraryRequest::CheckStore,
+                        ..
+                    } => self.checking = false,
                     _ => {}
                 }
                 self.send(e.into());

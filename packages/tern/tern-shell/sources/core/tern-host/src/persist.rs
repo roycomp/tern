@@ -23,6 +23,8 @@ pub(crate) type SaveFn = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
 struct Slot {
     text: Option<String>,
     quit: bool,
+    /// A text is being written.
+    writing: bool,
 }
 
 #[derive(Default)]
@@ -53,6 +55,7 @@ impl Saver {
                     while slot.text.is_none() && !slot.quit {
                         slot = theirs.ready.wait(slot).unwrap_or_else(|p| p.into_inner());
                     }
+                    slot.writing = slot.text.is_some();
                     (slot.text.take(), slot.quit)
                 };
                 if let Some(text) = text {
@@ -62,6 +65,7 @@ impl Saver {
                             "saving the settings failed: {e}; they apply until the program stops"
                         ),
                     }
+                    theirs.lock().writing = false;
                 }
                 if quit {
                     return;
@@ -78,6 +82,12 @@ impl Saver {
     pub(crate) fn save(&self, text: String) {
         self.shared.lock().text = Some(text);
         self.shared.ready.notify_one();
+    }
+
+    /// Whether a text waits or is being written.
+    pub(crate) fn busy(&self) -> bool {
+        let slot = self.shared.lock();
+        slot.text.is_some() || slot.writing
     }
 }
 
@@ -96,6 +106,30 @@ impl Drop for Saver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn it_is_busy_until_the_text_is_written() {
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let saver = Saver::start(Box::new(move |_| {
+            gate.recv().map_err(std::io::Error::other)?;
+            Ok(())
+        }))
+        .expect("the thread starts");
+        assert!(!saver.busy());
+        saver.save("a=1\n".into());
+        assert!(saver.busy(), "it waits");
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(saver.busy(), "it is being written");
+        go.send(()).expect("the writer");
+        for _ in 0..1000 {
+            if !saver.busy() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("still busy");
+    }
 
     #[test]
     fn the_latest_text_is_written_and_drop_writes_what_waits() {

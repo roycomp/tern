@@ -2379,8 +2379,14 @@ pub fn near_keys(home: &Home, travel: crate::home::Travel, out: &mut Vec<PicKey>
             crate::home::NearAs::Tile(span) if span > 1 => {
                 art.still.or(art.backdrop).and_then(|id| key(id, WIDE_ASK))
             }
-            crate::home::NearAs::Tile(_) => art.poster.and_then(|id| key(id, POSTER_ASK)),
+            crate::home::NearAs::Tile(_) | crate::home::NearAs::Poster => {
+                art.poster.and_then(|id| key(id, POSTER_ASK))
+            }
         };
+        if shows == crate::home::NearAs::Poster {
+            out.extend(tile.filter(|k| !out.contains(k)));
+            return;
+        }
         let hero = [
             art.backdrop.and_then(|id| key(id, (VIEW_W, VIEW_H))),
             art.logo.and_then(|id| key(id, (LOGO[2], LOGO[3]))),

@@ -30,6 +30,9 @@ fn ratings_of(kind: &str, id: i64) -> &'static str {
         ("show", 701) => {
             r#"[{"source":"imdb","value":8.2,"votes":5000},{"source":"tomatoes","value":100,"votes":12}]"#
         }
+        ("movie", 930_001..=930_099) | ("show", 940_001..=940_099) => {
+            r#"[{"source":"imdb","value":7.0,"votes":900}]"#
+        }
         ("show", 920_001) => r#"[{"source":"imdb","value":8.6,"votes":1200}]"#,
         ("show", 920_003) => {
             r#"[{"source":"imdb","value":7.0,"votes":800},{"source":"tomatoes","value":90,"votes":20}]"#
@@ -190,7 +193,7 @@ fn mdb_asked(w: &World) -> Vec<String> {
 /// The Paper Boat's title as the store has it now.
 fn paper(w: &mut World) -> store::meta::TitleMeta {
     w.lib
-        .list(Kind::Films, Order::Title, 10)
+        .list(Kind::Films, Order::Title, 100)
         .expect("list")
         .into_iter()
         .find_map(|i| i.title.filter(|t| t.tmdb == 501))
@@ -207,12 +210,46 @@ fn the_round(w: &mut World) -> (Outcome, FakeControl) {
     (o, ctl)
 }
 
+/// A few titles new on the box: each one's ratings right after its pictures, before the next
+/// group; a batch refused, it is asked alone.
+#[test]
+fn a_new_title_s_ratings_come_with_its_set() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = keyed(NAMES);
+    let (o, ctl) = the_round(&mut w);
+    assert_eq!(o, Outcome::Done);
+    let asked = w.asked();
+    let at = |p: &str| {
+        asked
+            .iter()
+            .position(|(_, t, _)| t.starts_with(p))
+            .unwrap_or_else(|| panic!("{p} in {asked:?}"))
+    };
+    let film = at("/tmdb/movie?");
+    assert!(film > at("/t/p/w342/posteren") && film > at("/t/p/original/"));
+    assert!(
+        film < at("/3/search/movie?query=Quiet%20Meadow"),
+        "{asked:?}"
+    );
+    assert!(at("/tmdb/show?") > at("/3/tv/701/season/1?"));
+    assert_eq!(mdb_asked(&w).len(), 2, "not again at the round's end");
+    let told = |news: News| ctl.news.iter().filter(|n| **n == news).count();
+    for kind in [TitleKind::Film, TitleKind::Show] {
+        assert_eq!(told(News::Ratings { kind }), 1);
+    }
+    assert_eq!(paper(&mut w).ratings.imdb, s(74, Some(48_210)));
+}
+
 #[test]
 fn ratings_come_after_tmdb_s_work_in_batches_and_are_kept() {
     if no_sqlite() {
         return;
     }
-    let mut w = keyed(NAMES);
+    let names = first_scan(NAMES);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut w = keyed(&names);
     let (o, ctl) = the_round(&mut w);
     assert_eq!(o, Outcome::Done);
     let asked = w.asked();

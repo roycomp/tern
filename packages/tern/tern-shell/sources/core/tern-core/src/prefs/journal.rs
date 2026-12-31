@@ -71,6 +71,7 @@ pub(super) fn describe(p: &Prefs) -> String {
         let from = match p.lock_of(d) {
             Lock::Fixed { variable, .. } => variable.to_string(),
             Lock::Auto => "auto".into(),
+            Lock::Info if d.key == super::POWER_SUSPEND_WITH_CEC => "this box can't sleep".into(),
             Lock::Info => "detected".into(),
             Lock::Open if p.store.get(d.key).is_some() => "store".into(),
             Lock::Open

@@ -80,6 +80,11 @@
 //!   own unit reads at boot, at every set or reset (the value shown, picked again, is written
 //!   again); a marker the core can't write or remove is refused [`Refusal::Failed`] and the
 //!   setting stays as it was. At start the setting shows what the marker says.
+//! - `power.suspend_with_cec`: whether the box sleeps when the TV is switched off
+//!   ([`crate::power`], "Sleep"), a [`Kind::Switch`], on by default, applied at once (a sleep
+//!   about to come is called off). Where the kernel can't suspend the box to memory it is off
+//!   and [`Lock::ReadOnly`], and a set is refused [`Refusal::ReadOnly`]: a UI shows it as not
+//!   available.
 //!
 //! # A UI's memory
 //!
@@ -346,7 +351,8 @@ pub enum Lock {
     /// Fixed by configuration: a `TERN_*` variable set for the program (a test's override)
     /// gives it, with this value as set.
     Fixed { variable: String, value: String },
-    /// Information read from the TV.
+    /// Information read from the TV; or, for a switch, something this box can't do
+    /// (`power.suspend_with_cec` where the kernel can't suspend it), which is off.
     ReadOnly,
 }
 
@@ -498,7 +504,8 @@ pub enum Refusal {
     Fixed { variable: String },
     /// Its Auto group's switch is on: switch it off first.
     Auto { group: AutoGroup },
-    /// Information: nothing to set.
+    /// Nothing to set: information, or a switch for something this box can't do
+    /// ([`Lock::ReadOnly`]).
     ReadOnly,
     /// The core never saw the request: [`crate::ui::REQUESTS`] of the UI's requests were
     /// waiting for it already (more asked at once than it takes between two passes, or a loop

@@ -469,5 +469,6 @@ System | Audio | Keep audio device alive -> audio.keep_alive
 Player | Language | Preferred audio language -> player.audio_language
 Player | Language | Preferred subtitle language -> player.subtitle_language
 System | Input | CEC client device mode -> cec.device_type
+System | Input | When the TV is switched off -> power.suspend_with_cec
 LibreELEC: System | OS Configuration | Timezone -> interface.time_zone
 LibreELEC: Network | Advanced Network Settings | Wait for network before starting Kodi -> network.wait_at_boot

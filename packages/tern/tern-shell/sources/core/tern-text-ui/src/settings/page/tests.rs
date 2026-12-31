@@ -323,6 +323,25 @@ fn an_environment_variable_wins_and_shows_as_fixed() {
     assert_eq!(dts.style, crate::settings::Style::Greyed);
 }
 
+/// Sleeping with the TV: a switch, or a line that says the box can't.
+#[test]
+fn a_box_that_can_t_sleep_says_so() {
+    let key = "power.suspend_with_cec";
+    let snap = FakeSettings::new().snapshot();
+    assert_eq!(
+        words(&snap, key),
+        (
+            "On".into(),
+            "Applies at once; the box sleeps when the TV is switched off, and wakes with it".into()
+        )
+    );
+    let snap = FakeSettings::new().without_suspend().snapshot();
+    assert_eq!(
+        words(&snap, key),
+        ("Off".into(), "This box can't sleep".into())
+    );
+}
+
 /// Keep audio device alive: on the Audio page after the Auto group (at the margin, open while
 /// the group's members are greyed by Auto), its value in minutes, Off or Always, and the
 /// line every audio setting has on when a change applies.

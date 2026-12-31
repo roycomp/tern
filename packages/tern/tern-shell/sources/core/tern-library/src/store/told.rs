@@ -252,6 +252,36 @@ impl Library {
         Ok(true)
     }
 
+    /// The group of `file`, a film (or, `kind`, an episode), and the TMDB id it goes by: the
+    /// one its name or an instance gave, else that of the title it is matched to; none when
+    /// it is something else.
+    pub(crate) fn match_of(
+        &mut self,
+        file: FileId,
+        kind: super::meta::TitleKind,
+    ) -> Result<Option<(super::meta::GroupId, Option<i64>)>> {
+        Ok(self
+            .stmt(
+                "SELECT g.id, coalesce(r.tmdb, CASE WHEN g.state = 1 THEN t.tmdb END) \
+                 FROM recognised r JOIN groups g ON g.id = r.grp \
+                 LEFT JOIN titles t ON t.id = g.title WHERE r.file = ?1 AND r.kind = ?2",
+            )?
+            .query_one(&[Value::Int(file.0), Value::Int(kind.code())], |r| {
+                Ok((super::meta::GroupId(r.int(0)?), r.opt_int(1)?))
+            })?)
+    }
+
+    /// The rows of the files matched as one in `group`, there or not.
+    pub(crate) fn rows_of_group(&mut self, group: super::meta::GroupId) -> Result<Vec<FileAt>> {
+        Ok(self
+            .stmt(
+                "SELECT f.id, f.place, p.root, f.path, f.missing_since IS NOT NULL \
+                 FROM recognised r JOIN files f ON f.id = r.file \
+                 JOIN places p ON p.id = f.place WHERE r.grp = ?1 ORDER BY f.id",
+            )?
+            .query(&[Value::Int(group.0)], read_at)?)
+    }
+
     /// Keeps the ids an instance gave for `file` (whether a film's, TMDB's, TVDB's).
     pub fn put_hint(
         &mut self,

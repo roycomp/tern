@@ -8,7 +8,9 @@
 //! [`candidates`] (each side of an `AKA`, sequel numbers as TMDB may write them), each
 //! through the same steps. [`pick`] takes, in order:
 //! 1. the one result whose title (or original title) is the name's and whose year is its
-//!    year;
+//!    year; unless one of that title a year off is at least [`FAR_AHEAD`] times as popular as
+//!    every one of them, all of known popularity (a file dated by its festival year beside an
+//!    obscure namesake of that year): that one;
 //! 2. else the one whose title is the name's and whose year is a year off (a release a year
 //!    later in another country);
 //! 3. else, with no year to go by, the one whose title is the name's;
@@ -25,6 +27,12 @@ use super::api::Found;
 
 /// How much more popular the top result must be than the next to be taken on that alone.
 pub const AHEAD: f64 = 3.0;
+/// How much more popular a result of the name's title a year off must be than those of its
+/// very year to be taken before them (step 1).
+pub const FAR_AHEAD: f64 = 10.0;
+/// A result less popular than this may have a namesake a year off [`FAR_AHEAD`] of it
+/// ([`little_known`]); one as popular isn't an obscure one.
+pub const WELL_KNOWN: f64 = 10.0;
 /// The shorter title of step 4 has at least this many words...
 pub const CLOSE_WORDS: usize = 2;
 /// ...or this many letters (one word).
@@ -290,6 +298,19 @@ fn close(a: &str, b: &str) -> bool {
     long.windows(short.len()).any(|w| w == short.as_slice())
 }
 
+/// Whether `r` is far more popular than `than` ([`FAR_AHEAD`]), the popularity of both known.
+fn far_ahead(r: &Found, than: &Found) -> bool {
+    than.popularity > 0.0 && r.popularity >= FAR_AHEAD * than.popularity
+}
+
+/// Whether the result `id` of the year's own search is little known ([`WELL_KNOWN`]): one of
+/// its title a year off, which that search leaves out, may be the one meant.
+pub fn little_known(results: &[Found], id: i64) -> bool {
+    results
+        .iter()
+        .any(|r| r.id == id && r.popularity < WELL_KNOWN)
+}
+
 /// The one of `fits`, or the one clearly more popular than the rest.
 fn one(fits: &[&Found]) -> Option<i64> {
     match fits {
@@ -319,14 +340,18 @@ pub fn pick(results: &[Found], title: &str, year: Option<u16>) -> Option<i64> {
                 .copied()
                 .filter(|r| r.year == Some(y))
                 .collect();
-            if !exact.is_empty() {
-                return one(&exact);
-            }
             let near: Vec<&Found> = titled
                 .iter()
                 .copied()
                 .filter(|r| r.year.is_some_and(|ry| ry.abs_diff(y) == 1))
                 .collect();
+            if !exact.is_empty() {
+                let far: Vec<&Found> = near
+                    .into_iter()
+                    .filter(|n| exact.iter().all(|e| far_ahead(n, e)))
+                    .collect();
+                return one(&far).or_else(|| one(&exact));
+            }
             if !near.is_empty() {
                 return one(&near);
             }
@@ -498,6 +523,58 @@ mod tests {
             found(2, "Ten Lanterns", Some(1999), 4.0),
         ];
         assert_eq!(pick(&even, "Ten Lanterns", None), None, "never a guess");
+    }
+
+    /// A film whose name gives the year before its release, beside an obscure namesake of
+    /// that very year: the well-known one, only when it is far ahead and nothing is guessed.
+    #[test]
+    fn a_namesake_a_year_off_wins_only_when_far_more_popular() {
+        let short = found(1, "Ten Lanterns", Some(2019), 0.5);
+        let film = found(2, "Ten Lanterns", Some(2020), 5.0);
+        let two = [short.clone(), film.clone()];
+        assert_eq!(pick(&two, "Ten Lanterns", Some(2019)), Some(2));
+        // either way round, and a year after as before
+        let two = [film.clone(), short.clone()];
+        assert_eq!(pick(&two, "Ten Lanterns", Some(2019)), Some(2));
+        let before = found(2, "Ten Lanterns", Some(2018), 5.0);
+        assert_eq!(
+            pick(&[short.clone(), before.clone()], "Ten Lanterns", Some(2019)),
+            Some(2)
+        );
+        // the year's own stays: the other less than ten times ahead, of another title, two
+        // years off, or its own popularity not known
+        for other in [
+            found(2, "Ten Lanterns", Some(2020), 4.9),
+            found(2, "Ten Lanterns Returns", Some(2020), 90.0),
+            found(2, "Ten Lanterns", Some(2021), 90.0),
+        ] {
+            let r = [short.clone(), other];
+            assert_eq!(pick(&r, "Ten Lanterns", Some(2019)), Some(1), "{r:?}");
+        }
+        let unknown = found(1, "Ten Lanterns", Some(2019), 0.0);
+        assert_eq!(
+            pick(&[unknown, film.clone()], "Ten Lanterns", Some(2019)),
+            Some(1)
+        );
+        // two far ahead and not told apart: neither, the year's own
+        let r = [
+            short.clone(),
+            film.clone(),
+            found(3, "Ten Lanterns", Some(2018), 6.0),
+        ];
+        assert_eq!(pick(&r, "Ten Lanterns", Some(2019)), Some(1));
+        // the film's own year: itself
+        assert_eq!(
+            pick(&[short.clone(), film], "Ten Lanterns", Some(2020)),
+            Some(2)
+        );
+        // which answers of the year's search are looked at again
+        assert!(little_known(&[short], 1));
+        assert!(!little_known(
+            &[found(1, "Ten Lanterns", Some(2019), 10.0)],
+            1
+        ));
+        assert!(!little_known(&[], 1));
     }
 
     #[test]

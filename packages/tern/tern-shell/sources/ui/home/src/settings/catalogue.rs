@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(c.rows.len(), 428);
         assert_eq!(c.sections().len(), 12);
         assert_eq!(c.sections()[0], "Player");
-        assert_eq!(c.rows.iter().filter(|r| r.tern.is_some()).count(), 20);
+        assert_eq!(c.rows.iter().filter(|r| r.tern.is_some()).count(), 21);
         assert_eq!(Catalogue::builtin().rows.len(), 428);
         assert_eq!(
             c.categories("Interface"),

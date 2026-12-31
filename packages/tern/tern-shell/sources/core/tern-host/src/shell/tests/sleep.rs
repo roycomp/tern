@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The sleep with the TV through the loop (docs/decisions/0024-suspend-with-the-tv.md): the
+//! system's answer and the clock that shows a sleep are the test's; the rules' timing is
+//! `sleep::tests`'.
+
+use super::*;
+use crate::library::tests::{Fs, Scratch, config_for_shell, no_sqlite};
+use crate::sleep::{AFTER, Failures, SLEEPS_WITHIN, SleepConfig, TRY_AGAIN};
+use std::sync::atomic::AtomicU64;
+use tern_api::library::{LibraryEvent, LibraryRequest, StoreHealth};
+use tern_api::settings::{Lock, Refusal as SettingsRefused, SettingsEvent as ApiSettingsEvent};
+
+const SETTING: &str = "power.suspend_with_cec";
+
+/// The system: what it says, how often it was asked, and how long the box has slept.
+#[derive(Clone, Default)]
+struct System {
+    asked: Arc<AtomicU32>,
+    refuses: Arc<AtomicBool>,
+    /// Seconds.
+    slept: Arc<AtomicU64>,
+    /// The kernel's count of suspends.
+    count: Arc<AtomicU64>,
+    /// How often its account of the failed ones was read.
+    failures: Arc<AtomicU32>,
+    ssh: Arc<AtomicBool>,
+}
+
+impl System {
+    fn config(&self, shares: &[&str]) -> SleepConfig {
+        let (s, clock, ssh) = (self.clone(), self.slept.clone(), self.ssh.clone());
+        let (count, failures) = (self.count.clone(), self.failures.clone());
+        let shares: Vec<PathBuf> = shares.iter().map(PathBuf::from).collect();
+        SleepConfig {
+            suspend: Box::new(move || {
+                s.asked.fetch_add(1, Ordering::SeqCst);
+                match s.refuses.load(Ordering::SeqCst) {
+                    true => Err(PowerRefusal::Failed { status: Some(1) }),
+                    false => Ok(()),
+                }
+            }),
+            slept: Box::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
+            count: Box::new(move || Some(count.load(Ordering::SeqCst))),
+            failures: Box::new(move || {
+                failures.fetch_add(1, Ordering::SeqCst);
+                Failures::default()
+            }),
+            ssh: Box::new(move || ssh.load(Ordering::SeqCst)),
+            shares: Box::new(move || shares.clone()),
+        }
+    }
+
+    fn asked(&self) -> u32 {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    /// The box slept this long.
+    fn sleep(&self, seconds: u64) {
+        self.slept.fetch_add(seconds, Ordering::SeqCst);
+    }
+}
+
+impl Rig {
+    /// The setting, switched as a UI does.
+    fn switch(&mut self, on: bool) {
+        self.set(|id| ApiSettingsRequest::Set {
+            id,
+            key: SETTING.into(),
+            value: Value::Switch(on),
+        });
+    }
+}
+
+fn redraws(r: &Rig) -> usize {
+    let news = r.plane_news();
+    news.iter().filter(|e| **e == PlaneEvent::Redraw).count()
+}
+
+fn sent(kernel: &Arc<Mutex<FakeKernel>>) -> Vec<Vec<u8>> {
+    kernel.lock().expect("the adapter").sent.clone()
+}
+
+/// The TV off as a file plays: the file stops, the box sleeps. Woken: CEC, the display and the
+/// UI are set up again at once, the TV is asked; once it says it is on, the shares are looked
+/// at and then the library. The box announces itself to nobody.
+#[test]
+fn the_box_sleeps_and_wakes_with_the_tv() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/videos/Films/Ten Lanterns (1999).mkv", 4_000_000_000)]);
+    let system = System::default();
+    let mut r = Rig::new(Options {
+        cec: Some(0x1000),
+        hotplug: Some(Hotplugs::default()),
+        library: Some(config_for_shell(&scratch, &fs)),
+        sleep: Some(system.config(&["/media/videos/Films", "/media/videos"])),
+        ..Options::default()
+    });
+    r.ready();
+    let scans = |r: &Rig| {
+        let events = r.core_events().into_iter();
+        events
+            .filter(|e| matches!(e, CoreEvent::Library(LibraryEvent::Scanned { .. })))
+            .count()
+    };
+    r.until("the first scan", |r| scans(r) > 0);
+    let kernel = r.cec.clone().expect("an adapter");
+    let bus = |bytes: &[u8]| kernel.lock().expect("the adapter").bus(bytes);
+    r.open(film("a.mkv"));
+    r.until("the film", |r| r.shell.sessions.playing());
+
+    bus(&[0x0f, 0x36]);
+    r.until("its end", |r| r.shell.sessions.current_open().is_none());
+    r.wait(AFTER - Duration::from_millis(1));
+    assert_eq!(system.asked(), 0);
+    r.wait(Duration::from_millis(1));
+    assert_eq!(system.asked(), 1);
+
+    // asleep for the night
+    kernel.lock().expect("the adapter").sleep();
+    system.sleep(8 * 3600);
+    let before = (redraws(&r), r.shown().hotplugs, scans(&r));
+    r.wait(Duration::from_millis(500));
+    assert_eq!(r.script.wakes.load(Ordering::SeqCst), 1);
+    assert!(redraws(&r) > before.0, "the clock has moved on");
+    assert!(r.shown().hotplugs > before.1, "the TV is looked at");
+    assert_eq!(
+        kernel.lock().expect("the adapter").claims,
+        2,
+        "claimed anew"
+    );
+    assert!(sent(&kernel).is_empty(), "the box says nothing by itself");
+    r.wait(Duration::from_secs(2));
+    assert_eq!(sent(&kernel), [vec![0x40, 0x8f]], "is the TV on?");
+    assert_eq!(scans(&r), before.2, "not until the box stays awake");
+    bus(&[0x04, 0x90, 0x00]);
+    r.until("the library's look", |r| scans(r) > before.2);
+    assert_eq!(system.asked(), 1);
+    r.wait(Duration::from_secs(600));
+    assert_eq!(system.asked(), 1, "the TV is on: the box stays awake");
+    assert!(
+        !kernel
+            .lock()
+            .expect("the adapter")
+            .sent_opcode(msg::ACTIVE_SOURCE)
+    );
+    assert_eq!(sent(&kernel).len(), 1);
+}
+
+/// Clocks that show no sleep, and the kernel's count alone: CEC is set up again all the same, so
+/// the TV can say it is on, and the box in use isn't put to sleep again.
+#[test]
+fn a_sleep_the_clocks_don_t_show_is_a_sleep_all_the_same() {
+    let system = System::default();
+    let mut r = Rig::new(Options {
+        cec: Some(0x1000),
+        sleep: Some(system.config(&[])),
+        ..Options::default()
+    });
+    r.ready();
+    let kernel = r.cec.clone().expect("an adapter");
+    let bus = |bytes: &[u8]| kernel.lock().expect("the adapter").bus(bytes);
+    bus(&[0x0f, 0x36]);
+    r.turn();
+    r.wait(AFTER);
+    assert_eq!(system.asked(), 1);
+    kernel.lock().expect("the adapter").sleep();
+    system.count.store(1, Ordering::SeqCst);
+    r.wait(Duration::from_millis(500));
+    assert_eq!(kernel.lock().expect("the adapter").claims, 2);
+    r.turn();
+    // the remote's key arrives, and the box stays awake
+    bus(&[0x04, 0x44, 0x01]);
+    r.turn();
+    r.wait(SLEEPS_WITHIN);
+    r.wait(TRY_AGAIN * 2);
+    assert_eq!(
+        (system.asked(), r.script.wakes.load(Ordering::SeqCst)),
+        (1, 1)
+    );
+}
+
+/// Neither sign: the kernel's account is read for the journal, and the sleep tried once more.
+#[test]
+fn a_sleep_that_doesn_t_come_is_accounted_for() {
+    let system = System::default();
+    let mut r = Rig::new(Options {
+        sleep: Some(system.config(&[])),
+        ..Options::default()
+    });
+    r.ready();
+    r.event(Event::TvStandby);
+    r.wait(AFTER);
+    let before = system.failures.load(Ordering::SeqCst);
+    r.wait(SLEEPS_WITHIN);
+    assert_eq!(system.failures.load(Ordering::SeqCst), before + 1);
+    assert_eq!(system.asked(), 1);
+    r.wait(TRY_AGAIN);
+    assert_eq!(system.asked(), 2);
+    assert_eq!(r.script.wakes.load(Ordering::SeqCst), 0);
+}
+
+/// Shares that aren't back yet are looked at again, the library waiting for them, but not for
+/// ever.
+#[test]
+fn the_library_waits_for_the_shares_after_a_wake() {
+    let system = System::default();
+    let mut r = Rig::new(Options {
+        sleep: Some(system.config(&["/media/none", "/media/videos"])),
+        ..Options::default()
+    });
+    r.ready();
+    system.sleep(60);
+    r.turn();
+    r.event(Event::TvOn);
+    let left = |r: &Rig| r.shell.shares_back.as_ref().map(|s| s.left.len());
+    assert_eq!(left(&r), Some(2));
+    // the one that is there is seen after the other failed
+    r.until("the first look", |r| {
+        r.shell.shares_back.as_ref().is_some_and(|s| {
+            s.next.is_some() && s.left.front() == Some(&PathBuf::from("/media/videos"))
+        })
+    });
+    r.wait(SHARE_AGAIN);
+    r.until("the second look", |r| left(r) == Some(1));
+    r.wait(SHARES_WITHIN);
+    assert_eq!(left(&r), None);
+    // a UI is told of none of these looks
+    assert!(
+        !r.core_events()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::Browse(_)))
+    );
+}
+
+/// The setting, off or switched off in time, and a file that goes on hold the box awake; so
+/// does a connection over SSH.
+#[test]
+fn the_box_stays_awake_while_something_holds_it() {
+    let system = System::default();
+    let mut r = Rig::new(Options {
+        sleep: Some(system.config(&[])),
+        ..pausing()
+    });
+    r.ready();
+    r.open(film("a.mkv"));
+    r.until("the film", |r| r.shell.sessions.playing());
+    r.event(Event::TvStandby);
+    r.wait(Duration::from_secs(600));
+    assert_eq!(system.asked(), 0, "a file paused is a file open");
+    r.command(|session| PlaybackRequest::Stop { session });
+    r.until("its end", |r| r.shell.sessions.current_open().is_none());
+    system.ssh.store(true, Ordering::SeqCst);
+    r.wait(Duration::from_secs(600));
+    assert_eq!(system.asked(), 0, "an update may be on its way");
+    r.switch(false);
+    system.ssh.store(false, Ordering::SeqCst);
+    for _ in 0..100 {
+        r.wait(Duration::from_secs(5));
+    }
+    r.event(Event::TvStandby);
+    r.wait(Duration::from_secs(600));
+    assert_eq!(system.asked(), 0, "the setting is off");
+    r.switch(true);
+    r.event(Event::TvOn);
+    r.event(Event::TvStandby);
+    r.until("the setting saved", |r| {
+        !r.shell.saver.as_ref().is_some_and(|s| s.busy())
+    });
+    r.wait(AFTER);
+    assert_eq!(system.asked(), 1);
+}
+
+/// A check of the library's database holds the box awake until it is answered.
+#[test]
+fn a_check_of_the_store_holds_the_box_awake() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[]);
+    let system = System::default();
+    let mut r = Rig::new(Options {
+        library: Some(config_for_shell(&scratch, &fs)),
+        sleep: Some(system.config(&[])),
+        ..Options::default()
+    });
+    r.ready();
+    r.event(Event::TvStandby);
+    // asked in the pass in which the box would sleep
+    r.now += AFTER;
+    let core = r.ui.core();
+    core.ask(LibraryRequest::CheckStore.into());
+    r.turn();
+    assert!(system.asked() == 0 || !r.shell.checking);
+    r.until("the answer", |r| {
+        r.core_events().iter().any(|e| {
+            matches!(
+                e,
+                CoreEvent::Library(LibraryEvent::StoreChecked {
+                    health: StoreHealth::Sound
+                })
+            )
+        })
+    });
+    assert!(!r.shell.checking);
+    r.wait(Duration::from_secs(5));
+    assert_eq!(system.asked(), 1);
+}
+
+/// A sleep the system refuses is tried once more, and no UI hears of it.
+#[test]
+fn a_refused_sleep_is_tried_once_more() {
+    let system = System::default();
+    system.refuses.store(true, Ordering::SeqCst);
+    let mut r = Rig::new(Options {
+        sleep: Some(system.config(&[])),
+        ..Options::default()
+    });
+    r.ready();
+    r.event(Event::TvStandby);
+    r.wait(AFTER);
+    assert_eq!(system.asked(), 1);
+    r.wait(TRY_AGAIN);
+    assert_eq!(system.asked(), 2);
+    r.wait(TRY_AGAIN * 60);
+    assert_eq!(system.asked(), 2);
+    assert!(r.power_told().is_empty());
+}
+
+/// A UI that reads nothing isn't taken for hung because of the seconds before a sleep.
+#[test]
+fn the_ui_s_time_to_read_begins_anew_at_a_wake() {
+    let system = System::default();
+    let mut r = Rig::new(Options {
+        sleep: Some(system.config(&[])),
+        front: FrontConfig {
+            hang_after: Duration::from_millis(1500),
+            stop_within: tern_api::ui::STOP_WITHIN,
+        },
+        ..Options::default()
+    });
+    r.ready();
+    r.ui.behave(Behave::Freeze);
+    std::thread::sleep(Duration::from_millis(50));
+    r.event(Event::TvOn);
+    std::thread::sleep(Duration::from_millis(1600));
+    system.sleep(60);
+    r.turn();
+    assert!(r.shell.ending.is_none(), "it slept");
+    std::thread::sleep(Duration::from_millis(1600));
+    r.turn();
+    assert!(r.shell.ending.is_some(), "it hangs all the same");
+    r.ui.behave(Behave::Read);
+}
+
+/// A box that can't sleep: the setting is there, off, and refuses a change.
+#[test]
+fn a_box_that_can_t_sleep_never_does() {
+    let system = System::default();
+    let mut r = Rig::new(Options {
+        sleep: Some(system.config(&[])),
+        no_suspend: true,
+        ..Options::default()
+    });
+    r.ready();
+    let told = r.ui.start().settings.get(SETTING).cloned().expect("it");
+    assert_eq!(
+        (told.value, told.lock),
+        (Value::Switch(false), Lock::ReadOnly)
+    );
+    r.switch(true);
+    assert!(r.core_events().iter().any(|e| matches!(
+        e,
+        CoreEvent::Settings(ApiSettingsEvent::Refused {
+            refusal: SettingsRefused::ReadOnly,
+            ..
+        })
+    )));
+    r.event(Event::TvStandby);
+    r.wait(Duration::from_secs(600));
+    assert_eq!(system.asked(), 0);
+}

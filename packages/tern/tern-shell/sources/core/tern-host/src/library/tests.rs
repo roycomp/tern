@@ -268,6 +268,8 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         // no FFmpeg here: a test gives its own probe
         probe: Arc::new(|_| Err(tern_media::probe::ProbeFailure::NoProbe)),
         probe_within: Duration::from_secs(2),
+        warm_settle: Duration::from_millis(20),
+        available: Arc::new(|| Some(1 << 30)),
         search_wait: Duration::from_millis(30),
         search_retry: Duration::from_millis(200),
         // none there: Explore's country is the language's, else the US
@@ -1890,6 +1892,7 @@ fn the_library_s_threads_run_at_their_tiers() {
             "library-search",
             "library-tmdb",
             "library-told",
+            "library-warm",
         ]
     );
     for (name, id) in ids {

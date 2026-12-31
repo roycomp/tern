@@ -6,13 +6,15 @@
 The Raspberry Pi 5 bootloader (2026-12-02 or newer) can suspend the Pi to RAM and wake it on
 the HDMI events its EEPROM config names: WAKE_SOURCES, with the Pi's CEC addresses in
 WAKE_CEC_PA and WAKE_CEC_LA (the low 16 bits for HDMI0, the high 16 for HDMI1). Tern's
-program, tern-shell, owns CEC: it is to claim the Pi's logical address and to put the Pi to
-sleep when the TV sends Standby. Tern assumes one TV, on HDMI0 (next to the USB-C power
-input), and wakes on:
+program, tern-shell, owns CEC: it claims the Pi's logical address and suspends the Pi when the
+TV goes to standby (docs/decisions/0024). Tern assumes one TV, on HDMI0 (next to the USB-C
+power input), and wakes on:
 
   bit 0  hot plug attach: the TV raised hot plug (many TVs do as they turn on)
   bit 2  Set Stream Path to the Pi's physical address: the TV selected the Pi's input
   bit 4  User Control Pressed (power), sent to the Pi's logical address
+  bit 6  Routing Change to the Pi's physical address, which some TVs (LG's) send instead of
+         Set Stream Path; only with a bootloader of 2026-12-15 or newer, which knows it
 
 It leaves out bit 1 (hot plug detach) and bit 5 (any message sent to the Pi), which wakes the
 Pi again at once on some TVs.
@@ -52,6 +54,9 @@ import tempfile
 import time
 
 ATTACH, STREAM_PATH, POWER_KEY = 0x01, 0x04, 0x10
+ROUTING_CHANGE = 0x40
+# BUILD_TIMESTAMP of rpi-eeprom's pieeprom-2026-12-15.bin, the first that knows bit 6
+ROUTING_CHANGE_SINCE = 1797351855
 HDMI0 = 0
 WAKE_KEYS = ("WAKE_SOURCES", "WAKE_CEC_PA", "WAKE_CEC_LA")
 PA_INVALID = 0xFFFF
@@ -177,13 +182,15 @@ def pa_text(pa):
     return ".".join(str((pa >> shift) & 0xF) for shift in (12, 8, 4, 0))
 
 
-def wake_values(addr):
+def wake_values(addr, build=None):
     """The wake values for HDMI0, once a TV gave it a physical address and tern-shell claimed
-    a logical one; None until then."""
+    a logical one; None until then. build is the running bootloader's, for what it knows."""
     if not addr or addr["pa"] == PA_INVALID or addr["la"] is None:
         return None
-    return {"WAKE_SOURCES": ATTACH | STREAM_PATH | POWER_KEY,
-            "WAKE_CEC_PA": addr["pa"], "WAKE_CEC_LA": addr["la"]}
+    sources = ATTACH | STREAM_PATH | POWER_KEY
+    if build and build >= ROUTING_CHANGE_SINCE:
+        sources |= ROUTING_CHANGE
+    return {"WAKE_SOURCES": sources, "WAKE_CEC_PA": addr["pa"], "WAKE_CEC_LA": addr["la"]}
 
 
 def with_hdmi1_kept(current, hdmi0):
@@ -435,7 +442,7 @@ def would_write(ports, config):
         return None, "This bootloader can't put the Pi to sleep."
     if pending():
         return None, "A bootloader update is waiting for a restart."
-    hdmi0 = wake_values(ports.get(HDMI0))
+    hdmi0 = wake_values(ports.get(HDMI0), running_build())
     if hdmi0 is None:
         return None, ("HDMI0 has no TV address or tern-shell hasn't claimed a logical address "
                       "yet.")
@@ -459,7 +466,7 @@ def status():
         "ports": {str(p): {"pa": pa_text(a["pa"]), "la": a["la"]} for p, a in ports.items()},
         "current": {key: f"0x{value:x}" for key, value in config_values(config).items()},
         "wanted": {key: f"0x{value:x}" for key, value in
-                   (wake_values(ports.get(HDMI0)) or {}).items()},
+                   (wake_values(ports.get(HDMI0), running_build()) or {}).items()},
         "would_write": ({key: f"0x{value:x}" for key, value in values.items()}
                         if values else None),
         "would_write_reason": why,
@@ -475,7 +482,7 @@ def wait_for_tv():
     settling its CEC addresses as it starts)."""
     previous = None
     while True:
-        values = wake_values(read_ports(report=False).get(HDMI0))
+        values = wake_values(read_ports(report=False).get(HDMI0), running_build())
         if values is not None and values == previous:
             return values
         previous = values

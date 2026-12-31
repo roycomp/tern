@@ -95,39 +95,39 @@ impl Transport for FakeTmdb {
             return Ok(ok(JPEG));
         }
         let empty = br#"{"page":1,"results":[]}"#;
-        Ok(
-            if t.starts_with("/3/search/movie?query=The%20Paper%20Boat") {
-                ok(SEARCH.as_bytes())
-            } else if t.starts_with("/3/search/movie") {
-                ok(empty)
-            } else if t.starts_with("/3/movie/501/images?") {
-                ok(br#"{"id":501,"posters":[
+        Ok(if let Some(body) = ready::answer(t) {
+            ok(body.as_bytes())
+        } else if t.starts_with("/3/search/movie?query=The%20Paper%20Boat") {
+            ok(SEARCH.as_bytes())
+        } else if t.starts_with("/3/search/movie") {
+            ok(empty)
+        } else if t.starts_with("/3/movie/501/images?") {
+            ok(br#"{"id":501,"posters":[
                     {"file_path":"/pa.jpg","iso_639_1":"en","vote_average":5.0},
                     {"file_path":"/pb.jpg","iso_639_1":null,"vote_average":9.0},
                     {"file_path":"/pa.jpg","iso_639_1":"en","vote_average":1.0},
                     {"file_path":"/pc.jpg","iso_639_1":"en","vote_average":7.0}],
                     "backdrops":[{"file_path":"/ba.jpg","iso_639_1":null}]}"#)
-            } else if t.starts_with("/3/movie/501?") {
-                ok(MOVIE.as_bytes())
-            } else if t.starts_with("/3/search/tv?query=Harbour%20Lights") {
-                ok(br#"{"results":[{"id":701,"name":"Harbour Lights","first_air_date":"2019-01-15","popularity":4}]}"#)
-            } else if t.starts_with("/3/tv/701/season/1?") {
-                ok(SEASON.as_bytes())
-            } else if t.starts_with("/3/tv/701?") {
-                ok(TV.as_bytes())
-            } else if let Some(body) = loft_answer(t) {
-                ok(body.as_bytes())
-            } else if let Some(body) = mdb::tmdb_answer(t) {
-                ok(body.as_bytes())
-            } else if t.starts_with("/3/find/tt0000042?") {
-                ok(br#"{"movie_results":[{"id":42,"title":"Old Song","release_date":"1960-01-01"}]}"#)
-            } else if t.starts_with("/3/movie/42?") || t.starts_with("/3/movie/77?") {
-                let id = if t.starts_with("/3/movie/42") { 42 } else { 77 };
-                ok(format!(r#"{{"id":{id},"title":"By Its Id"}}"#).as_bytes())
-            } else {
-                status(404)
-            },
-        )
+        } else if t.starts_with("/3/movie/501?") {
+            ok(MOVIE.as_bytes())
+        } else if t.starts_with("/3/search/tv?query=Harbour%20Lights") {
+            ok(br#"{"results":[{"id":701,"name":"Harbour Lights","first_air_date":"2019-01-15","popularity":4}]}"#)
+        } else if t.starts_with("/3/tv/701/season/1?") {
+            ok(SEASON.as_bytes())
+        } else if t.starts_with("/3/tv/701?") {
+            ok(TV.as_bytes())
+        } else if let Some(body) = loft_answer(t) {
+            ok(body.as_bytes())
+        } else if let Some(body) = mdb::tmdb_answer(t) {
+            ok(body.as_bytes())
+        } else if t.starts_with("/3/find/tt0000042?") {
+            ok(br#"{"movie_results":[{"id":42,"title":"Old Song","release_date":"1960-01-01"}]}"#)
+        } else if t.starts_with("/3/movie/42?") || t.starts_with("/3/movie/77?") {
+            let id = if t.starts_with("/3/movie/42") { 42 } else { 77 };
+            ok(format!(r#"{{"id":{id},"title":"By Its Id"}}"#).as_bytes())
+        } else {
+            status(404)
+        })
     }
 }
 
@@ -646,14 +646,23 @@ fn the_pace_counts_from_each_request_s_start() {
     }
 }
 
-/// A matched title's poster comes right after it (the shelves fill as matching goes), the
-/// backdrops and logos after every group; a UI's own ask before either.
+/// `names`, and films TMDB doesn't know after them: more than [`FEW_NEW`] never tried until
+/// the last of `names` is, as at a library's first scan.
+fn first_scan(names: &[&str]) -> Vec<String> {
+    let rest = (0..=FEW_NEW).map(|i| format!("Filler Reel {} (2001).mkv", 20 + i));
+    names.iter().map(|n| n.to_string()).chain(rest).collect()
+}
+
+/// At a first scan, a matched title's poster comes right after it (the shelves fill as
+/// matching goes), the backdrops and logos after every group; a UI's own ask before either.
 #[test]
 fn a_poster_follows_each_match_and_the_rest_comes_after() {
     if no_sqlite() {
         return;
     }
-    let mut w = world("posters", NAMES);
+    let names = first_scan(NAMES);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut w = world("posters", &names);
     let mut ctl = FakeControl::new(w.clock.clone());
     assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
     let asked = w.asked();
@@ -669,9 +678,148 @@ fn a_poster_follows_each_match_and_the_rest_comes_after() {
     assert!(targets[film + 1].contains("/posteren"), "{targets:?}");
     // then the next group's search, before any backdrop or logo
     assert!(targets[film + 2].starts_with("/3/search/movie?query=Quiet%20Meadow"));
-    let last_group = at("/3/tv/701/season/1?");
+    let last_group = targets
+        .iter()
+        .rposition(|t| t.starts_with("/3/"))
+        .expect("TMDB asked");
     let backdrop = at("/t/p/original/");
     assert!(backdrop > last_group, "{targets:?}");
+}
+
+/// A few titles new on the box: each has its whole set, poster, backdrop and logo, before
+/// the next group is looked at, and is said matched before any of them comes; a picture that
+/// fails holds nothing up; an Explore poster had and dropped before the film came is fetched.
+#[test]
+fn a_new_title_gets_its_whole_set_at_once() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("whole-set", NAMES);
+    let logo = "/t/p/w500/";
+    w.net.special.push((logo, 404));
+    // the film's poster as an Explore list left it: had, then dropped for room
+    let poster = w
+        .lib
+        .picture_rows(&[store::meta::PictureRef {
+            path: "/posteren2.jpg".into(),
+            size: "w342",
+        }])
+        .expect("row")[0];
+    w.lib
+        .picture_fetched(poster, "aa/aa00000000000001", 10, NOW - 7200)
+        .expect("fetched");
+    w.lib.picture_dropped(poster).expect("dropped");
+    let mut ctl = FakeControl::new(w.clock.clone());
+    ctl.in_use = vec![poster];
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let asked = w.asked();
+    let targets: Vec<&str> = asked.iter().map(|(_, t, _)| t.as_str()).collect();
+    let film = targets
+        .iter()
+        .position(|t| t.starts_with("/3/movie/501?"))
+        .expect("the film's details");
+    assert!(
+        targets[film + 1].starts_with("/t/p/w342/posteren2.jpg"),
+        "{targets:?}"
+    );
+    assert!(
+        targets[film + 2].starts_with("/t/p/original/"),
+        "{targets:?}"
+    );
+    assert!(targets[film + 3].starts_with(logo), "{targets:?}");
+    assert!(
+        targets[film + 4].starts_with("/3/search/movie?query=Quiet%20Meadow"),
+        "asked once, then the next group: {targets:?}"
+    );
+    let first = |f: &dyn Fn(&News) -> bool| ctl.news.iter().position(f).expect("told");
+    let matched = first(&|n| matches!(n, News::Matched { kind, .. } if *kind == TitleKind::Film));
+    assert!(matched < first(&|n| *n == News::Picture(poster)));
+}
+
+/// An id TMDB has no title under any more (one an instance still gives): matched by its name,
+/// not left without a title.
+#[test]
+fn an_id_gone_from_tmdb_falls_back_to_the_name() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world(
+        "id-gone",
+        &[
+            "The Paper Boat (2011) {tmdb-990}.mkv",
+            "Quiet Meadow (2004) {tmdb-991}.mkv",
+        ],
+    );
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let mut matched: Vec<Option<i64>> = w
+        .lib
+        .list(Kind::Films, Order::Title, 10)
+        .expect("films")
+        .into_iter()
+        .map(|i| i.title.map(|t| t.tmdb))
+        .collect();
+    matched.sort();
+    assert_eq!(matched, [None, Some(501)]);
+}
+
+/// A file dated the year before its film's release, beside an obscure short of that very
+/// year: the year's search finds the short alone, so what the title's finds a year off is
+/// looked at too; a well-known answer is taken at once, and so is a little known one with
+/// nothing far ahead beside it.
+#[test]
+fn a_little_known_answer_is_looked_at_beside_the_years_around() {
+    if no_sqlite() {
+        return;
+    }
+    let found = |films: &[(i64, u16, f64)]| {
+        let films: Vec<String> = films
+            .iter()
+            .map(|(id, year, popularity)| {
+                format!(
+                    r#"{{"id":{id},"title":"Low Tide","release_date":"{year}-05-01","popularity":{popularity}}}"#
+                )
+            })
+            .collect();
+        Ok(ok(
+            format!(r#"{{"results":[{}]}}"#, films.join(",")).as_bytes()
+        ))
+    };
+    let short = (77, 2019, 0.4);
+    for (n, year, both, id) in [
+        (0, (77, 2019, 0.4), Some((42, 2020, 9.0)), 42),
+        (1, (77, 2019, 0.4), Some((42, 2020, 3.0)), 77),
+        (2, (77, 2019, 30.0), None, 77),
+    ] {
+        let mut w = world(
+            &format!("beside-{n}"),
+            &["Low Tide (2020)/Low Tide (2019).mkv"],
+        );
+        w.net.queued.push(found(&[year]));
+        if let Some(film) = both {
+            w.net.queued.push(found(&[film, short]));
+        }
+        let mut ctl = FakeControl::new(w.clock.clone());
+        assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+        let g = w.lib.films().expect("films")[0].files[0]
+            .group
+            .expect("grouped")
+            .0;
+        let title = w.lib.title_ref_of_group(g).expect("read").map(|t| t.2);
+        assert_eq!(title, Some(id), "case {n}");
+        let searches: Vec<bool> = w
+            .asked()
+            .iter()
+            .filter(|(_, t, _)| t.starts_with("/3/search/movie"))
+            .map(|(_, t, _)| t.contains("primary_release_year=2019"))
+            .collect();
+        let expected: &[bool] = if both.is_some() {
+            &[true, false]
+        } else {
+            &[true]
+        };
+        assert_eq!(searches, expected, "case {n}");
+    }
 }
 
 /// Where matching stands, in counts: before a round every group is to do; after it, the
@@ -1126,6 +1274,7 @@ fn a_round_drops_the_pictures_nothing_names() {
 }
 
 mod mdb;
+mod ready;
 
 /// TMDB's answers for the films of two collections (ADR-0018): "Loft One" (611) and "Loft
 /// Two" (612) of collection 9001, "Lone Harbour" (621) alone of 9002 on the box.

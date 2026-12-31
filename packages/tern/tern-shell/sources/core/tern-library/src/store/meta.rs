@@ -20,12 +20,14 @@
 //! that a file recognised later under their key goes to the same one ([`Library::group_for`]).
 //!
 //! **A picture** is a TMDB path at one size; its row is made when a title names it, its file
-//! when it is fetched. The cache's total is held under its cap by dropping the files used
-//! longest ago ([`Library::evict_pictures`]); the row stays, so the picture can be fetched
-//! again when asked, while something names it (else it goes at the next round's start:
-//! [`Library::drop_unused_pictures`]). A title's poster, backdrop and logo are fetched again
-//! after [`REFRESH_AFTER`]; any file is dropped after [`PICTURE_KEPT_AT_MOST`]
-//! ([`Library::drop_old_pictures`]: TMDB's 6 months).
+//! when it is fetched. The cache's total is held under its cap by dropping files
+//! ([`Library::evict_pictures`]): those that aren't the library's own first (Explore's, a
+//! chooser's, a title's that left), the used longest ago first, and the posters, backdrops and
+//! logos of the titles there and of the collections shown last of all; the row stays, so the
+//! picture can be fetched again when asked, while something names it (else it goes at the next
+//! round's start: [`Library::drop_unused_pictures`]). A title's poster, backdrop and logo are
+//! fetched again after [`REFRESH_AFTER`]; any file is dropped after [`PICTURE_KEPT_AT_MOST`]
+//! ([`Library::drop_old_pictures`]: TMDB's 6 months), those of a title there fetched anew.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -50,10 +52,18 @@ pub const RETRY_UNMATCHED: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const RETRY_REFRESH: Duration = Duration::from_secs(24 * 3600);
 /// A picture is fetched again this long after it was (a poster, backdrop or logo of a
 /// matched title there; [`REFRESH_AFTER`]), and its file dropped at the latest this long
-/// after (TMDB's terms: nothing kept longer than 6 months; fetched again when asked).
+/// after (TMDB's terms: nothing kept longer than 6 months; a title's there fetched anew, any
+/// other when asked).
 pub const PICTURE_KEPT_AT_MOST: Duration = Duration::from_secs(180 * 24 * 3600);
 /// A picture whose fetch failed this many times isn't fetched again until its title is.
 pub const PICTURE_TRIES: i64 = 3;
+/// A picture's last use is written at most this often: it orders what the cache drops, and
+/// each write is one more on the box's card.
+pub const PICTURE_USED_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// A picture that isn't the library's own (an Explore list's, a chooser's) isn't dropped for
+/// room this soon after it came: with a cache the library's own fill, it would go before the
+/// UI that wanted it asks for it, and be fetched again without end.
+pub const PICTURE_SPARED: Duration = Duration::from_secs(3600);
 /// The cast kept for a title, in billing order.
 pub const CAST_KEPT: usize = 20;
 
@@ -480,6 +490,48 @@ macro_rules! collections_there {
         )
     };
 }
+/// One of the three pictures (`poster`, `backdrop`, `logo`) of every title with a file there
+/// and every collection shown (a `SELECT` of picture ids, for a subquery).
+macro_rules! own_pictures {
+    ($which:literal) => {
+        concat!(
+            "SELECT tt.",
+            $which,
+            " FROM titles tt WHERE tt.id IN ",
+            titles_there!(),
+            " UNION SELECT cc.",
+            $which,
+            " FROM collections cc WHERE cc.tmdb IN ",
+            collections_there!()
+        )
+    };
+}
+/// The three pictures of every title there and every collection shown (as [`own_pictures`]).
+macro_rules! own_three {
+    () => {
+        concat!(
+            own_pictures!("poster"),
+            " UNION ",
+            own_pictures!("backdrop"),
+            " UNION ",
+            own_pictures!("logo")
+        )
+    };
+}
+/// The titles there's other pictures: the stills of their episodes, their seasons' posters,
+/// their casts' portraits (as [`own_pictures`]).
+macro_rules! own_others {
+    () => {
+        concat!(
+            "SELECT ee.still FROM episodes ee WHERE ee.title IN ",
+            titles_there!(),
+            " UNION SELECT ss.poster FROM seasons ss WHERE ss.title IN ",
+            titles_there!(),
+            " UNION SELECT pp.profile FROM credits pp WHERE pp.title IN ",
+            titles_there!()
+        )
+    };
+}
 /// A picture to fetch now (`p` the picture; `?1` the tries, `?3` fetched before then is
 /// stale): a UI wants it, or it is a matched title's with a file there (its poster, backdrop
 /// or logo, or a still of one of its episodes) or a collection's shown on the box, never
@@ -491,20 +543,10 @@ macro_rules! picture_due {
         concat!(
             "p.failures < ?1 AND ((p.file IS NULL AND p.wanted = 1) \
      OR ((p.file IS NULL AND p.fetched IS NULL OR p.file IS NOT NULL AND p.fetched < ?3) \
-     AND p.id IN (SELECT tt.poster FROM titles tt WHERE tt.id IN ",
-            titles_there!(),
-            " UNION SELECT tt.backdrop FROM titles tt WHERE tt.id IN ",
-            titles_there!(),
-            " UNION SELECT tt.logo FROM titles tt WHERE tt.id IN ",
-            titles_there!(),
+     AND p.id IN (",
+            own_three!(),
             " UNION SELECT ee.still FROM episodes ee WHERE ee.title IN ",
             titles_there!(),
-            " UNION SELECT cc.poster FROM collections cc WHERE cc.tmdb IN ",
-            collections_there!(),
-            " UNION SELECT cc.backdrop FROM collections cc WHERE cc.tmdb IN ",
-            collections_there!(),
-            " UNION SELECT cc.logo FROM collections cc WHERE cc.tmdb IN ",
-            collections_there!(),
             ")))"
         )
     };
@@ -548,6 +590,26 @@ pub struct MatchTally {
     pub pictures_to_fetch: u32,
 }
 
+/// What a picture of the library's own is to its title or collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Which {
+    Poster,
+    Backdrop,
+    Logo,
+    /// A still, a season's poster, a portrait.
+    Other,
+}
+
+/// A picture of a title there or a collection shown, in the cache
+/// ([`Library::own_pictures_kept`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnPicture {
+    /// The cache's file name.
+    pub file: String,
+    pub bytes: u64,
+    pub which: Which,
+}
+
 /// A picture's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PictureRow {
@@ -559,6 +621,15 @@ pub struct PictureRow {
     pub failures: i64,
     /// A UI asked for it.
     pub wanted: bool,
+    /// When it was last used, as written ([`PICTURE_USED_EVERY`]); 0: never.
+    pub used: i64,
+}
+
+impl PictureRow {
+    /// Whether its use at `now` is to be written ([`Library::touch_picture`]).
+    pub fn use_due(&self, now: i64) -> bool {
+        self.used < now - to_i64(PICTURE_USED_EVERY.as_secs())
+    }
 }
 
 /// A show on the box, its episodes as one.
@@ -591,6 +662,7 @@ fn read_picture(r: &Row<'_>) -> crate::sqlite::Result<PictureRow> {
         file: r.opt_text(3)?,
         failures: r.int(4)?,
         wanted: r.int(5)? != 0,
+        used: r.opt_int(6)?.unwrap_or(0),
     })
 }
 
@@ -681,6 +753,19 @@ impl Library {
             }
         }
         Ok(tasks)
+    }
+
+    /// How many groups with a file there TMDB was never asked about (new arrivals; at a first
+    /// scan, every title), counted to `most`.
+    pub fn groups_never_tried(&mut self, most: usize) -> Result<usize> {
+        let n = self
+            .stmt(concat!(
+                "SELECT count(*) FROM (SELECT 1 FROM groups g WHERE g.state = 0 AND ",
+                group_there!(),
+                " LIMIT ?1)"
+            ))?
+            .query_one(&[Value::Int(to_i64(most as u64))], |r| r.int(0))?;
+        Ok(usize::try_from(n.unwrap_or(0)).unwrap_or(0))
     }
 
     /// The titles the folders of one of the group's files name (its first file there).
@@ -1419,7 +1504,10 @@ impl Library {
 
     pub fn picture(&mut self, id: PictureId) -> Result<Option<PictureRow>> {
         Ok(self
-            .stmt("SELECT id, path, size, file, failures, wanted FROM pictures WHERE id = ?1")?
+            .stmt(
+                "SELECT id, path, size, file, failures, wanted, last_used FROM pictures \
+                 WHERE id = ?1",
+            )?
             .query_one(&[Value::Int(id.0)], read_picture)?)
     }
 
@@ -1438,7 +1526,7 @@ impl Library {
         let stale = now - to_i64(REFRESH_AFTER.as_secs());
         Ok(self
             .stmt(concat!(
-                "SELECT id, path, size, file, failures, wanted FROM pictures p WHERE ",
+                "SELECT id, path, size, file, failures, wanted, last_used FROM pictures p WHERE ",
                 picture_due!(),
                 " ORDER BY wanted DESC, id LIMIT ?2"
             ))?
@@ -1459,7 +1547,7 @@ impl Library {
         let stale = now - to_i64(REFRESH_AFTER.as_secs());
         Ok(self
             .stmt(concat!(
-                "SELECT id, path, size, file, failures, wanted FROM pictures p WHERE ",
+                "SELECT id, path, size, file, failures, wanted, last_used FROM pictures p WHERE ",
                 picture_due!(),
                 " AND EXISTS (SELECT 1 FROM titles t2 WHERE t2.poster = p.id) \
                  ORDER BY id LIMIT ?2"
@@ -1470,6 +1558,63 @@ impl Library {
             )?
             .into_iter()
             .next())
+    }
+
+    /// The pictures of `title` (its id here) not in the cache: its poster, its backdrop, its
+    /// logo, in that order, those not failed [`PICTURE_TRIES`] times. One fetched once and
+    /// dropped since (an Explore list's poster of a film that then came to the box) is among
+    /// them.
+    pub fn title_pictures_missing(&mut self, title: i64) -> Result<Vec<PictureRow>> {
+        let named = self
+            .stmt("SELECT poster, backdrop, logo FROM titles WHERE id = ?1")?
+            .query_one(&[Value::Int(title)], |r| {
+                Ok([r.opt_int(0)?, r.opt_int(1)?, r.opt_int(2)?])
+            })?
+            .unwrap_or_default();
+        let mut out: Vec<PictureRow> = Vec::new();
+        for id in named.into_iter().flatten() {
+            if let Some(p) = self.picture(PictureId(id))?
+                && p.file.is_none()
+                && p.failures < PICTURE_TRIES
+                && !out.iter().any(|o| o.id == p.id)
+            {
+                out.push(p);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The pictures in the cache of the titles there and the collections shown, as they are
+    /// worth having in memory: the posters, then the backdrops, then the logos, then the rest
+    /// (stills, seasons' posters, portraits); of each, those used last first.
+    pub fn own_pictures_kept(&mut self) -> Result<Vec<OwnPicture>> {
+        Ok(self
+            .stmt(concat!(
+                "SELECT p.file, p.bytes, CASE WHEN p.id IN (",
+                own_pictures!("poster"),
+                ") THEN 0 WHEN p.id IN (",
+                own_pictures!("backdrop"),
+                ") THEN 1 WHEN p.id IN (",
+                own_pictures!("logo"),
+                ") THEN 2 ELSE 3 END AS which FROM pictures p \
+                 WHERE p.file IS NOT NULL AND p.id IN (",
+                own_three!(),
+                " UNION ",
+                own_others!(),
+                ") ORDER BY which, coalesce(p.last_used, 0) DESC, p.id"
+            ))?
+            .query(&[], |r| {
+                Ok(OwnPicture {
+                    file: r.text(0)?,
+                    bytes: super::to_u64(r.int(1)?),
+                    which: match r.int(2)? {
+                        0 => Which::Poster,
+                        1 => Which::Backdrop,
+                        2 => Which::Logo,
+                        _ => Which::Other,
+                    },
+                })
+            })?)
     }
 
     /// Where matching stands at `now` in `language` (counts only, for the journal and a
@@ -1541,8 +1686,9 @@ impl Library {
     }
 
     /// The files fetched before `now` less [`PICTURE_KEPT_AT_MOST`], whatever they are
-    /// (TMDB's 6 months); their rows say so already when this returns (the caller removes
-    /// the files). Fetched again when asked.
+    /// (TMDB's 6 months: a box off, or away from TMDB, that long); their rows say so already
+    /// when this returns (the caller removes the files), as if never fetched: those of the
+    /// titles there are fetched anew, any other when asked.
     pub fn drop_old_pictures(&mut self, now: i64) -> Result<Vec<(PictureId, String)>> {
         let oldest = now - to_i64(PICTURE_KEPT_AT_MOST.as_secs());
         let out = self
@@ -1555,7 +1701,7 @@ impl Library {
             })?;
         self.transaction(|lib| {
             for (id, _) in &out {
-                lib.picture_dropped(*id)?;
+                lib.picture_forgotten(*id)?;
             }
             Ok(())
         })?;
@@ -1738,19 +1884,32 @@ impl Library {
         Ok(())
     }
 
-    /// A picture used at `now` (decoded for a UI); written at most once an hour.
+    /// A picture used at `now` (decoded for a UI); written at most every
+    /// [`PICTURE_USED_EVERY`].
     pub fn touch_picture(&mut self, id: PictureId, now: i64) -> Result<()> {
         self.stmt(
             "UPDATE pictures SET last_used = ?2 WHERE id = ?1 AND file IS NOT NULL \
-             AND coalesce(last_used, 0) < ?2 - 3600",
+             AND coalesce(last_used, 0) < ?2 - ?3",
         )?
-        .execute(&[Value::Int(id.0), Value::Int(now)])?;
+        .execute(&[
+            Value::Int(id.0),
+            Value::Int(now),
+            Value::Int(to_i64(PICTURE_USED_EVERY.as_secs())),
+        ])?;
         Ok(())
     }
 
     /// A picture's file is gone (dropped, or not found): fetched again when asked.
     pub fn picture_dropped(&mut self, id: PictureId) -> Result<()> {
         self.stmt("UPDATE pictures SET file = NULL, bytes = 0 WHERE id = ?1")?
+            .execute(&[Value::Int(id.0)])?;
+        Ok(())
+    }
+
+    /// [`Library::picture_dropped`], as if it had never been fetched: a round fetches it
+    /// again by itself once a title there or a collection shown names it.
+    fn picture_forgotten(&mut self, id: PictureId) -> Result<()> {
+        self.stmt("UPDATE pictures SET file = NULL, bytes = 0, fetched = NULL WHERE id = ?1")?
             .execute(&[Value::Int(id.0)])?;
         Ok(())
     }
@@ -1764,35 +1923,72 @@ impl Library {
         ))
     }
 
-    /// The files to drop to bring the cache under `cap` bytes, the used longest ago first;
-    /// their rows say so already when this returns (the caller removes the files).
-    pub fn evict_pictures(&mut self, cap: u64) -> Result<Vec<(PictureId, String)>> {
+    /// The files to drop at `now` to bring the cache under `cap` bytes; their rows say so
+    /// already when this returns (the caller removes the files). In this order, of each the
+    /// used longest ago first: what isn't the library's own (Explore's, a chooser's, those of
+    /// titles whose files left: fetched again by itself if a title there names it later); the
+    /// titles there's stills, seasons' posters and portraits; and only when they alone are
+    /// more than `cap`, the posters, backdrops and logos of the titles there and of the
+    /// collections shown (fetched again only when asked, or each round would fetch and drop
+    /// them in turn). What isn't the library's own and came or was used in the last
+    /// [`PICTURE_SPARED`] stays, `cap` or not: a UI is about to ask for it.
+    pub fn evict_pictures(&mut self, cap: u64, now: i64) -> Result<Vec<(PictureId, String)>> {
         let total = self.pictures_bytes()?;
         if total <= cap {
             return Ok(Vec::new());
         }
         let mut over = total - cap;
+        // 0 and 1 go first, 2 the library's three, 3 spared
         let rows = self
-            .stmt(
-                "SELECT id, file, bytes FROM pictures WHERE file IS NOT NULL \
-                 ORDER BY coalesce(last_used, 0), id",
-            )?
-            .query(&[], |r| Ok((PictureId(r.int(0)?), r.text(1)?, r.int(2)?)))?;
+            .stmt(concat!(
+                "SELECT p.id, p.file, p.bytes, CASE WHEN p.id IN (",
+                own_three!(),
+                ") THEN 2 WHEN p.id IN (",
+                own_others!(),
+                ") THEN 1 WHEN p.last_used BETWEEN ?1 AND ?2 THEN 3 ELSE 0 END AS own \
+                 FROM pictures p WHERE p.file IS NOT NULL \
+                 ORDER BY own, coalesce(p.last_used, 0), p.id"
+            ))?
+            .query(
+                &[
+                    Value::Int(now - to_i64(PICTURE_SPARED.as_secs())),
+                    Value::Int(now),
+                ],
+                |r| {
+                    Ok((
+                        PictureId(r.int(0)?),
+                        r.text(1)?,
+                        super::to_u64(r.int(2)?),
+                        r.int(3)?,
+                    ))
+                },
+            )?;
+        let three: u64 = rows.iter().filter(|r| r.3 == 2).map(|r| r.2).sum();
+        let (first, last): (Vec<_>, Vec<_>) =
+            rows.into_iter().filter(|r| r.3 != 3).partition(|r| r.3 < 2);
         let mut out = Vec::new();
-        for (id, file, bytes) in rows {
-            if over == 0 {
-                break;
+        let mut take = |rows: Vec<(PictureId, String, u64, i64)>, over: &mut u64| {
+            for row in rows {
+                if *over == 0 {
+                    break;
+                }
+                *over = over.saturating_sub(row.2);
+                out.push(row);
             }
-            over = over.saturating_sub(super::to_u64(bytes));
-            out.push((id, file));
-        }
+        };
+        take(first, &mut over);
+        take(last, &mut over.min(three.saturating_sub(cap)));
         self.transaction(|lib| {
-            for (id, _) in &out {
-                lib.picture_dropped(*id)?;
+            for (id, _, _, own) in &out {
+                if *own > 0 {
+                    lib.picture_dropped(*id)?;
+                } else {
+                    lib.picture_forgotten(*id)?;
+                }
             }
             Ok(())
         })?;
-        Ok(out)
+        Ok(out.into_iter().map(|(id, file, ..)| (id, file)).collect())
     }
 
     /// The matched groups whose title or episodes use the picture (to say their items

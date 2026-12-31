@@ -109,6 +109,9 @@ struct Script {
     events: Arc<Mutex<VecDeque<Event>>>,
     decks: Arc<Mutex<Vec<PlayerState>>>,
     released: Arc<AtomicBool>,
+    /// How often the loop told it of a wake, and asked the TV whether it is on.
+    wakes: Arc<AtomicU32>,
+    asked: Arc<AtomicU32>,
 }
 
 impl Script {
@@ -210,6 +213,16 @@ impl EventSource for FakeInput {
         if decks.last() != Some(state) {
             decks.push(state.clone());
         }
+    }
+    fn woke(&mut self) {
+        self.script.wakes.fetch_add(1, Ordering::SeqCst);
+        if let Some(port) = self.cec.as_mut() {
+            port.woke(tern_input::monotonic_now(), &mut self.cec_events);
+        }
+    }
+    fn ask_tv_power(&mut self) -> bool {
+        self.script.asked.fetch_add(1, Ordering::SeqCst);
+        self.cec.as_mut().is_none_or(CecPort::ask_tv_power)
     }
 }
 
@@ -369,6 +382,10 @@ struct Options {
     hang: Option<Arc<FakeHang>>,
     /// How the box is rebooted or shut down (a recorder: [`power_recorder`]); none by default.
     power: Option<PowerFn>,
+    /// How the box sleeps (a stand-in for the system); none by default. And a kernel that
+    /// can't.
+    sleep: Option<crate::sleep::SleepConfig>,
+    no_suspend: bool,
     /// The library (a scratch store, a fake file system); none by default.
     library: Option<crate::library::LibraryConfig>,
     /// The media sources' keeper (scratch files); none by default.
@@ -410,6 +427,8 @@ impl Default for Options {
             made: Arc::new(AtomicBool::new(false)),
             hang: None,
             power: None,
+            sleep: None,
+            no_suspend: false,
             library: None,
             sources: None,
             setup: None,
@@ -574,7 +593,8 @@ impl Rig {
                 tern_core::store::Store::new(),
                 o.store.clone(),
             )
-            .0,
+            .0
+            .with_suspend(!o.no_suspend),
             save: Some(Box::new(move |text: &str| {
                 saved_by_saver.lock().expect("saved").push(text.to_string());
                 Ok(())
@@ -582,6 +602,7 @@ impl Rig {
             tv: o.tv,
             front: o.front,
             power: o.power,
+            sleep: o.sleep,
             library: o.library,
             time_zone: None,
             network_wait: None,
@@ -4348,6 +4369,7 @@ mod backup;
 mod library;
 mod online;
 mod setup;
+mod sleep;
 
 /// A refused setting reaches the journal by its name and the refusal, never by the value
 /// asked for: a key's text refused (TMDB's header form pasted whole) is not in the line.

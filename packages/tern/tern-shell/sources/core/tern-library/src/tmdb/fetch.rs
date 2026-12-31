@@ -7,14 +7,18 @@
 //! 2. the groups to match (never tried, unmatched a week, matched long ago or in another
 //!    language: `store::meta`): a film by the id in its name, else by its title and year
 //!    ([`super::matcher::pick`]); a show by its name; then the title's details in one
-//!    request, and for a show the seasons of its episodes on the box; after each, one
-//!    matched title's poster (the shelves fill as matching goes);
+//!    request, and for a show the seasons of its episodes on the box. After each title
+//!    matched anew while at most [`FEW_NEW`] wait for their first match (new arrivals), its
+//!    whole set at once: its poster, backdrop and logo, then its ratings (MDBList's). After
+//!    any other (a first scan of a library), one matched title's poster (the shelves fill as
+//!    matching goes);
 //! 3. the seasons new episodes need and, daily, those still airing, then the collections shown on the box (two or more of
 //!    their films there: `store::films`) whose own details aren't fetched (or are old, or
 //!    in another language), each in two requests (its details, its pictures);
 //! 4. the posters, backdrops, logos and episode stills of the matched titles (never
 //!    fetched, or fetched 150 days ago: `store::meta::REFRESH_AFTER`), into the cache,
-//!    which is then held under its size by dropping what was used longest ago.
+//!    which is then held under its size by dropping what was used longest ago, the
+//!    library's own last (`Library::evict_pictures`).
 //!
 //! The whole library goes through in one round: nothing waits for a UI to ask.
 //!
@@ -72,6 +76,10 @@ pub const BACKOFF_429: Duration = Duration::from_secs(10);
 pub const MAX_WAIT_429: Duration = Duration::from_secs(10 * 60);
 /// `429`s in a row for one request before the round gives up.
 pub const TRIES_429: u32 = 5;
+/// A title matched anew gets its pictures and ratings right after its match, before the next
+/// group, while at most this many groups wait for their first match; past it (a first scan),
+/// posters come first.
+pub const FEW_NEW: usize = 10;
 /// How often a round looks again whether the file still plays.
 pub const PLAYING_POLL: Duration = Duration::from_secs(5);
 
@@ -196,6 +204,17 @@ impl From<store::Error> for Halt {
 
 type Step<T> = Result<T, Halt>;
 
+/// A title just matched, whose set is fetched at once ([`Fetcher::new_title`]).
+struct NewTitle {
+    /// Its id in the store.
+    title: i64,
+    kind: TitleKind,
+    tmdb: i64,
+    /// The pictures asked for, each with its size: each once (one refused at its size has
+    /// another, one that failed is left to the round's end).
+    asked: Vec<(PictureId, String)>,
+}
+
 /// One round's tools.
 pub struct Fetcher<'a> {
     pub lib: &'a mut Library,
@@ -238,6 +257,10 @@ impl Fetcher<'_> {
         if let Err(e) = self.lib.drop_old_ratings(ctl.wall()) {
             return Outcome::Store(e.to_string());
         }
+        // the cache under its size (another one set, or what a UI's wishes took past it)
+        if let Err(e) = self.make_room(ctl) {
+            return Outcome::Store(e.to_string());
+        }
         // then the pictures' rows nothing uses any more (they would slow every step)
         if let Err(e) = self.lib.drop_unused_pictures(&ctl.pictures_in_use()) {
             return Outcome::Store(e.to_string());
@@ -256,8 +279,9 @@ impl Fetcher<'_> {
     }
 
     fn work(&mut self, ctx: &Context, ctl: &mut dyn Control) -> Step<()> {
-        // after a group, a poster's turn
+        // after a group, a poster's turn; or, with few new ones, the title's whole set
         let mut poster = false;
+        let mut new = None::<NewTitle>;
         loop {
             if ctl.interrupted() {
                 return Err(Halt::Outcome(Outcome::Interrupted));
@@ -277,6 +301,12 @@ impl Fetcher<'_> {
                 self.picture(p, ctl)?;
                 continue;
             }
+            if let Some(mut t) = new.take() {
+                if self.new_title(&mut t, ctl)? {
+                    new = Some(t);
+                }
+                continue;
+            }
             let now = ctl.wall();
             if std::mem::take(&mut poster)
                 && let Some(p) = self.lib.poster_to_fetch(now)?
@@ -290,8 +320,11 @@ impl Fetcher<'_> {
                 .into_iter()
                 .next()
             {
-                self.group(ctx, &task, ctl)?;
-                poster = true;
+                let few = task.need == Need::Match
+                    && self.lib.groups_never_tried(FEW_NEW + 1)? <= FEW_NEW;
+                let matched = self.group(ctx, &task, ctl)?;
+                new = matched.filter(|_| few);
+                poster = new.is_none();
                 continue;
             }
             let since = now - store::meta::REFRESH_AFTER.as_secs() as i64;
@@ -327,6 +360,28 @@ impl Fetcher<'_> {
             }
             return Ok(());
         }
+    }
+
+    /// The next of the title just matched: its poster, its backdrop, its logo, those not in
+    /// the cache, one a step (what a UI asks for still comes between), then its ratings.
+    /// False: that was all.
+    fn new_title(&mut self, t: &mut NewTitle, ctl: &mut dyn Control) -> Step<bool> {
+        let next = self
+            .lib
+            .title_pictures_missing(t.title)?
+            .into_iter()
+            .find(|p| {
+                !t.asked
+                    .iter()
+                    .any(|(id, size)| *id == p.id && *size == p.size)
+            });
+        if let Some(p) = next {
+            t.asked.push((p.id, p.size.clone()));
+            self.picture(&p, ctl)?;
+            return Ok(true);
+        }
+        self.ratings_of_new(t.kind, t.tmdb, ctl)?;
+        Ok(false)
     }
 
     /// A title's posters and backdrops listed for the user to choose from: their rows made
@@ -446,8 +501,13 @@ impl Fetcher<'_> {
         ))))
     }
 
-    /// A group matched (or fetched again) and stored.
-    fn group(&mut self, ctx: &Context, task: &GroupTask, ctl: &mut dyn Control) -> Step<()> {
+    /// A group matched (or fetched again) and stored: its title, none when it has no answer.
+    fn group(
+        &mut self,
+        ctx: &Context,
+        task: &GroupTask,
+        ctl: &mut dyn Control,
+    ) -> Step<Option<NewTitle>> {
         let now = ctl.wall();
         let id = match task.need {
             Need::Refresh { tmdb } => Some(tmdb),
@@ -462,13 +522,24 @@ impl Fetcher<'_> {
                     kind: task.kind,
                 },
             );
-            return Ok(());
+            return Ok(None);
         };
-        let req = match task.kind {
+        let details = |id| match task.kind {
             TitleKind::Film => ctx.movie(id),
             TitleKind::Show => ctx.tv(id),
         };
-        let resp = self.send(&req, ctl)?;
+        let mut resp = self.send(&details(id), ctl)?;
+        // the id it goes by names no title any more (taken out of TMDB, while an instance
+        // still has it): by its name, as without one
+        if resp.status == 404 && task.need == Need::Match && task.tmdb.is_some() {
+            let unnamed = GroupTask {
+                tmdb: None,
+                ..task.clone()
+            };
+            if let Some(other) = self.find(ctx, &unnamed, ctl)? {
+                resp = self.send(&details(other), ctl)?;
+            }
+        }
         let record = match resp.status {
             200 => match task.kind {
                 TitleKind::Film => api::read_movie(&resp.body, ctx),
@@ -480,7 +551,7 @@ impl Fetcher<'_> {
         // answer, or one it can't read, is tried again after `RETRY_REFRESH`
         if matches!(task.need, Need::Refresh { .. }) && record.is_err() && resp.status != 404 {
             self.lib.refresh_failed(task.id, now)?;
-            return Ok(());
+            return Ok(None);
         }
         match record {
             Ok(t) => {
@@ -500,6 +571,12 @@ impl Fetcher<'_> {
                 if task.kind == TitleKind::Show {
                     self.seasons(ctx, group, t.tmdb, ctl)?;
                 }
+                Ok(Some(NewTitle {
+                    title,
+                    kind: task.kind,
+                    tmdb: t.tmdb,
+                    asked: Vec::new(),
+                }))
             }
             Err(_) => {
                 self.lib.set_unmatched(task.id, now)?;
@@ -510,9 +587,9 @@ impl Fetcher<'_> {
                         kind: task.kind,
                     },
                 );
+                Ok(None)
             }
         }
-        Ok(())
     }
 
     /// The TMDB id of what the group is, by its id, else by a search; none when no answer is
@@ -568,22 +645,46 @@ impl Fetcher<'_> {
                 &[false]
             };
             for &strict in tries {
-                let req = match task.kind {
-                    TitleKind::Film => ctx.search_movie(name, *year, strict),
-                    TitleKind::Show => ctx.search_tv(name, *year, strict),
+                let mut found = self.search(ctx, task.kind, name, *year, strict, ctl)?;
+                let Some(id) = matcher::pick(&found, name, *year) else {
+                    continue;
                 };
-                let resp = self.send(&req, ctl)?;
-                let found: Vec<Found> = if resp.status == 200 {
-                    api::read_search(task.kind, &resp.body).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                if let Some(id) = matcher::pick(&found, name, *year) {
-                    return Ok(Some(id));
+                // the year's search has that year's titles alone: a little known one is
+                // looked at beside those the title's search finds a year off
+                if strict && matcher::little_known(&found, id) {
+                    for f in self.search(ctx, task.kind, name, *year, false, ctl)? {
+                        if !found.iter().any(|o| o.id == f.id) {
+                            found.push(f);
+                        }
+                    }
+                    return Ok(Some(matcher::pick(&found, name, *year).unwrap_or(id)));
                 }
+                return Ok(Some(id));
             }
         }
         Ok(None)
+    }
+
+    /// What TMDB finds under `name`: of `year` alone (`strict`), or of any.
+    fn search(
+        &mut self,
+        ctx: &Context,
+        kind: TitleKind,
+        name: &str,
+        year: Option<u16>,
+        strict: bool,
+        ctl: &mut dyn Control,
+    ) -> Step<Vec<Found>> {
+        let req = match kind {
+            TitleKind::Film => ctx.search_movie(name, year, strict),
+            TitleKind::Show => ctx.search_tv(name, year, strict),
+        };
+        let resp = self.send(&req, ctl)?;
+        Ok(if resp.status == 200 {
+            api::read_search(kind, &resp.body).unwrap_or_default()
+        } else {
+            Vec::new()
+        })
     }
 
     /// The seasons of a matched show's episodes that aren't fetched (in the language).
@@ -704,13 +805,18 @@ impl Fetcher<'_> {
         let bytes = resp.body.len() as u64;
         self.lib.picture_fetched(p.id, &name, bytes, ctl.wall())?;
         ctl.tell(self.lib, News::Picture(p.id));
-        let evicted = self.lib.evict_pictures(self.cache_bytes)?;
-        if !evicted.is_empty() {
-            self.remove_files(&evicted)?;
+        if self.make_room(ctl)? {
             // the rows of those nothing names go with their files
             self.lib.drop_unused_pictures(&ctl.pictures_in_use())?;
         }
         Ok(())
+    }
+
+    /// The cache brought under its size, if it is past it; whether files went.
+    fn make_room(&mut self, ctl: &mut dyn Control) -> store::Result<bool> {
+        let dropped = self.lib.evict_pictures(self.cache_bytes, ctl.wall())?;
+        self.remove_files(&dropped)?;
+        Ok(!dropped.is_empty())
     }
 
     /// The cache's files of rows that dropped them removed, each unless another row has it

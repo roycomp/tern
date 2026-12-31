@@ -163,6 +163,8 @@ pub enum Shot {
     SettingsLibrary,
     /// The same, the focus on the library's database: its check, or found damaged, its repair.
     SettingsStore(bool),
+    /// Settings on "Suspend with CEC", the switch on (`true`), or on a box that can't sleep.
+    SettingsSuspend(bool),
     /// Settings on Requests: a made-up Radarr set up and connected, Sonarr off, the focus on
     /// Radarr's URL (its line under the rows).
     SettingsRequests,
@@ -473,6 +475,8 @@ impl Shot {
             "settings-library" => Some(Shot::SettingsLibrary),
             "settings-store" => Some(Shot::SettingsStore(false)),
             "settings-store-damaged" => Some(Shot::SettingsStore(true)),
+            "settings-suspend" => Some(Shot::SettingsSuspend(true)),
+            "settings-suspend-none" => Some(Shot::SettingsSuspend(false)),
             "settings-requests" => Some(Shot::SettingsRequests),
             "settings-hook" => Some(Shot::SettingsHook(HookShot::Confirm)),
             "settings-hook-on" => Some(Shot::SettingsHook(HookShot::On)),
@@ -1477,6 +1481,7 @@ fn play(
         | Shot::SettingsZones
         | Shot::SettingsLibrary
         | Shot::SettingsStore(_)
+        | Shot::SettingsSuspend(_)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_)
@@ -1902,6 +1907,7 @@ pub fn png(
         | Shot::SettingsZones
         | Shot::SettingsLibrary
         | Shot::SettingsStore(_)
+        | Shot::SettingsSuspend(_)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_)
@@ -2266,6 +2272,7 @@ fn posed(
         | Shot::SettingsZones
         | Shot::SettingsLibrary
         | Shot::SettingsStore(_)
+        | Shot::SettingsSuspend(_)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_) => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
@@ -2728,6 +2735,20 @@ fn posed(
             {
                 home.settings.row = i;
             }
+        }
+        Shot::SettingsSuspend(can) => {
+            let key = "power.suspend_with_cec";
+            if !can {
+                let mut snap = home.settings.snap.clone();
+                for s in &mut snap.settings {
+                    if s.key.as_str() == key {
+                        s.value = tern_api::settings::Value::Switch(false);
+                        s.lock = tern_api::settings::Lock::ReadOnly;
+                    }
+                }
+                home.follow_settings(snap, None);
+            }
+            settings_row(&mut home, key);
         }
         Shot::SettingsStore(damaged) => {
             settings_row(&mut home, "explore.region");

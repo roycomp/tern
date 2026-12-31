@@ -467,6 +467,13 @@ none of LibreELEC's scripts.
 - `tern-sleep`'s units are ordered around it as they were around Kodi:
   `tern-cec-wake-sleep.service` (rarely runs) comes after what `tern-shell` waits for and
   before it, so that it doesn't make `tern-shell` wait for anything more.
+- **Suspend (ADR-0024):** `tern-shell` runs `systemctl suspend`. `tern-sleep`'s
+  `/usr/lib/systemd/sleep.conf.d/10-tern.conf` allows suspend to RAM only (`SuspendState=mem`,
+  `MemorySleepMode=deep`; systemd's own list falls back to suspend-to-idle, which the TV can't
+  wake). The services stay as they are over a sleep: `tern-wireguard` sees the wake and
+  connects anew (its docstring), the shares are soft mounts and answer `EIO` until the network
+  is back. No sleep hook runs: LibreELEC's `system-sleep.serial` scripts and a user's
+  `/storage/.config/sleep.d` are run by Kodi's hook only, which Tern doesn't ship.
 - **Booting without it:** add `textmode` to `cmdline.txt` on the SD card's FAT partition. The
   Pi then boots to LibreELEC's `textmode.target`: no `tern-shell`, a root shell on the screen.
 - **The screen:** the initramfs draws the splash on the framebuffer console (`ply-image`) and

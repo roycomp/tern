@@ -326,6 +326,86 @@ fn a_key_matches_what_a_scan_found_and_pictures_come_decoded() {
     assert!(scratch.0.join("pictures").is_dir(), "the cache on the box");
 }
 
+/// A picture is answered before anything is written about it: with the store's writes held
+/// up (as a stalled card holds them), posters still come, and one not there yet is said so;
+/// what was left to write is written once it can be, a use at most once a day.
+#[test]
+fn a_picture_is_answered_before_anything_is_written() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let mut cfg = config(&scratch, &fs);
+    cfg.transport = Arc::new(|| Some(Box::new(FakeTmdb(Arc::default())) as Box<dyn Transport>));
+    cfg.decoder = Arc::new(|| Box::new(FakeDecoder));
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(prefs());
+    r.scanned();
+    let done = |n: &LibraryNote| {
+        matches!(n, LibraryNote::Event(LibraryEvent::Matching { progress }, _)
+            if progress.activity == MatchActivity::Done && progress.films.matched == 1)
+    };
+    r.seen("matching done", |n| done(n).then_some(()));
+    let film = r.all(Kind::Films, Sort::Title).expect("a list").items;
+    let art = film
+        .iter()
+        .find_map(|i| i.artwork.clone())
+        .expect("artwork");
+    let (poster, backdrop) = (art.poster.expect("one"), art.backdrop.expect("one"));
+    let store = beside(&scratch);
+    let used = |id: PictureId| -> i64 {
+        let mut lib = tern_library::store::Library::open(&scratch.db()).expect("the store");
+        let id = tern_library::store::meta::PictureId(i64::try_from(id.0).expect("an id"));
+        lib.picture(id).expect("read").expect("there").used
+    };
+    let day = 24 * 3600;
+    let wall = 1_800_000_000;
+    // the poster last used within the day, the backdrop long ago and its file gone
+    store
+        .execute_batch(&format!(
+            "UPDATE pictures SET last_used = {}; \
+             UPDATE pictures SET last_used = 5 WHERE id = {};",
+            wall - day,
+            poster.0
+        ))
+        .expect("written");
+    let gone = tern_library::store::Library::open(&scratch.db())
+        .expect("the store")
+        .picture(tern_library::store::meta::PictureId(backdrop.0 as i64))
+        .expect("read")
+        .and_then(|p| p.file)
+        .expect("its file");
+    let pictures = std::fs::canonicalize(scratch.0.join("pictures")).expect("there");
+    tern_library::pictures::Cache::new(pictures)
+        .remove(&gone)
+        .expect("removed");
+    store.execute_batch("BEGIN IMMEDIATE").expect("held");
+    let began = Instant::now();
+    for _ in 0..3 {
+        assert!(r.picture(poster).is_ok());
+    }
+    assert_eq!(
+        r.picture(backdrop),
+        Err(LibraryError::NotYet(NotYet::Picture))
+    );
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(used(poster), 5);
+    r.heard.clear();
+    store.execute_batch("COMMIT").expect("let go");
+    r.seen("the backdrop again", |n| {
+        matches!(n, LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) if *picture == backdrop)
+            .then_some(())
+    });
+    assert!(r.picture(backdrop).is_ok());
+    let end = Instant::now() + Duration::from_secs(10);
+    while used(poster) != wall {
+        assert!(Instant::now() < end, "its use written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// TMDB, until it goes down: then every request times out.
 struct DownTmdb {
     up: FakeTmdb,

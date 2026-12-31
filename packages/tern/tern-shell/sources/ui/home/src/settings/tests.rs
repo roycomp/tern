@@ -264,10 +264,10 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     want.sort();
     assert_eq!(sorted, want, "each of the core's settings exactly once");
     // the catalogue's rows the core's settings don't stand for (the text UI's 18, and
-    // LibreELEC's old Timezone, which Home's time zone stands for, and the next video's
-    // automatic start, which Up next does; SSH's two, which Home's own SSH rows replaced, are
+    // LibreELEC's old Timezone, which Home's time zone stands for, the next video's automatic
+    // start, which Up next does, and what CEC did when the TV was switched off; SSH's two, which Home's own SSH rows replaced, are
     // gone from the catalogue)
-    assert_eq!(old, 428 - 20);
+    assert_eq!(old, 428 - 21);
     // the frost in its place: Interface, under Skin
     assert_eq!(words::place(frost::KEY), ("Interface", "Skin"));
     // a key Home doesn't know still shows, in a section of its own
@@ -1292,6 +1292,55 @@ fn network_ends_with_the_wait_for_it_and_says_it_means_the_next_boot() {
         panic!("the switch not asked");
     };
     assert_eq!(value, Value::Switch(false));
+}
+
+/// Sleeping with the TV: a switch under System, just after the CEC device type; on a box that
+/// can't sleep a dimmed line that says so.
+#[test]
+fn suspend_with_cec_is_a_switch_or_says_that_the_box_can_t_sleep() {
+    use tern_api::settings::fake::FakeSettings;
+    let key = "power.suspend_with_cec";
+    assert_eq!(words::place(key), ("System", "Power saving"));
+    let mut r = Rig::new();
+    r.go("System", &setting(key));
+    let row = r.focused().expect("the row");
+    assert_eq!(
+        (row.label.as_str(), row.control, row.dim),
+        ("Suspend with CEC", Control::Switch(true), false),
+        "on by default"
+    );
+    assert_eq!(
+        row.note,
+        "The box sleeps when the TV is switched off and wakes with it; while asleep it can't be \
+         reached over the network"
+    );
+    // after the CEC device type, its category's heading between them
+    let rows = r.rows();
+    assert_eq!(rows[r.view.row - 2].id, setting("cec.device_type"));
+    // what the old setting did is this one's now
+    assert!(
+        rows.iter()
+            .all(|x| x.label != "When the TV is switched off")
+    );
+    let Some(SettingsRequest::Set { value, .. }) = r.key(Nav::Ok) else {
+        panic!("the switch not asked");
+    };
+    assert_eq!(value, Value::Switch(false));
+    let row = r.focused().expect("the row");
+    assert_eq!(row.control, Control::Switch(false));
+    // a box that can't: read, never asked
+    let snap = FakeSettings::new().without_suspend().snapshot();
+    r.view.follow(snap, None, LIVE);
+    r.go("System", &setting(key));
+    let row = r.focused().expect("the row");
+    assert_eq!(
+        (row.value.as_str(), row.control, row.dim),
+        ("Not available", Control::Text, true)
+    );
+    let why = "This box can't sleep: it stays on when the TV is switched off";
+    assert_eq!(row.note, why);
+    assert!(r.key(Nav::Ok).is_none());
+    assert_eq!(r.toasts, [why]);
 }
 
 #[test]

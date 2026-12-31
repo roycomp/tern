@@ -2,18 +2,20 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! Asking the system for a reboot or a power-off, on a UI's request only
-//! (`tern_api::power`; the main loop's side is `Shell::power_request`). On the box it is
-//! systemd's own tool, `systemctl --no-block reboot` or `poweroff`, run by its absolute path
-//! with no shell: the core has no D-Bus client (no logind connection yet, no crate for one),
-//! and `systemctl` asks logind itself when it runs, else systemd. `--no-block` returns once
-//! the job is queued, so the loop waits for the queueing only, [`ANSWER_WITHIN`] at the most.
-//! Tests give the loop a fake.
+//! (`tern_api::power`; the main loop's side is `Shell::power_request`), and for the sleep with
+//! the TV ([`suspend`]; `sleep` says when). On the box it is systemd's own tool, `systemctl
+//! --no-block reboot`, `poweroff` or `suspend`, run by its absolute path with no shell: the core
+//! has no D-Bus client (no logind connection yet, no crate for one), and `systemctl` asks logind
+//! itself when it runs, else systemd. `--no-block` returns once the job is queued, so the loop
+//! waits for the queueing only, [`ANSWER_WITHIN`] at the most. Tests give the loop a fake.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use tern_api::power::{PowerRefusal, PowerRequest};
+
+use crate::sleep::SuspendFn;
 
 /// systemd's tool on LibreELEC (its `systemd` package installs it there, and links
 /// `/usr/sbin/reboot` and `poweroff` to it).
@@ -22,6 +24,9 @@ pub(crate) const SYSTEMCTL: &str = "/usr/bin/systemctl";
 /// How long the loop waits for `systemctl` to say whether systemd took the request: it is
 /// queued in well under a second; past this the tool is stopped and the request refused.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+
+/// `systemctl`'s verb for a sleep.
+const SUSPEND: &str = "suspend";
 
 /// How often the wait looks at the tool.
 const POLL: Duration = Duration::from_millis(10);
@@ -39,17 +44,23 @@ pub(crate) fn verb(r: PowerRequest) -> &'static str {
 
 /// The box's way: [`SYSTEMCTL`].
 pub(crate) fn systemctl() -> PowerFn {
-    Box::new(|r| run(Path::new(SYSTEMCTL), r, ANSWER_WITHIN))
+    Box::new(|r| run(Path::new(SYSTEMCTL), verb(r), ANSWER_WITHIN))
+}
+
+/// The box suspended to memory: [`SYSTEMCTL`] again, never `/sys/power/state`. systemd runs
+/// what goes with a sleep, and refuses one while `tern-cec-wake` writes the bootloader.
+pub(crate) fn suspend() -> SuspendFn {
+    Box::new(|| run(Path::new(SYSTEMCTL), SUSPEND, ANSWER_WITHIN))
 }
 
 /// Runs `program --no-block <verb>` and waits up to `within` for its exit: `Ok` when it
 /// succeeds, `Failed` with its status when it doesn't (none: killed, or stopped here after
 /// `within`), `Unavailable` when it can't start. Its own words go to the journal (its
 /// standard error is the program's).
-fn run(program: &Path, r: PowerRequest, within: Duration) -> Result<(), PowerRefusal> {
+fn run(program: &Path, verb: &str, within: Duration) -> Result<(), PowerRefusal> {
     let mut child = Command::new(program)
         .arg("--no-block")
-        .arg(verb(r))
+        .arg(verb)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
@@ -102,7 +113,7 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                run(Path::new(program), PowerRequest::Reboot, within),
+                run(Path::new(program), verb(PowerRequest::Reboot), within),
                 answer,
                 "{program}"
             );
@@ -113,6 +124,7 @@ mod tests {
     fn the_verbs_are_systemctl_s() {
         assert_eq!(verb(PowerRequest::Reboot), "reboot");
         assert_eq!(verb(PowerRequest::ShutDown), "poweroff");
+        assert_eq!(SUSPEND, "suspend");
         assert_eq!(SYSTEMCTL, "/usr/bin/systemctl");
     }
 }

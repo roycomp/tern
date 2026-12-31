@@ -57,7 +57,7 @@ pub const NETWORK: &str = "Network";
 #[cfg(test)]
 pub const LIBREELEC: &str = "LibreELEC: ";
 
-const PLACES: [Place; 55] = [
+const PLACES: [Place; 56] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -106,6 +106,12 @@ const PLACES: [Place; 55] = [
         "Idle signal for TrueHD",
     ),
     at("cec.device_type", "System", "Input", "CEC device type"),
+    at(
+        SUSPEND_WITH_CEC,
+        "System",
+        "Power saving",
+        "Suspend with CEC",
+    ),
     at(
         "player.audio_language",
         "Player",
@@ -304,6 +310,8 @@ pub const SUBS_PASSWORD: &str = "library.opensubtitles_password";
 const KEEP_ALIVE: &str = "audio.keep_alive";
 const IDLE_PCM: &str = "audio.idle_pcm";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
+/// The box sleeps when the TV is switched off and wakes with it.
+const SUSPEND_WITH_CEC: &str = "power.suspend_with_cec";
 
 fn find(key: &str) -> Option<&'static Place> {
     PLACES.iter().find(|p| p.key == key)
@@ -494,6 +502,8 @@ pub fn number(s: &Setting, n: i64) -> String {
 pub fn value(s: &Setting, snap: &Snapshot) -> String {
     let key = s.key.as_str();
     match &s.value {
+        // a switch for something this box can't do (`Lock::ReadOnly`)
+        Value::Switch(_) if s.lock == Lock::ReadOnly => "Not available".to_string(),
         Value::Switch(on) => {
             // HDR forced by the configuration: on whatever the TV says
             let forced = matches!(&s.lock, Lock::Fixed { variable, value }
@@ -575,6 +585,12 @@ pub fn locked(s: &Setting, snap: &Snapshot) -> Option<String> {
             }
             Detection::Nothing => "Set by Auto: no TV detected yet, so Tern's default".to_string(),
         },
+        Lock::ReadOnly if s.key.as_str() == SUSPEND_WITH_CEC => {
+            "This box can't sleep: it stays on when the TV is switched off".to_string()
+        }
+        Lock::ReadOnly if matches!(s.value, Value::Switch(_)) => {
+            "This box can't do this".to_string()
+        }
         Lock::ReadOnly => match &snap.detection {
             Detection::Live { sink: n } => format!("Read from {}", sink(n)),
             Detection::Cached { sink: n } => format!("Last read from {} (no TV now)", sink(n)),
@@ -642,6 +658,9 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         }
         IDLE_PCM => format!("{when}; a hiss too quiet to hear, so the sound system never sleeps"),
         IDLE_TRUEHD => format!("{when}; what the link carries while TrueHD is paused"),
+        SUSPEND_WITH_CEC => "The box sleeps when the TV is switched off and wakes with it; while \
+                             asleep it can't be reached over the network"
+            .to_string(),
         "audio.offset_ms" => format!("{when}; positive: the picture later"),
         "ui.glass_frost" => "Applies at once; 100: the most frosted, 0: almost clear".to_string(),
         "ui.glass_blur" => {
@@ -741,7 +760,7 @@ pub fn refusal(r: &Refusal) -> String {
             group_label(*group)
         ),
         Refusal::Failed => "Couldn't apply that: try again".to_string(),
-        Refusal::ReadOnly => "This is read from the TV".to_string(),
+        Refusal::ReadOnly => "This can't be changed".to_string(),
         Refusal::Backlog => "Tern is busy: try again in a moment".to_string(),
     }
 }
