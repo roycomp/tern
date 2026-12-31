@@ -875,6 +875,18 @@ impl Library {
             })?)
     }
 
+    /// The TMDB id and the year of the title that `key`'s group ([`group_key`]) is matched to.
+    pub(crate) fn title_of_key(&mut self, key: &str) -> Result<Option<(i64, Option<u16>)>> {
+        Ok(self
+            .stmt(
+                "SELECT t.tmdb, t.year FROM groups g JOIN titles t ON t.id = g.title \
+                 WHERE g.key = ?1 AND g.state = 1",
+            )?
+            .query_one(&[Value::Text(key)], |r| {
+                Ok((r.int(0)?, small(r.opt_int(1)?)))
+            })?)
+    }
+
     /// The group's title, if matched.
     pub fn title_of_group(&mut self, group: GroupId) -> Result<Option<i64>> {
         Ok(self

@@ -305,6 +305,13 @@ impl Library {
         Ok(())
     }
 
+    /// Forgets the ids an instance gave for `file`.
+    pub(crate) fn forget_hint(&mut self, file: FileId) -> Result<()> {
+        self.stmt("DELETE FROM arr_hints WHERE file = ?1")?
+            .execute(&[Value::Int(file.0)])?;
+        Ok(())
+    }
+
     /// The ids an instance gave for `file`, if any: (a film's, TMDB's, TVDB's).
     pub fn hint_of(&mut self, file: FileId) -> Result<Option<KeptHint>> {
         let small = |v: Option<i64>| v.and_then(|n| u32::try_from(n).ok());

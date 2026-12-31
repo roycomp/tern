@@ -4025,3 +4025,10 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
 - Checks: every crate's tests, `tern-ssh` 608, a real smbd and smbclient in a container 343. Not on a box yet: the first
   start after the update, smbd's aarch64 build, Windows and macOS clients. An existing build folder needs `make
   clean-package PKG=samba` once (done here).
+
+## 2026-12-31 — A show kept under its own year
+
+- Found before the update, in a copy of the box's library: matching by the instances' ids (`016679a`) had put two films
+  right and one show wrong. Sonarr gives a show and its later revival one TMDB id, and the older one's episodes went to
+  the newer. `arr::rematch` now leaves a show whose name gives a year and finds a title of that very year, and sends files
+  that took the other id back. On the copy: those back, both films kept, a second reading changes nothing.

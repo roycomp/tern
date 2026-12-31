@@ -15,6 +15,11 @@
 //!   is its folder's ([`matcher::same_work`], the years at most one apart), and, with it, the
 //!   files Tern matches as one with it (another copy, elsewhere); not one in the folder of
 //!   another of the instance's titles. A name with an id of its own keeps it, whichever.
+//! - **A show its name already finds is left:** its name or folder gives a year, and the title
+//!   found by it began in that very year. Sonarr goes by TheTVDB, which keeps a show and its
+//!   revival years later as one, while TMDB has two: the TMDB id Sonarr gives may be the other
+//!   one's. Files that took such an id go back to the title their name finds, the id kept for
+//!   them forgotten (one an import brings with it too, at the next reading).
 //! - **The user's:** marks, resume points and plays are a file's, and stay. A poster or a
 //!   backdrop picked is the old title's, and stays with it.
 
@@ -22,7 +27,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::recognise::{self, PlaceKind, Recognised};
 use crate::scan::{self, Hint};
-use crate::store::meta::{GroupId, TitleKind};
+use crate::store::meta::{GroupId, TitleKind, group_key};
 use crate::store::told::FileAt;
 use crate::store::{FileId, Library, Result};
 use crate::tmdb::matcher;
@@ -64,35 +69,75 @@ fn named_as_folder(name: &str, year: Option<u16>, folder: &str) -> bool {
         })
 }
 
+/// The TMDB id of the show `what`'s name finds, when it is sure of it: matched without an
+/// instance's id, to a show that began in the year the name gives (the module's comment).
+fn sure_by_name(
+    lib: &mut Library,
+    known: &mut HashMap<String, Option<i64>>,
+    what: &Recognised,
+) -> Result<Option<i64>> {
+    let (Recognised::Episode(e), Some(k)) = (what, group_key(what)) else {
+        return Ok(None);
+    };
+    let (Some(year), true) = (e.year, e.ids.is_empty()) else {
+        return Ok(None);
+    };
+    if let Some(found) = known.get(&k.key) {
+        return Ok(*found);
+    }
+    let found =
+        (lib.title_of_key(&k.key)?).and_then(|(id, began)| (began == Some(year)).then_some(id));
+    known.insert(k.key, found);
+    Ok(found)
+}
+
 /// The files of `named` (all those there in the folders of the instance's titles with a TMDB
 /// id) of `kind` whose title isn't the instance's recognised again with its id, and those
-/// matched as one with them (the module's comment); how many. In one transaction, none if
-/// nothing differs.
+/// matched as one with them; a show's that its name is sure of, by its name (the module's
+/// comment); how many. In one transaction, none if nothing differs.
 pub fn rematch(lib: &mut Library, kind: TitleKind, named: &[Named]) -> Result<usize> {
     let mut places: HashMap<i64, PlaceKind> = HashMap::new();
     // each group found under another title than the instance's: the ids it is there by
     let mut ids: HashMap<GroupId, BTreeSet<(u32, Option<u32>)>> = HashMap::new();
+    let mut sure: HashMap<String, Option<i64>> = HashMap::new();
+    let mut back: Vec<(&FileAt, PlaceKind)> = Vec::new();
     for n in named {
         let Some((group, now)) = lib.match_of(n.row.id, kind)? else {
             continue;
         };
-        if now == Some(i64::from(n.tmdb)) {
+        let its = Some(i64::from(n.tmdb));
+        if now == its && kind == TitleKind::Film {
             continue;
         }
         let place = place_kind(lib, &mut places, &n.row)?;
         let what = recognise::recognise(&String::from_utf8_lossy(&n.row.rel), place);
+        let by_name = sure_by_name(lib, &mut sure, &what)?;
+        if by_name.is_some() && by_name != its {
+            if now != by_name && lib.hint_of(n.row.id)?.is_some() {
+                back.push((&n.row, place));
+            }
+            continue;
+        }
+        if now == its {
+            continue;
+        }
         if let Some((name, year, true)) = name_of(&what, kind)
             && (n.own || named_as_folder(name, year, &n.folder))
         {
             ids.entry(group).or_default().insert((n.tmdb, n.tvdb));
         }
     }
-    if ids.is_empty() {
+    if ids.is_empty() && back.is_empty() {
         return Ok(0);
     }
     let of: HashMap<FileId, &Named> = named.iter().map(|n| (n.row.id, n)).collect();
     lib.transaction(|lib| {
         let mut done = 0;
+        for (row, place) in &back {
+            lib.forget_hint(row.id)?;
+            scan::put_hinted(lib, row.id, &row.rel, *place, None)?;
+            done += 1;
+        }
         for (group, ids) in &ids {
             for row in lib.rows_of_group(*group)? {
                 let id = match (of.get(&row.id), ids.len()) {
@@ -318,6 +363,72 @@ mod tests {
         // shows' files aren't a film's
         assert_eq!(rematch(&mut w.lib, TitleKind::Show, &list), Ok(0));
         assert!(!format!("{list:?}").contains("Tide"), "no path said");
+    }
+
+    /// TheTVDB's one show is TMDB's two: the one of the folder's year stays, and files that
+    /// took the other's id (an older Tern's, an import's) go back to it, once. A name whose
+    /// title began in another year takes the instance's as before.
+    #[test]
+    fn a_show_of_its_name_s_very_year_is_left_and_gone_back_to() {
+        if no_sqlite() {
+            return;
+        }
+        let a = "tv/Harbour Lights (1998)/Season 5/Harbour Lights S05E01.mkv";
+        let b = "tv/Harbour Lights (1998)/Season 5/Harbour Lights S05E02.mkv";
+        let show = TitleKind::Show;
+        for (began, stays) in [(1998, true), (1999, false)] {
+            let mut w = world(line!() + began, &[]);
+            let add = |w: &mut World, f: &str| {
+                let id = w.lib.add_file(w.place, f.as_bytes(), 1, 1, 1).expect("add");
+                w.lib
+                    .put_recognised(id, &recognise(f, PlaceKind::Auto))
+                    .expect("recognised");
+            };
+            // a title of 700, or of the instance's own id, 701, with the year it began
+            let put = |w: &mut World| {
+                for t in w.lib.groups_to_match(NOW, "en", 100).expect("tasks") {
+                    let (tmdb, year) = match t.tmdb {
+                        Some(id) => (i64::from(id), 2013),
+                        None => (700, began as u16),
+                    };
+                    let record = TitleRecord {
+                        tmdb,
+                        title: t.name.clone(),
+                        year: Some(year),
+                        ..TitleRecord::default()
+                    };
+                    let title = w.lib.put_title(t.kind, &record, "en", NOW).expect("title");
+                    w.lib.set_matched(t.id, title, NOW).expect("matched");
+                }
+            };
+            add(&mut w, a);
+            put(&mut w);
+            let list = w.named("tv/Harbour Lights (1998)", 701, None);
+            assert_eq!(rematch(&mut w.lib, show, &list), Ok(usize::from(!stays)));
+            put(&mut w);
+            assert_eq!(w.id(a, show), Some(if stays { 700 } else { 701 }));
+            if !stays {
+                continue;
+            }
+            // an import brings the instance's id: back at the next reading, then nothing
+            add(&mut w, b);
+            let row = w.row(b);
+            let place = w.lib.place_kind(w.place).expect("kind");
+            let hint = Hint {
+                film: false,
+                tmdb: Some(701),
+                tvdb: Some(9),
+            };
+            scan::put_hinted(&mut w.lib, row.id, &row.rel, place, Some(&hint)).expect("hinted");
+            put(&mut w);
+            assert_eq!(w.id(b, show), Some(701));
+            let list = w.named("tv/Harbour Lights (1998)", 701, None);
+            assert_eq!(rematch(&mut w.lib, show, &list), Ok(1));
+            assert_eq!((w.id(a, show), w.id(b, show)), (Some(700), Some(700)));
+            assert_eq!(w.lib.hint_of(row.id), Ok(None));
+            let list = w.named("tv/Harbour Lights (1998)", 701, None);
+            assert_eq!(rematch(&mut w.lib, show, &list), Ok(0));
+        }
     }
 
     /// A show's episodes all go, those of a second spelling matched as one with them too.

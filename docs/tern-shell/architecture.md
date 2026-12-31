@@ -1898,8 +1898,11 @@ a share.
   TMDB id) keeps its folder under is recognised again with the instance's id, kept as an
   import's hint is, and matched by it in the round that follows. Only a file the instance
   names itself, or one named as its folder is (a year apart at most), with the files matched
-  as one with it; never one with an id in its name. Marks and resume points stay; a poster or
-  backdrop picked stays with the old title.
+  as one with it; never one with an id in its name. **Not a show whose name or folder gives a
+  year and finds a title that began in that very year:** TheTVDB, which Sonarr goes by, keeps a
+  show and its revival as one where TMDB has two, so Sonarr's TMDB id may be the other one's;
+  files that took such an id go back at the next reading. Marks and resume points stay; a
+  poster or backdrop picked stays with the old title.
 - `tmdb::fetch`: a round: the pictures a UI asked for, the groups to match, the seasons new
   episodes need, then the matched titles' posters, backdrops and logos (stills only when
   asked); with at most `FEW_NEW` (10) groups never tried (new arrivals, not a first scan) a

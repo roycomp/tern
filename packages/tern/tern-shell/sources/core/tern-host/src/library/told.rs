@@ -642,9 +642,7 @@ impl Teller {
             0
         });
         if rematched > 0 {
-            log!(
-                "library: {name} has {rematched} file(s) under another title than their names gave: matched anew by its id"
-            );
+            log!("library: {name}'s titles compared: {rematched} file(s) matched anew");
         }
         Done {
             dropped,
