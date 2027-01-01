@@ -1074,8 +1074,9 @@ single rows about them elsewhere, 66 in all.
     loads: "Asking Radarr what would change…" and Cancel; while an install runs: "Radarr
     tests the call to the box first…" and no buttons; then **Done** with a line, or the
     failure as one sentence in the editor's warm red ("Radarr didn't pass Tern's test call:
-    check the box is reachable from Radarr", "The port Tern listens on is in use: …", "An
-    entry not made by Tern already has that name in Radarr: …") and "Nothing was changed
+    check the box is reachable from Radarr", "The port Tern listens on is in use: …",
+    "Radarr already has an entry with Tern's name, perhaps from before this box was set up
+    again: …") and "Nothing was changed
     in Radarr.", with **Close** only. A preview that fails says why with Close only. The
     line under the rows says "Nothing is sent to the instance unless you choose Add, Update
     or Remove; Back closes".

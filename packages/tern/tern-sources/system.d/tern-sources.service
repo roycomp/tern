@@ -5,6 +5,9 @@ Description=Set up the media sources' read-only network mounts
 # for tern-share-wait.service); before the program, so its folders are there when it looks
 After=local-fs.target
 Before=tern-shell.service
+# a few sources added one after the other start it more than 5 times in 10 s, systemd's limit:
+# past it the units that watch the list fail, and no change is seen until the next start
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

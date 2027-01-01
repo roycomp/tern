@@ -494,6 +494,8 @@ pub(crate) struct LibraryHost {
     fetch: Arc<fetcher::FetchShared>,
     search: Arc<search::SearchShared>,
     arr: Arc<arr::ArrShared>,
+    /// What the box keeps of its entries on Radarr and Sonarr ([`hook`]).
+    hooks: Arc<hook::Hooks>,
     /// Explore's country worked out from these when it is automatic.
     zone: region::ZoneFiles,
     hold: Option<Hold>,
@@ -560,6 +562,7 @@ impl LibraryHost {
             fetch: fetch.clone(),
             search: Arc::new(search::SearchShared::default()),
             arr: Arc::new(arr::ArrShared::default()),
+            hooks: Arc::new(hook::Hooks::default()),
             zone: cfg.zone.clone(),
             hold: None,
         };
@@ -651,7 +654,7 @@ impl LibraryHost {
             timing: cfg.arr_timing.clone(),
             library: shared.clone(),
             hook: cfg.hook.clone(),
-            hooks: Arc::new(hook::Hooks::default()),
+            hooks: host.hooks.clone(),
             tvdb_of: std::collections::HashMap::new(),
             seasons_of: std::collections::HashMap::new(),
             asked,
@@ -691,6 +694,17 @@ impl LibraryHost {
         };
         host.scanner = Some(threads::spawn("library-scan", move || s.run(ready_rx))?);
         Ok(host)
+    }
+
+    /// Radarr and Sonarr, those the box has an entry of its own on as it last knew: nothing
+    /// is asked of them.
+    pub(crate) fn entries_on(&self) -> Vec<tern_library::arr::Service> {
+        use tern_library::arr::Service;
+        let d = self.hooks.lock();
+        [Service::Radarr, Service::Sonarr]
+            .into_iter()
+            .filter(|s| d.apps.get(s).is_some_and(|a| a.entry.is_some()))
+            .collect()
     }
 
     /// The backups' way to it, given once.

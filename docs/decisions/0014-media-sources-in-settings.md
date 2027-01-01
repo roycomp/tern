@@ -35,6 +35,9 @@ mounts itself.
    reloads systemd, starts new automounts, and stops and removes those no longer listed or
    changed. An invalid entry is skipped and written, with why, to
    `/run/tern-sources/errors` (`name<TAB>reason`). **Mounted on first access, never at boot.**
+   Started again at each change of the list or of the passwords by two path units, a file
+   each (2027-01-01): one unit watching both loses changes of the list while there is no
+   passwords' file, so a second NFS source waited for the next start.
 4. **The core** (`tern-api` module `sources`): `SourcesRequest::{List, Add, Update, Remove}`
    and events; the core only writes the two files (atomically, same directory, mode as
    above) and reads state: from `/proc/self/mountinfo` (mounted), the helper's errors file,

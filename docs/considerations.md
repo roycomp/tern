@@ -393,3 +393,9 @@ TMDB allows. Drop those without a group that has a file, after a while?
 - **Bad reads at a start** (settled, the user, 2027-01-01): no check of `SYSTEM` at a start, since it would slow it; the user gets a
   new card. If the mix-ups go on with a card of another make, it is the slot or the kernel: then a slower bus mode, or the check
   (`refs/backup/safer-start-2027-01-01`), is the thing to talk over.
+
+## What a source holds (2027-01-01, open)
+
+- The user asked whether a source should be marked as films or series. The recogniser has the
+  choice (`PlaceKind`, `places.kind`), no setting offers it. Worth adding, as "Work it out / Films /
+  Series" for each source with the first as default, only if files named without a season turn up.

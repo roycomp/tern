@@ -4146,3 +4146,37 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   tests showed it); at 0.003 a pill ends in the same frame as the fade beside it.
 - Tests: `nothing_comes_to_rest_with_a_jump`, the bar's test tightened; both fail with the old rule.
   tern-home-ui 758 passed, clippy, fmt, target-check clean. Not tried on the box.
+
+## 2027-01-01 — Shrunk image of a LibreELEC SD card
+
+No commits (nothing in the repo's code). Imaged a LibreELEC 13 nightly RPi5 card into an
+`.img.xz` outside the repo, reading the card only (set read-only with `blockdev --setro`):
+`dd` for the first 516 MiB (MBR + boot partition), `e2image -ra` for STORAGE's used blocks,
+then `resize2fs -M` plus 512 MiB on the copy, reassembled with `sfdisk`. LibreELEC's own
+`fs-resize` runs `mke2fs` and refuses a used STORAGE, so the image carries a one-time
+`/storage/.config/autostart.sh` that runs `parted resizepart` + `resize2fs` on first boot and
+removes itself. Image checks passed; flashing and first boot are untested.
+
+## 2027-01-01 — The setup page answers where it was asked; the helper's buttons; a source added is mounted
+
+- The user's card failed; they set the box up anew from the generic image, by the phone's page.
+- **Save scrolled to the top:** every form was answered by a new page at `/setup`. Its address now
+  names its section (`/setup#radarr`) and what came of it is said there, still without a script.
+  Pressed through in a headless Firefox: each answer opens 8 px above its section. WireGuard's
+  "Show the state now" is posted too: got, its address could be the page's own, which only scrolls.
+- **The Tern helper** (ADR-0016's entry) from Radarr's and Sonarr's sections: a look first, added
+  only by the second button; checked, updated or removed there. Settings' own request
+  (`Call::Helper`, `setup_helper_told`), the UI never told of it.
+- **An old entry of the box's own**, from before a new card, stops an install (`NameTaken`): the
+  message said it was "not made by Tern". It now says to delete it in the instance, TV and page.
+- **Found on the box: a second NFS source was never mounted.** `tern-sources.path` watched the list
+  and the passwords; with no passwords' file systemd watches their folder for it, the list's
+  temporary file there has it set every watch again, and the rename right after is lost
+  (`path_enter_waiting`, systemd 262). Made again on the PC with the units' own pattern: 1 change
+  of 20 seen with one unit, 20 of 20 with a unit for each file; both files together 10 of 10.
+  The service's start limit (5 in 10 s, after which the watching units fail) is lifted.
+- What a source holds (films or shows) is asked nowhere: each file's own name decides, and nothing
+  sets `PlaceKind` but tests. A source's word would matter for episodes named without a season
+  ("Episode 2", "Part 3") and for films named like episodes (`docs/considerations.md`).
+- An update's install was under way when the user stopped it, about when the card failed: how far it
+  had got isn't known.

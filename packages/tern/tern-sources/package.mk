@@ -31,9 +31,11 @@ makeinstall_target() {
 
 post_install() {
   # the service runs once at boot, wanted by tern.target (which tern-shell installs, as
-  # the automounts it replaces were); the path unit starts it again at each change
+  # the automounts it replaces were); the path units start it again at each change
+  # of the list or of the passwords, a file each
   enable_service tern-network-wait.service
   enable_service tern-sources.service
   enable_service tern-sources.path
+  enable_service tern-sources-secrets.path
   enable_service tern-sources-warm.service
 }

@@ -4,10 +4,13 @@
 //! The setup page's HTML and its forms (docs/decisions/0017-phone-setup-first-boot-and-ssh.md,
 //! point 1): one small page, its style inline, no script, no picture, nothing from elsewhere;
 //! every section a form posted to `/setup` with the code in it (WireGuard's with a file:
-//! `super::multipart`; its state looked at again by a form that gets the page). Every value written into it
+//! `super::multipart`). A form's address names its own section (`/setup#radarr`), and what came
+//! of it is said there ([`Notice`]): the browser shows the answer at the section it was sent
+//! from, not at the page's top. Every value written into it
 //! is escaped ([`html`]); a key, a password or a config is never written into it, only
 //! whether it is set (a key's last 4 characters when the core shows them; WireGuard's server).
 
+use tern_api::library::{HookEvent, HookFailure, HookPreview};
 use tern_api::settings::Value;
 use tern_api::setup::{CheckFailure, PasswordProblem, Section, SectionRefusal, SectionResult};
 use tern_api::setup::{SshError, SshSharing, SshStatus};
@@ -16,7 +19,9 @@ use tern_api::setup::{
     WireGuardTrouble,
 };
 use tern_api::sources::{SourceInfo, SourceKind, SourceState, SourcesError};
+use tern_library::arr::Service;
 
+use super::HelperAsk;
 use crate::ssh::wipe_string;
 
 const HEAD: &str = "<!doctype html><html lang=en><head><meta charset=utf-8>\
@@ -25,7 +30,7 @@ const HEAD: &str = "<!doctype html><html lang=en><head><meta charset=utf-8>\
 fieldset{margin:1em 0;border:1px solid #999;border-radius:6px}\
 label{display:block;margin:.4em 0}input,select,textarea{font:inherit;width:100%;box-sizing:border-box}\
 input[type=checkbox],input[type=radio]{width:auto}button{font:inherit;padding:.3em 1em}\
-.ok{color:#060}.bad{color:#a00}small{color:#555}</style></head><body><h1>Tern setup</h1>";
+.ok{color:#060}.bad{color:#a00}small{color:#555}fieldset,h2{scroll-margin-top:.5em}</style></head><body><h1>Tern setup</h1>";
 const TAIL: &str = "</body></html>";
 
 /// `text` for HTML, in text or a quoted attribute.
@@ -52,6 +57,41 @@ pub(crate) struct PageData {
     pub(crate) sources: Option<Vec<SourceInfo>>,
     pub(crate) ssh: Option<SshStatus>,
     pub(crate) wireguard: Option<WireGuardStatus>,
+    /// The instances the box has an entry of its own on, as it last knew (they aren't asked).
+    pub(crate) helpers: Vec<Service>,
+}
+
+/// What came of a form, said in the section it was sent from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Notice {
+    /// The section's place on the page ([`source_place`] and the constants below).
+    pub(crate) at: String,
+    pub(crate) html: String,
+}
+
+impl Notice {
+    pub(crate) fn new(at: impl Into<String>, html: impl Into<String>) -> Notice {
+        Notice {
+            at: at.into(),
+            html: html.into(),
+        }
+    }
+
+    /// What to say at `place`.
+    fn here(&self, place: &str) -> &str {
+        if self.at == place { &self.html } else { "" }
+    }
+}
+
+/// The sources' heading: what came of a removal, its form gone.
+pub(crate) const SOURCES: &str = "sources";
+/// The form that adds a source.
+pub(crate) const ADD_SOURCE: &str = "add-source";
+pub(crate) const WIREGUARD: &str = "wireguard";
+
+/// A source's own form.
+pub(crate) fn source_place(name: &str) -> String {
+    format!("source-{name}")
 }
 
 impl PageData {
@@ -106,10 +146,12 @@ pub(crate) fn too_large_page() -> String {
     )
 }
 
-fn form(code: &str, section: &str) -> String {
+/// A form of `section`'s, answered at `place`.
+fn form(code: &str, section: &str, place: &str) -> String {
     format!(
-        "<form method=post action=/setup><input type=hidden name=code value=\"{}\">\
+        "<form method=post action=\"/setup#{}\"><input type=hidden name=code value=\"{}\">\
 <input type=hidden name=section value={section}>",
+        html(place),
         html(code)
     )
 }
@@ -122,10 +164,17 @@ spellcheck=false{extra}></label>",
     )
 }
 
-fn key_section(p: &mut String, d: &PageData, code: &str, name: &str, title: &str, key: &str) {
-    p.push_str(&form(code, name));
+fn key_section(
+    p: &mut String,
+    d: &PageData,
+    code: &str,
+    notice: &Notice,
+    (name, title, key): (&str, &str, &str),
+) {
+    p.push_str(&form(code, name, name));
     p.push_str(&format!(
-        "<fieldset><legend>{title}</legend><p>Now: {}</p>",
+        "<fieldset id={name}><legend>{title}</legend>{}<p>Now: {}</p>",
+        notice.here(name),
         d.secret(key)
     ));
     p.push_str(&input("New key", "key", "", ""));
@@ -135,11 +184,13 @@ fn key_section(p: &mut String, d: &PageData, code: &str, name: &str, title: &str
     );
 }
 
-fn opensubtitles_section(p: &mut String, d: &PageData, code: &str) {
-    p.push_str(&form(code, "opensubtitles"));
+fn opensubtitles_section(p: &mut String, d: &PageData, code: &str, notice: &Notice) {
+    const NAME: &str = "opensubtitles";
+    p.push_str(&form(code, NAME, NAME));
     p.push_str(&format!(
-        "<fieldset><legend>OpenSubtitles.com (optional)</legend>\
+        "<fieldset id={NAME}><legend>OpenSubtitles.com (optional)</legend>{}\
 <p>For getting more subtitles from the player. Key now: {}</p>",
+        notice.here(NAME),
         d.secret("library.opensubtitles_key")
     ));
     p.push_str(&input("New key", "key", "", ""));
@@ -159,21 +210,166 @@ fn opensubtitles_section(p: &mut String, d: &PageData, code: &str) {
     ));
 }
 
-fn arr_section(p: &mut String, d: &PageData, code: &str, name: &str, title: &str) {
-    p.push_str(&form(code, name));
-    p.push_str(&format!("<fieldset><legend>{title} (optional)</legend>"));
+/// An instance's name in its forms and its place on the page, and its name in words.
+pub(crate) fn arr_names(service: Service) -> (&'static str, &'static str) {
+    match service {
+        Service::Radarr => ("radarr", "Radarr"),
+        Service::Sonarr => ("sonarr", "Sonarr"),
+    }
+}
+
+fn arr_section(p: &mut String, d: &PageData, code: &str, notice: &Notice, service: Service) {
+    let (name, title) = arr_names(service);
+    let url = d.text(&format!("{name}.url"));
+    let key = format!("{name}.api_key");
+    p.push_str(&format!(
+        "<fieldset id={name}><legend>{title} (optional)</legend>{}",
+        notice.here(name)
+    ));
+    p.push_str(&form(code, name, name));
     p.push_str(&input(
         "Address",
         "url",
-        &d.text(&format!("{name}.url")),
+        &url,
         " placeholder=\"http://address:port\"",
     ));
-    p.push_str(&format!(
-        "<p>API key now: {}</p>",
-        d.secret(&format!("{name}.api_key"))
-    ));
+    p.push_str(&format!("<p>API key now: {}</p>", d.secret(&key)));
     p.push_str(&input("New API key", "key", "", ""));
-    p.push_str("<button>Save</button></fieldset></form>");
+    p.push_str("<button>Save</button></form>");
+    let set = !url.is_empty() && matches!(d.value(&key), Some(Value::Secret { set: true, .. }));
+    helper_part(p, d, code, service, set);
+    p.push_str("</fieldset>");
+}
+
+/// The Tern helper's part of an instance's section (Tern's notification entry there,
+/// docs/decisions/0016-radarr-and-sonarr-tell-tern.md): a button that shows what would be
+/// added, which changes nothing; with one installed, its check and its removal.
+fn helper_part(p: &mut String, d: &PageData, code: &str, service: Service, set: bool) {
+    let (name, title) = arr_names(service);
+    let what = match service {
+        Service::Radarr => "films",
+        Service::Sonarr => "episodes",
+    };
+    p.push_str(&format!(
+        "<p><b>Tern helper (optional)</b><br>{title} tells Tern at once about new and deleted \
+{what}. Without it, Tern looks every 5 minutes.</p>"
+    ));
+    if !set {
+        p.push_str(&format!(
+            "<p><small>Save {title}'s address and API key first.</small></p>"
+        ));
+        return;
+    }
+    p.push_str(&form(code, name, name));
+    if d.helpers.contains(&service) {
+        p.push_str(&format!(
+            "<p class=ok>Installed in {title}.</p>\
+<button name=action value=preview>Check or update it</button>\
+<label><input type=checkbox name=sure value=1> Remove it from {title}</label>\
+<button name=action value=remove>Remove</button></form>"
+        ));
+    } else {
+        p.push_str(&format!(
+            "<button name=action value=preview>Install it in {title}\u{2026}</button></form>"
+        ));
+    }
+}
+
+fn helper_event(e: HookEvent, service: Service) -> &'static str {
+    match (e, service) {
+        (HookEvent::Import, _) => "a file is added",
+        (HookEvent::Upgrade, _) => "a file is replaced by a better one",
+        (HookEvent::Rename, _) => "files are renamed",
+        (HookEvent::FileDeleted, _) => "a file is deleted",
+        (HookEvent::TitleDeleted, Service::Radarr) => "a film is deleted",
+        (HookEvent::TitleDeleted, Service::Sonarr) => "a series is deleted",
+    }
+}
+
+/// What came of a helper's button, in words; a look at what would be added is the question,
+/// with the button that adds it.
+pub(crate) fn helper_notice(
+    service: Service,
+    ask: HelperAsk,
+    done: &Result<Option<HookPreview>, HookFailure>,
+    code: &str,
+) -> String {
+    let (name, title) = arr_names(service);
+    match done {
+        Ok(Some(p)) => {
+            let events: Vec<&str> = (p.events.iter())
+                .map(|e| helper_event(*e, service))
+                .collect();
+            format!(
+                "<p><b>{} the Tern helper {} {title}?</b></p>\
+<ul><li>In: {} {}, under Settings, Connect</li><li>Name: {}</li><li>Calls: {}</li><li>When: {}</li></ul>\
+<p>Nothing else in {title} is changed.</p>{}<button name=action value=install>{}</button></form><hr>",
+                if p.update { "Update" } else { "Add" },
+                if p.update { "in" } else { "to" },
+                html(&p.instance_name),
+                html(&p.version),
+                html(&p.name),
+                html(&p.url),
+                events.join("; "),
+                form(code, name, name),
+                if p.update {
+                    "Yes, update it"
+                } else {
+                    "Yes, add it"
+                },
+            )
+        }
+        Ok(None) => match ask {
+            HelperAsk::Remove => {
+                format!("<p class=ok>The Tern helper is removed from {title}.</p>")
+            }
+            HelperAsk::Preview | HelperAsk::Install => format!(
+                "<p class=ok>The Tern helper is installed in {title}, and its test reached Tern.</p>"
+            ),
+        },
+        Err(e) => format!(
+            "<p class=bad>Tern helper: not done: {}.</p>",
+            helper_words(title, e)
+        ),
+    }
+}
+
+/// Why a helper's button did nothing, and what to do about it.
+fn helper_words(title: &str, e: &HookFailure) -> String {
+    match e {
+        HookFailure::NotConfigured => format!("save {title}'s address and API key first"),
+        HookFailure::Unreachable => {
+            format!("{title} isn't answering. Check its address, and that it is running")
+        }
+        HookFailure::KeyRefused => format!("{title} refused the API key. Type it again"),
+        HookFailure::WrongApp => format!("what answers there isn't {title}. Check the port"),
+        HookFailure::TooOld { version } => {
+            format!("{title} {} is too old. Update it first", html(version))
+        }
+        HookFailure::NoWebhook => format!("this {title} offers no Webhook connection"),
+        HookFailure::NoBoxAddress => {
+            format!("the box can't tell its own address toward {title}. Check its network")
+        }
+        HookFailure::NotPrivate => {
+            format!("the box reaches {title} from outside your home network")
+        }
+        HookFailure::NameTaken => format!(
+            "{title} already has an entry with Tern's name, perhaps from before this box was set \
+up again. Delete it in {title} under Settings, Connect, then try again"
+        ),
+        HookFailure::NotOurs => format!("that entry in {title} isn't this box's"),
+        HookFailure::NotInstalled => format!("{title} has no entry of this box's"),
+        HookFailure::TestFailed | HookFailure::TestNotReceived => {
+            format!("{title}'s test didn't reach the box. Check that {title} can reach it")
+        }
+        HookFailure::ReadBackDiffers => {
+            format!("{title} didn't keep the entry as Tern sent it. Try again")
+        }
+        HookFailure::Refused(why) => format!("{title} said: {}", html(why.trim())),
+        HookFailure::PortInUse => "another program on the box uses Tern's port".into(),
+        HookFailure::BoxState => "the box couldn't keep its part. Try again".into(),
+        HookFailure::Busy | HookFailure::Backlog => "the box is busy. Try again".into(),
+    }
 }
 
 fn state(s: &SourceState) -> String {
@@ -221,31 +417,41 @@ fn source_fields(p: &mut String, s: Option<&SourceInfo>) {
     ));
 }
 
-fn sources_section(p: &mut String, d: &PageData, code: &str) {
-    p.push_str("<h2>Media sources</h2>");
+fn sources_section(p: &mut String, d: &PageData, code: &str, notice: &Notice) {
+    p.push_str(&format!(
+        "<h2 id={SOURCES}>Media sources</h2>{}",
+        notice.here(SOURCES)
+    ));
     match &d.sources {
         None => p.push_str("<p class=bad>The sources can't be read now.</p>"),
         Some(list) => {
             for s in list {
-                p.push_str(&form(code, "sources"));
+                let place = source_place(s.name.as_str());
+                p.push_str(&form(code, "sources", &place));
                 p.push_str(&format!(
-                    "<input type=hidden name=name value=\"{}\"><fieldset><legend>{} \
-<small>({})</small></legend>",
+                    "<input type=hidden name=name value=\"{}\"><fieldset id=\"{}\"><legend>{} \
+<small>({})</small></legend>{}",
                     html(s.name.as_str()),
+                    html(&place),
                     html(s.name.as_str()),
-                    state(&s.state)
+                    state(&s.state),
+                    notice.here(&place)
                 ));
                 source_fields(p, Some(s));
-                p.push_str(
+                // the form is gone once it is removed: that is said at the list's heading
+                p.push_str(&format!(
                     "<button name=action value=update>Save</button> \
 <label><input type=checkbox name=sure value=1> Remove it (its titles leave the library)\
-</label><button name=action value=remove>Remove</button></fieldset></form>",
-                );
+</label><button name=action value=remove formaction=\"/setup#{SOURCES}\">Remove</button></fieldset></form>"
+                ));
             }
         }
     }
-    p.push_str(&form(code, "sources"));
-    p.push_str("<fieldset><legend>Add a source</legend>");
+    p.push_str(&form(code, "sources", ADD_SOURCE));
+    p.push_str(&format!(
+        "<fieldset id={ADD_SOURCE}><legend>Add a source</legend>{}",
+        notice.here(ADD_SOURCE)
+    ));
     p.push_str(&input(
         "Name (letters, digits, - _ .)",
         "name",
@@ -256,12 +462,13 @@ fn sources_section(p: &mut String, d: &PageData, code: &str) {
     p.push_str("<button name=action value=add>Add</button></fieldset></form>");
 }
 
-fn ssh_section(p: &mut String, d: &PageData, code: &str) {
-    p.push_str(&form(code, "ssh"));
-    p.push_str(
-        "<fieldset><legend>SSH</legend><p>SSH lets a computer on your network control this \
-box. Most people don't need it.</p>",
-    );
+fn ssh_section(p: &mut String, d: &PageData, code: &str, notice: &Notice) {
+    p.push_str(&form(code, "ssh", "ssh"));
+    p.push_str(&format!(
+        "<fieldset id=ssh><legend>SSH</legend>{}<p>SSH lets a computer on your network control \
+this box. Most people don't need it.</p>",
+        notice.here("ssh")
+    ));
     let on = match d.ssh {
         Some(s) => {
             // the shared folders open with the same login, SSH on or off
@@ -309,11 +516,11 @@ pub(crate) enum WireGuardAction {
 }
 
 /// A button that loads the page again, at WireGuard's section: the state as it is then.
+/// (Posted: got, it would have the address the browser is at, and only scroll.)
 fn wireguard_look(code: &str) -> String {
     format!(
-        "<form method=get action=/setup#wireguard><input type=hidden name=code value=\"{}\">\
-<button>Show the state now</button></form>",
-        html(code)
+        "{}<button name=action value=look>Show the state now</button></form>",
+        form(code, WIREGUARD, WIREGUARD)
     )
 }
 
@@ -357,12 +564,13 @@ fn wireguard_state(w: &WireGuardStatus) -> (bool, String) {
     }
 }
 
-fn wireguard_section(p: &mut String, d: &PageData, code: &str) {
-    p.push_str(
-        "<fieldset id=wireguard><legend>WireGuard VPN (optional)</legend><p>With a config from \
-your VPN, everything between this box and the internet goes through it, from every start. While \
-it can't connect, the box has no internet. Your home network always works.</p>",
-    );
+fn wireguard_section(p: &mut String, d: &PageData, code: &str, notice: &Notice) {
+    p.push_str(&format!(
+        "<fieldset id={WIREGUARD}><legend>WireGuard VPN (optional)</legend>{}<p>With a config \
+from your VPN, everything between this box and the internet goes through it, from every start. \
+While it can't connect, the box has no internet. Your home network always works.</p>",
+        notice.here(WIREGUARD)
+    ));
     match &d.wireguard {
         None => p.push_str("<p class=bad>WireGuard's state can't be read now.</p>"),
         Some(w) => {
@@ -384,7 +592,7 @@ it can't connect, the box has no internet. Your home network always works.</p>",
                 p.push_str(&wireguard_look(code));
             }
             if w.enabled || w.config != WireGuardConfig::None {
-                p.push_str(&form(code, "wireguard"));
+                p.push_str(&form(code, WIREGUARD, WIREGUARD));
                 if w.enabled {
                     p.push_str("<button name=action value=off>Turn off</button>");
                 } else if w.config == WireGuardConfig::Ok {
@@ -399,7 +607,7 @@ deleted)</label><button name=action value=remove>Remove</button></form>",
     }
     // no `accept` on the file: a phone that knows no type for .conf would let none be picked
     p.push_str(&format!(
-        "<form method=post action=/setup enctype=multipart/form-data>\
+        "<form method=post action=\"/setup#{WIREGUARD}\" enctype=multipart/form-data>\
 <input type=hidden name=code value=\"{}\"><input type=hidden name=section value=wireguard>\
 <label>New config: the .conf file<input type=file name=file></label>\
 <label>Or its text<textarea name=config rows=6 autocomplete=off autocapitalize=off \
@@ -581,31 +789,36 @@ pub(crate) fn notice(section: Section, result: &SectionResult) -> String {
     )
 }
 
-/// The whole page, with `notice` (a save's outcome) at the top.
-pub(crate) fn page(d: &PageData, code: &str, notice: &str) -> String {
-    let mut p = String::with_capacity(8 * 1024);
+/// Whether the page has `place` with this data: a source removed, or no list, has none.
+fn has_place(d: &PageData, place: &str) -> bool {
+    !place.starts_with("source-")
+        || (d.sources.iter().flatten()).any(|s| source_place(s.name.as_str()) == place)
+}
+
+/// The whole page, with `notice` in its section (at the top when that isn't there).
+pub(crate) fn page(d: &PageData, code: &str, notice: &Notice) -> String {
+    let mut p = String::with_capacity(12 * 1024);
     p.push_str(HEAD);
-    p.push_str(notice);
+    if !has_place(d, &notice.at) {
+        p.push_str(&notice.html);
+    }
     p.push_str(
         "<p>Save each part on its own; each is checked at once. Keys and passwords are never \
 shown again, only whether they are set. Everything can be changed later in Settings.</p>",
     );
-    sources_section(&mut p, d, code);
+    sources_section(&mut p, d, code, notice);
     p.push_str("<h2>Services</h2>");
-    key_section(&mut p, d, code, "tmdb", "TMDB key", "library.tmdb_key");
-    key_section(
-        &mut p,
-        d,
-        code,
-        "mdblist",
-        "MDBList key (optional)",
-        "library.mdblist_key",
-    );
-    opensubtitles_section(&mut p, d, code);
-    arr_section(&mut p, d, code, "radarr", "Radarr");
-    arr_section(&mut p, d, code, "sonarr", "Sonarr");
-    ssh_section(&mut p, d, code);
-    wireguard_section(&mut p, d, code);
+    for key in [
+        ("tmdb", "TMDB key", "library.tmdb_key"),
+        ("mdblist", "MDBList key (optional)", "library.mdblist_key"),
+    ] {
+        key_section(&mut p, d, code, notice, key);
+    }
+    opensubtitles_section(&mut p, d, code, notice);
+    arr_section(&mut p, d, code, notice, Service::Radarr);
+    arr_section(&mut p, d, code, notice, Service::Sonarr);
+    ssh_section(&mut p, d, code, notice);
+    wireguard_section(&mut p, d, code, notice);
     p.push_str(TAIL);
     p
 }

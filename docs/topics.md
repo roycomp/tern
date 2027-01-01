@@ -135,6 +135,8 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Bubbles (glass) darken over a light picture, measured in the vertex shader; its cost by the V3D compiler | `journal.md:4084` 2027-01-01 — Bubbles darken over a light picture | [design](ui/design.md) | `.work/v3d-shim/shade-2027-01-01/` |
 | The system run from a checked copy of `SYSTEM` in memory: built, not installed, taken out (start-up time) | `journal.md` 2027-01-01 — The system runs from a checked copy in memory | [considerations](considerations.md) | |
 | The clunk at the end of a bubble opening: springs rested from 5 % off; three kinds of rest (size, fade, pixels) | `journal.md` 2027-01-01 — No motion ends with a jump | [design](ui/design.md) | |
+| SD card backup image, shrink, LibreELEC resize | `journal.md:4150` 2027-01-01 — Shrunk image of a LibreELEC SD card | | |
+| Setup page: answers at its section, the Tern helper's buttons; a source added never mounted (path units) | `journal.md:4160` 2027-01-01 — The setup page answers where it was asked | 0014, 0016, 0017 | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

@@ -40,6 +40,11 @@
 //! loop for long ([`LOOP_ANSWER`]) and never blocks the loop: its notes are dropped when the
 //! loop's queue is full (the page says the box is busy).
 //!
+//! **The Tern helper** in Radarr and Sonarr (ADR-0016's notification entry): its buttons ask the
+//! loop ([`Call::Helper`]) for what Settings' dialog asks, a look at what would be added, then
+//! the install at the user's word, or the removal; the requests' thread does it with all of
+//! that decision's checks and the answer comes back to the page ([`HELPER_ANSWER`] at most).
+//!
 //! **Secrets.** No key, password or config is written into the page, a log line or an event; a
 //! request's bytes and its fields are zeroed once used (`crate::ssh::Wiped`, [`page::Form`]).
 //! The journal gets the session's start (the port, not the address or the code), its end
@@ -58,6 +63,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use tern_api::library::{ArrApp, HookFailure, HookPreview};
 use tern_api::settings::{Refusal, Value};
 use tern_api::setup::{
     CODE_DIGITS, CheckFailure, EndReason, QrMatrix, SETUP_PORT, Section, SectionRefusal,
@@ -75,7 +81,7 @@ use crate::library::arr::MakeArr;
 use crate::ssh::{SshGate, Wiped};
 use crate::wireguard::WireGuardGate;
 use multipart::Parts;
-use page::{Form, PageData, WireGuardAction};
+use page::{Form, Notice, PageData, WireGuardAction};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
@@ -94,6 +100,10 @@ const MAX_DRAIN: u64 = 32 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(50);
 /// How long the thread waits for the loop's answer.
 const LOOP_ANSWER: Duration = Duration::from_secs(5);
+/// How long the thread waits for an instance's helper to be looked at, added or removed: a
+/// few exchanges with the instance, each of 10 s at most, which calls the box's listener
+/// meanwhile. Past it the work goes on, and the page shows the state when looked at again.
+const HELPER_ANSWER: Duration = Duration::from_secs(45);
 /// Accept failures in a row that end the session.
 const ACCEPT_FAILURES: u32 = 20;
 /// The settings' and the sources' ids the page asks under: counted down from the top (a UI's
@@ -288,6 +298,16 @@ pub(crate) fn url(ip: IpAddr, port: u16, code: &str) -> String {
     format!("http://{host}:{port}/setup?code={code}")
 }
 
+/// What the page's buttons ask of the Tern helper in an instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HelperAsk {
+    /// What would be added, or updated: nothing is changed.
+    Preview,
+    /// Added, or updated.
+    Install,
+    Remove,
+}
+
 /// What the server asks of the loop.
 pub(crate) enum Call {
     /// The page's data.
@@ -296,6 +316,8 @@ pub(crate) enum Call {
     Settings(Vec<(&'static str, Value)>),
     /// A sources request.
     Sources(SourcesRequest),
+    /// The Tern helper in an instance, at the user's word.
+    Helper(ArrApp, HelperAsk),
 }
 
 /// The loop's answer.
@@ -308,6 +330,8 @@ pub(crate) enum Reply {
         arr: Box<ArrPrefs>,
     },
     Sources(Result<Vec<SourceInfo>, SourcesError>),
+    /// What would be added (a look), nothing (done), or the check that stopped it.
+    Helper(Box<Result<Option<HookPreview>, HookFailure>>),
     /// The session asked for is no longer the loop's.
     Stale,
 }
@@ -755,7 +779,7 @@ impl Server {
                 if let Err(flow) = self.code(s, query.get("code")) {
                     return flow;
                 }
-                self.page(s, "");
+                self.page(s, &Notice::default());
                 Flow::Go
             }
             "POST" => {
@@ -842,6 +866,10 @@ impl Server {
 
     /// Asks the loop, waiting [`LOOP_ANSWER`] at most (less once the session ends).
     fn call(&self, call: Call) -> Option<Reply> {
+        self.call_within(call, LOOP_ANSWER)
+    }
+
+    fn call_within(&self, call: Call, within: Duration) -> Option<Reply> {
         let (tx, rx) = mpsc::sync_channel(1);
         if !(self.post)(SetupNote::Call {
             serial: self.serial,
@@ -850,7 +878,7 @@ impl Server {
         }) {
             return None;
         }
-        let end = Instant::now() + LOOP_ANSWER;
+        let end = Instant::now() + within;
         loop {
             match rx.recv_timeout(POLL) {
                 Ok(Reply::Stale) => return None,
@@ -862,13 +890,13 @@ impl Server {
         }
     }
 
-    /// The page, with `notice` at its top.
-    fn page(&self, s: &mut TcpStream, notice: &str) {
+    /// The page, with `notice` in its section.
+    fn page(&self, s: &mut TcpStream, notice: &Notice) {
         let Some(Reply::View(mut data)) = self.call(Call::View) else {
             respond(
                 s,
                 "503 Service Unavailable",
-                &format!("{}<p>The box is busy: try again.</p>", notice),
+                &format!("{}<p>The box is busy: try again.</p>", notice.html),
             );
             return;
         };
@@ -898,6 +926,24 @@ impl Server {
                 return;
             }
         };
+        // where the form is on the page, as its own address says
+        let place = match (section, form.get("action")) {
+            (Section::Sources, Some("remove")) => page::SOURCES.to_string(),
+            (Section::Sources, Some("update")) => {
+                page::source_place(form.get("name").unwrap_or("").trim())
+            }
+            (Section::Sources, _) => page::ADD_SOURCE.to_string(),
+            _ => form.get("section").unwrap_or("").to_string(),
+        };
+        let helper = match (section, form.get("action")) {
+            (Section::Radarr, Some(a)) => Some((Service::Radarr, a)),
+            (Section::Sonarr, Some(a)) => Some((Service::Sonarr, a)),
+            _ => None,
+        };
+        if let Some((service, action)) = helper {
+            let html = self.helper(form, service, action);
+            return self.page(s, &Notice::new(place, html));
+        }
         let result = match section {
             Section::Sources => self.sources(form),
             Section::Tmdb => self.key(form, tern_core::prefs::LIBRARY_TMDB_KEY, true),
@@ -916,7 +962,35 @@ impl Server {
                 notice
             }
         };
-        self.page(s, &notice);
+        self.page(s, &Notice::new(place, notice));
+    }
+
+    /// A button of the Tern helper's in an instance: what came of it, in words.
+    fn helper(&self, form: &Form, service: Service, action: &str) -> String {
+        let ask = match action {
+            "preview" => HelperAsk::Preview,
+            "install" => HelperAsk::Install,
+            "remove" if form.get("sure") == Some("1") => HelperAsk::Remove,
+            _ => return "<p>Nothing changed.</p>".into(),
+        };
+        let app = match service {
+            Service::Radarr => ArrApp::Radarr,
+            Service::Sonarr => ArrApp::Sonarr,
+        };
+        let Some(Reply::Helper(done)) = self.call_within(Call::Helper(app, ask), HELPER_ANSWER)
+        else {
+            log!("setup: the helper in {app:?}: {ask:?}: no answer in time");
+            return format!(
+                "<p class=bad>Tern helper: no answer from {} yet. Look again in a minute.</p>",
+                page::arr_names(service).1
+            );
+        };
+        let how = match &*done {
+            Ok(_) => "done".to_string(),
+            Err(e) => format!("{e:?}"),
+        };
+        log!("setup: the helper in {app:?} from the phone: {ask:?}: {how}");
+        page::helper_notice(service, ask, &done, &self.code)
     }
 
     /// A section's outcome told to the UI.
@@ -932,7 +1006,7 @@ impl Server {
     fn wireguard_import(&mut self, s: &mut TcpStream, parts: &Parts) {
         let given = |name| parts.get(name).filter(|b| !b.trim_ascii().is_empty());
         let Some(config) = given("file").or_else(|| given("config")) else {
-            return self.page(s, "<p>Nothing to save.</p>");
+            return self.page(s, &Notice::new(page::WIREGUARD, "<p>Nothing to save.</p>"));
         };
         let config = Wiped(config.to_vec());
         self.wireguard(s, WireGuardAction::Import, |g| {
@@ -952,7 +1026,8 @@ impl Server {
             Some("remove") if form.get("sure") == Some("1") => {
                 self.wireguard(s, WireGuardAction::Remove, |g| g.remove().map(|_| ()));
             }
-            _ => self.page(s, "<p>Nothing changed.</p>"),
+            Some("look") => self.page(s, &Notice::default()),
+            _ => self.page(s, &Notice::new(page::WIREGUARD, "<p>Nothing changed.</p>")),
         }
     }
 
@@ -975,7 +1050,7 @@ impl Server {
             (Err(e), _) => SectionResult::Refused(SectionRefusal::WireGuard(e)),
         };
         self.tell(Section::WireGuard, result);
-        self.page(s, &notice);
+        self.page(s, &Notice::new(page::WIREGUARD, notice));
     }
 
     /// Settings set through the loop: refused (`Invalid` for a value its rule doesn't take),

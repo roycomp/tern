@@ -562,4 +562,23 @@ check(m.main(["tern-sources", "apply"]) in (0, 1), "main apply")
 check(m.main(["tern-sources", "warm"]) == 0, "main warm")
 check(m.main(["tern-sources"]) == 2 and m.main(["tern-sources", "x"]) == 2, "usage")
 
+# --- the units that watch the list and the passwords: a file each (one unit with both loses
+# the list's changes while there is no passwords' file), both starting the service, both
+# enabled, and no limit on its starts
+units = os.path.join(here, "..", "system.d")
+recipe = open(os.path.join(here, "..", "package.mk"), encoding="utf-8").read()
+watched = {}
+for unit in sorted(u for u in os.listdir(units) if u.endswith(".path")):
+    lines = open(os.path.join(units, unit), encoding="utf-8").read().splitlines()
+    files = [v for v in lines if v.startswith(("PathChanged=", "PathModified="))]
+    check(len(files) == 1, "one file watched by " + unit)
+    starts = [v[5:] for v in lines if v.startswith("Unit=")] or [unit[:-5] + ".service"]
+    check(starts == ["tern-sources.service"], unit + " starts the service")
+    check("enable_service %s\n" % unit in recipe, unit + " enabled")
+    watched[files[0].partition("=")[2]] = unit
+check(sorted(watched) == ["/storage/.config/tern-sources.conf",
+                          "/storage/.config/tern-sources.secrets"], "both files watched")
+service = open(os.path.join(units, "tern-sources.service"), encoding="utf-8").read()
+check("\nStartLimitIntervalSec=0\n" in service, "the service's starts unlimited")
+
 print("all %d checks passed" % ok)

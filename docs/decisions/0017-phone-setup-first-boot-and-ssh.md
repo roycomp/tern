@@ -24,7 +24,7 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
      bound only when a session starts, closed when it ends; nothing of it exists otherwise.
      Only the wizard and Settings' "Setup wizard" button start a session; no other path.
    - Bare minimum: GET the page, POST a form; one connection at a time, closed after each
-     answer; the page small (under 10 KB), no assets, no script beyond one inline line.
+     answer; the page small (about 12 KB), no assets, no script.
    - The session lives while the UI's setup screen is open, at most 10 minutes; then the
      server is gone. One session at a time.
    - A one-time code: 6 digits from the OS's random source, new per session, in the QR
@@ -32,7 +32,10 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
      Every request carries it; 5 wrong codes end the session.
    - Only private source addresses (IPv4 RFC 1918, IPv6 ULA/link-local); bodies at most
      64 KiB; `Cache-Control: no-store`; no outside resource (no CDN, font or script from
-     elsewhere); works without JavaScript (forms posted), a little inline script at most.
+     elsewhere); works without JavaScript (forms posted).
+   - Each form is answered where it was sent from (2027-01-01): its address names its section
+     (`/setup#radarr`), so the browser shows the new page there and not at its top, and what
+     came of it is said in that section. No script is needed for it.
    - **Write-only for secrets:** a key or password is never sent back to the page, the TV,
      a log or the API: the page shows "set (…last 4)" or "not set". Addresses and other
      plain settings are shown and editable.
@@ -40,6 +43,10 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
      MDBList key (optional), Radarr and Sonarr (address, key; optional), SSH (point 4),
      WireGuard (ADR-0020; optional). Each save is checked at once (TMDB answers with the key,
      Radarr's status, a source mounts) and the result shows on the page and on the TV.
+   - Radarr's and Sonarr's sections offer the Tern helper, ADR-0016's notification entry
+     (2027-01-01), once their address and key are set: the first button shows what would be
+     added and changes nothing, the second adds it; later it is checked, updated or removed
+     there. The same request as Settings' dialog makes, with all of its checks.
    - WireGuard's section (2026-12-21) takes a config as a `.conf` file or as pasted text, and
      turns it on, off or removes it. Its form is the only one with a file, so the only one in
      `multipart/form-data`, with the same limits. Its save isn't waited for: the page says

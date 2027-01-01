@@ -1925,7 +1925,7 @@ fn terns_entrys_dialog_says_what_it_adds_and_fits_its_panel() {
     assert!(
         words
             .iter()
-            .any(|w| w.starts_with("An entry not made by Tern")),
+            .any(|w| w.starts_with("Radarr already has an entry")),
         "{words:?}"
     );
     assert!(words.iter().any(|w| w == "Close"));

@@ -623,7 +623,9 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   `packages/tern/tern-sources`) reads the list, checks every entry strictly and writes one
   read-only automount and mount unit per source into `/run/systemd/system` (gone at each
   boot, rewritten at the next), at boot and whenever the list or the passwords change
-  (`tern-sources.service`, started again by `tern-sources.path`); no reboot is needed. The
+  (`tern-sources.service`, started again by `tern-sources.path` and
+  `tern-sources-secrets.path`, a file each: one unit watching both loses changes of the list
+  while there is no passwords' file); no reboot is needed. The
   list is `/storage/.config/tern-sources.conf` when that file exists (even empty), else
   the image's seed `/usr/share/tern-shell/sources.conf`; the passwords are in
   `/storage/.config/tern-sources.secrets` (mode 600). Both are INI, one `[name]` section

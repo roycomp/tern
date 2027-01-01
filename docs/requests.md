@@ -1253,3 +1253,11 @@ and delay. Steps should be a selectable list like it was in Kodi. Default ±10s.
 ## 2027-01-01 — A bubble's growth has a clunk near its end
 
 "The bubble expand animation is not smooth. There's a weird clunk toward the end of the animation. It used to be smooth I think" (after the image of `dfa7e20`).
+
+"Yes" (2027-01-01: build an image of `d7f3a40` and update the Pi).
+
+- 2027-01-01: Make an image of the SD card attached to this PC (LibreELEC on it), flashable onto a new card so everything carries on as it was; shrunk to the occupied size if possible.
+
+## 2027-01-01 — The setup page on a fresh card: Save scrolls up, the helper's buttons, what a source holds
+
+"tern crashed, file system got corrupted. i flashed a new sd card now and installed the generic image to test setting it up through the web ui. all pretty good except that every time save is clicked in the web wizard it scrolls back up to the top of the page. fix that. also add buttons under sonarr and radarr sections to ask if to install the tern helper in each. also, and this is not just for the web ui, but sources dont get marked as containing either movies or tv series. i dont see any setting for this in tern or in the setup. does this make any difference? would there be any benefit to having the user specify what source contains what? you might not be able to access the pi anymore as i might need to re-add the ssh keys to it"

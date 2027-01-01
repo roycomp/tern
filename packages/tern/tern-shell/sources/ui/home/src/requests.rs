@@ -1154,7 +1154,8 @@ pub fn failure(arr: Arr, e: &HookFailure) -> String {
              entry only on a private network"
         ),
         HookFailure::NameTaken => format!(
-            "An entry not made by Tern already has that name in {n}: rename or remove it there"
+            "{n} already has an entry with Tern's name, perhaps from before this box was set up \
+             again: delete it in {n} under Settings, Connect"
         ),
         HookFailure::NotOurs => format!("That entry in {n} isn't Tern's: Tern leaves it alone"),
         HookFailure::NotInstalled => format!("{n} has no entry of Tern's to remove"),
@@ -2081,7 +2082,8 @@ mod tests {
         assert_eq!(d.buttons(), vec![HookButton::Close]);
         assert_eq!(
             d.lines()[0].text,
-            "An entry not made by Tern already has that name in Radarr: rename or remove it there"
+            "Radarr already has an entry with Tern's name, perhaps from before this box was set \
+             up again: delete it in Radarr under Settings, Connect"
         );
         assert_eq!(d.subtitle(), "Radarr");
         assert!(d.key(Nav::Back).close);

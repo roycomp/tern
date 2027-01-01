@@ -33,8 +33,9 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
    for the box, `Tern (<the box's name>)`, a Webhook to the box's address, the events) and
    adds it only on "Add".
    Updating it (the box's address changed, the entry was altered) and removing it are asked
-   the same way. No code path in the core installs, updates or removes an entry except an
-   explicit request from a UI.
+   the same way, in Settings or on the phone's setup page (ADR-0017). No code path in the
+   core installs, updates or removes an entry except an explicit request from a UI or a button
+   of that page.
 4. **Checks before anything is written to an instance** (each must pass, else nothing is
    written and the reason is shown):
    1. `GET /system/status`: the key is accepted and `appName` is the app the setting is for
@@ -44,7 +45,8 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
    3. `GET /notification`: Tern's own entry is found by the marker in its URL (its path,
       `/tern/<the box's id>/radarr` or `/sonarr`; the id random, kept on the box), never by
       name alone. An entry that isn't Tern's is never
-      changed or removed; a name clash with one stops the install.
+      changed or removed; a name clash with one stops the install. A box set up again on a new
+      card has a new id, so its own old entry is such a one: the message says to delete it there.
    4. The entry is built from the instance's own `GET /notification/schema` Webhook template:
       only the name, URL, method (POST), username and password, and the event switches are
       set (films: import, upgrade, rename, file deleted, film deleted; shows: likewise with

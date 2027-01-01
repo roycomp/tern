@@ -190,13 +190,15 @@ fn sample() -> PageData {
             ignored: vec!["PostUp".into(), "PostDown".into()],
             ..WireGuardStatus::none()
         }),
+        helpers: Vec::new(),
     }
 }
 
 #[test]
 fn the_page_is_small_self_contained_and_shows_secrets_only_as_set() {
-    let body = page::page(&sample(), "123456", "");
-    assert!(body.len() < 10 * 1024, "{} bytes", body.len());
+    let none = Notice::default();
+    let body = page::page(&sample(), "123456", &none);
+    assert!(body.len() < 12 * 1024, "{} bytes", body.len());
     for outside in [
         "<script", "src=", "href=", "<link", "<img", "@import", "url(",
     ] {
@@ -213,7 +215,7 @@ fn the_page_is_small_self_contained_and_shows_secrets_only_as_set() {
             password,
             sharing,
         });
-        let body = page::page(&d, "123456", "");
+        let body = page::page(&d, "123456", &none);
         (
             body.contains("default password"),
             body.contains("Shared folders stay closed"),
@@ -226,13 +228,12 @@ fn the_page_is_small_self_contained_and_shows_secrets_only_as_set() {
         says(SshPassword::Changed, Sharing::PasswordNeeded),
         (false, true)
     );
-    // every form goes to the page with the code: posted, but for the look at WireGuard's
-    // state
+    // every form is posted to the page with the code
     let forms = body.matches("<form ").count();
     assert_eq!(forms, body.matches("name=code value=\"123456\"").count());
     assert_eq!(
         forms,
-        body.matches("<form method=post action=/setup").count() + 1
+        body.matches("<form method=post action=\"/setup#").count()
     );
     assert!(body.contains("On, connected") && body.contains("vpn&lt;x&gt;.example"));
     assert!(body.contains("PostUp, PostDown"));
@@ -246,7 +247,52 @@ fn the_page_is_small_self_contained_and_shows_secrets_only_as_set() {
             list.push(s);
         }
     }
-    assert!(page::page(&many, "123456", "").len() < 24 * 1024);
+    assert!(page::page(&many, "123456", &none).len() < 26 * 1024);
+}
+
+/// The places the page's forms send the browser back to, and those the page has.
+fn places(body: &str) -> (Vec<String>, Vec<String>) {
+    let after = |mark: &str| -> Vec<String> {
+        body.split(mark)
+            .skip(1)
+            .map(|rest| {
+                let rest = rest.trim_start_matches('"');
+                let end = rest.find(['"', ' ', '>']).unwrap_or(rest.len());
+                rest[..end].to_string()
+            })
+            .collect()
+    };
+    (after("action=\"/setup#"), after(" id="))
+}
+
+/// A browser shows the answer to a form at the place its address names: each is there, once,
+/// and what came of the form is said in it, before its first field.
+#[test]
+fn what_came_of_a_form_is_said_where_it_was_sent_from() {
+    let mut d = sample();
+    d.helpers = vec![Service::Radarr];
+    let (to, there) = places(&page::page(&d, "123456", &Notice::default()));
+    assert!(to.len() > 10, "{to:?}");
+    for place in &to {
+        assert_eq!(there.iter().filter(|t| *t == place).count(), 1, "{place}");
+    }
+    for place in &there {
+        let body = page::page(&d, "123456", &Notice::new(place.as_str(), "<p>SAID</p>"));
+        assert_eq!(body.matches("SAID").count(), 1, "{place}");
+        let at = |what: &str| body.find(what);
+        let quoted = at(&format!(" id=\"{place}\"")).or_else(|| at(&format!(" id={place}>")));
+        let (start, said) = (quoted.expect("the place"), at("SAID").expect("said"));
+        assert!(start < said, "{place}");
+        for field in ["<button", "<select", "</fieldset"] {
+            assert!(
+                !body[start..said].contains(field),
+                "{place}: {field} before"
+            );
+        }
+    }
+    // a source that is gone: at the top
+    let body = page::page(&d, "123456", &Notice::new("source-gone", "<p>SAID</p>"));
+    assert!(body.find("SAID") < body.find("Save each part"));
 }
 
 // --- the server, against a stand-in loop ---
@@ -260,6 +306,9 @@ struct Box_ {
     ended: Vec<EndReason>,
     calls: usize,
     arr: ArrPrefs,
+    /// The helper's buttons pressed, and the answers to give, in order.
+    helper: Vec<(ArrApp, HelperAsk)>,
+    helper_says: Vec<Result<Option<HookPreview>, HookFailure>>,
 }
 
 struct Stand {
@@ -342,6 +391,10 @@ fn stand_with(cfg: SetupConfig, helpers: Helpers) -> Stand {
                     Call::Sources(r) => {
                         s.sources.push(r);
                         Reply::Sources(Ok(Vec::new()))
+                    }
+                    Call::Helper(app, ask) => {
+                        s.helper.push((app, ask));
+                        Reply::Helper(Box::new(s.helper_says.remove(0)))
                     }
                 };
                 let _ = reply.try_send(r);
@@ -715,7 +768,100 @@ fn each_section_is_saved_checked_told_and_no_secret_comes_back() {
     }
     let calls = helper.state.lock().expect("helper").calls.clone();
     assert!(!format!("{calls:?}").contains(SSH_PASSWORD));
-    assert!(bodies.iter().all(|b| b.len() < 10 * 1024));
+    assert!(bodies.iter().all(|b| b.len() < 12 * 1024));
+}
+
+fn helper_preview(update: bool) -> HookPreview {
+    use tern_api::library::HookEvent;
+    HookPreview {
+        app: ArrApp::Radarr,
+        instance_name: "Radarr <4K>".into(),
+        version: "5.9.1".into(),
+        name: "Tern (box)".into(),
+        url: "http://10.77.0.5:8376/tern/0123/radarr".into(),
+        events: vec![HookEvent::Import, HookEvent::TitleDeleted],
+        update,
+    }
+}
+
+/// The Tern helper's buttons: offered once the instance is set, installed only by the second
+/// one, after the page has shown what would be added; removed only when sure.
+#[test]
+fn the_helper_is_shown_first_and_installed_only_at_the_user_s_word() {
+    let part = |body: &str, name: &str| {
+        let from = body
+            .find(&format!("<fieldset id={name}>"))
+            .expect("section");
+        let rest = &body[from..];
+        rest[..rest.find("</fieldset>").expect("its end")].to_string()
+    };
+    // Radarr set up, Sonarr not
+    let body = page::page(&sample(), "123456", &Notice::default());
+    assert!(part(&body, "radarr").contains("Install it in Radarr"));
+    let sonarr = part(&body, "sonarr");
+    assert!(sonarr.contains("Save Sonarr's address and API key first"));
+    assert!(!sonarr.contains("value=preview"));
+    // one installed: checked or removed
+    let mut d = sample();
+    d.helpers = vec![Service::Radarr];
+    let radarr = part(&page::page(&d, "123456", &Notice::default()), "radarr");
+    assert!(radarr.contains("Installed in Radarr") && radarr.contains("value=remove"));
+    assert!(!radarr.contains("Install it in Radarr"));
+
+    let s = stand(config(), None);
+    s.state().helper_says = vec![
+        Ok(Some(helper_preview(false))),
+        Ok(None),
+        Ok(Some(helper_preview(true))),
+        Err(HookFailure::NameTaken),
+        Err(HookFailure::Refused("<b>no</b>".into())),
+        Ok(None),
+    ];
+    let press = |fields: &str| {
+        let (status, _, body) = post(s.port(), &format!("code=482916&{fields}"));
+        assert_eq!(status, "HTTP/1.0 200 OK", "{fields}");
+        body
+    };
+    let asked = part(&press("section=radarr&action=preview"), "radarr");
+    for said in [
+        "Add the Tern helper to Radarr?",
+        "Radarr &lt;4K&gt; 5.9.1",
+        "Tern (box)",
+        "http://10.77.0.5:8376/tern/0123/radarr",
+        "a file is added; a film is deleted",
+        "value=install>Yes, add it",
+    ] {
+        assert!(asked.contains(said), "{said}");
+    }
+    assert_eq!(s.state().helper, [(ArrApp::Radarr, HelperAsk::Preview)]);
+    assert!(part(&press("section=radarr&action=install"), "radarr").contains("is installed"));
+    assert!(part(&press("section=sonarr&action=preview"), "sonarr").contains("Yes, update it"));
+    let taken = part(&press("section=sonarr&action=install"), "sonarr");
+    assert!(taken.contains("already has an entry with Tern's name") && taken.contains("Delete it"));
+    assert!(press("section=sonarr&action=install").contains("&lt;b&gt;no&lt;/b&gt;"));
+    // a removal not said to be sure, and an unknown button, ask nothing
+    assert!(press("section=radarr&action=remove").contains("Nothing changed"));
+    assert!(press("section=radarr&action=what").contains("Nothing changed"));
+    assert!(press("section=radarr&action=remove&sure=1").contains("removed from Radarr"));
+    let st = s.state();
+    use HelperAsk::{Install, Preview, Remove};
+    assert_eq!(
+        st.helper,
+        [
+            (ArrApp::Radarr, Preview),
+            (ArrApp::Radarr, Install),
+            (ArrApp::Sonarr, Preview),
+            (ArrApp::Sonarr, Install),
+            (ArrApp::Sonarr, Install),
+            (ArrApp::Radarr, Remove),
+        ]
+    );
+    // none of the buttons saved a setting
+    assert!(st.set.is_empty() && st.told.is_empty());
+    drop(st);
+    // without the code, nothing is asked
+    post(s.port(), "code=000000&section=radarr&action=install");
+    assert_eq!(s.state().helper.len(), 6);
 }
 
 /// SSH asked on with a new password: the password first, SSH on only once it is set; a
@@ -976,7 +1122,7 @@ fn wireguard_s_state_is_said_in_words() {
             trouble,
             ..WireGuardStatus::none()
         });
-        page::page(&d, "123456", "")
+        page::page(&d, "123456", &Notice::default())
     };
     use WireGuardConfig as C;
     use WireGuardState as S;
@@ -1042,7 +1188,8 @@ fn wireguard_s_state_is_said_in_words() {
     }
     let mut d = sample();
     d.wireguard = None;
-    assert!(page::page(&d, "123456", "").contains("state can't be read"));
+    let body = page::page(&d, "123456", &Notice::default());
+    assert!(body.contains("state can't be read"));
 }
 
 #[test]

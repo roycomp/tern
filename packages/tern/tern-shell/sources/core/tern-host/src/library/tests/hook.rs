@@ -450,6 +450,8 @@ fn an_entry_is_installed_at_the_user_s_word_and_its_calls_reach_the_library() {
         })),
         Ok(())
     );
+    use tern_library::arr::Service;
+    assert_eq!(r.host.entries_on(), [Service::Radarr]);
     let entries = radarr.entries();
     assert_eq!(entries.len(), 1);
     let url = field(&entries[0], "url").expect("its URL").to_string();
@@ -522,6 +524,7 @@ fn an_entry_is_installed_at_the_user_s_word_and_its_calls_reach_the_library() {
         })),
         Ok(())
     );
+    assert!(r.host.entries_on().is_empty());
     assert!(radarr.entries().is_empty());
     let text = std::fs::read_to_string(&kept_at).expect("kept");
     assert!(!text.contains("radarr."), "{text}");

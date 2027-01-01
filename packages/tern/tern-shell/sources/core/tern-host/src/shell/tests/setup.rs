@@ -305,6 +305,65 @@ fn the_phone_s_saves_reach_the_settings_store_and_the_sources_list_as_settings_d
     assert!(!format!("{told:?}").contains(TMDB));
 }
 
+/// The Tern helper's buttons go the way Settings' dialog does, to the requests' thread, and
+/// its answer comes back to the page alone: the UI minted no such request.
+#[test]
+fn the_helper_s_buttons_ask_radarr_and_only_the_page_hears_the_answer() {
+    use crate::library::tests::{Fs, Scratch, config_for_shell, no_sqlite};
+    // no library in this run: said at once
+    let mut r = Rig::new(Options {
+        setup: Some(config()),
+        ..Options::default()
+    });
+    r.ask(SetupRequest::Start { id: SetupId(1) });
+    let p = port(&r);
+    let look = "code=482916&section=radarr&action=preview";
+    let (_, body) = post(&mut r, p, look);
+    assert!(body.contains("Tern helper: not done: the box is busy"));
+    drop(r);
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let mut r = Rig::new(Options {
+        setup: Some(config()),
+        library: Some(config_for_shell(&scratch, &Fs::with(&[]))),
+        ..Options::default()
+    });
+    r.ready();
+    r.ask(SetupRequest::Start { id: SetupId(1) });
+    let p = port(&r);
+    // no address yet
+    let (status, body) = post(&mut r, p, look);
+    assert_eq!(status, "HTTP/1.0 200 OK");
+    assert!(body.contains("save Radarr's address and API key first"));
+    // one where nothing answers: a port just given back
+    let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    let save = format!(
+        "code=482916&section=radarr&url=http%3A%2F%2F127.0.0.1%3A{}&key=0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        free.port()
+    );
+    post(&mut r, p, &save);
+    for action in ["preview", "install", "remove&sure=1"] {
+        let (_, body) = post(
+            &mut r,
+            p,
+            &format!("code=482916&section=radarr&action={action}"),
+        );
+        assert!(body.contains("Radarr isn't answering"), "{action}");
+        assert!(body.contains("Install it in Radarr"), "{action}");
+    }
+    assert!(r.core_events().iter().all(|e| !matches!(
+        e,
+        CoreEvent::Library(
+            tern_api::library::LibraryEvent::ArrHookPreview { .. }
+                | tern_api::library::LibraryEvent::ArrHookDone { .. }
+        )
+    )));
+}
+
 /// A Radarr key stays with its server on both paths, the phone's and Settings': an address
 /// moved to another host, port or scheme with no key clears the kept one (the page and the
 /// UI then show it not set), so it is never sent to the new host.

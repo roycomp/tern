@@ -49,7 +49,10 @@ use std::time::Duration;
 
 use tern_api::backup::{BackupError, BackupEvent, BackupRequest, PartDone};
 use tern_api::browse::{BrowseRequest, ListId};
-use tern_api::library::{ItemId, LibraryError, LibraryEvent, LibraryRequest, start_at};
+use tern_api::library::{
+    ArrApp, HookFailure, HookPreview, ItemId, LibraryError, LibraryEvent, LibraryRequest, QueryId,
+    start_at,
+};
 use tern_api::plane::PlaneEvent;
 use tern_api::playback::status::PlayState;
 use tern_api::playback::{
@@ -95,7 +98,7 @@ use crate::power::PowerFn;
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, OnTheBox, Outcome};
-use crate::setup::{Call, Reply, Session, SetupConfig, SetupNote};
+use crate::setup::{Call, HelperAsk, Reply, Session, SetupConfig, SetupNote};
 use crate::signals::SignalFd;
 use crate::sleep::{Do, Hold, Length, Sleep, SleepConfig};
 use crate::sources::{OwnSources, SourcesKeeper};
@@ -729,6 +732,8 @@ pub(crate) struct Shell<S: EventSource> {
     /// The last session's serial, and the last id the page's requests were made under.
     setup_serial: u64,
     setup_ids: u64,
+    /// The page's request to Radarr or Sonarr under way, and where its answer goes.
+    setup_helper: Option<(QueryId, SyncSender<Reply>)>,
     /// SSH's helper, and the thread a UI's SSH requests run on.
     ssh_gate: Option<Arc<SshGate>>,
     ssh: Option<SshWorker>,
@@ -1021,6 +1026,7 @@ impl<S: EventSource> Shell<S> {
             setup_ending: Vec::new(),
             setup_serial: 0,
             setup_ids: 0,
+            setup_helper: None,
             ssh_gate: cfg.ssh,
             ssh,
             wireguard_gate: cfg.wireguard,
@@ -2862,6 +2868,11 @@ impl<S: EventSource> Shell<S> {
                             }
                         }
                         Call::Sources(r) => Reply::Sources(self.setup_sources(&r)),
+                        Call::Helper(app, ask) => match self.setup_helper_ask(app, ask, &reply) {
+                            // answered when the requests' thread has done it
+                            Ok(()) => return,
+                            Err(e) => Reply::Helper(Box::new(Err(e))),
+                        },
                     }
                 } else {
                     Reply::Stale
@@ -2870,6 +2881,53 @@ impl<S: EventSource> Shell<S> {
                 let _ = reply.try_send(answer);
             }
         }
+    }
+
+    /// The Tern helper in Radarr or Sonarr, as the setup page's buttons ask: the request a UI
+    /// makes, under an id of the page's; its answer goes to `reply` ([`Self::setup_helper_told`]).
+    fn setup_helper_ask(
+        &mut self,
+        app: ArrApp,
+        ask: HelperAsk,
+        reply: &SyncSender<Reply>,
+    ) -> Result<(), HookFailure> {
+        self.setup_ids += 1;
+        let id = QueryId(crate::setup::IDS_FROM - self.setup_ids);
+        let request = match ask {
+            HelperAsk::Preview => LibraryRequest::ArrHookPreview { id, app },
+            HelperAsk::Install => LibraryRequest::ArrHookInstall { id, app },
+            HelperAsk::Remove => LibraryRequest::ArrHookRemove { id, app },
+        };
+        let asked = match &self.library {
+            Some(lib) => lib.ask(request),
+            None => Err(LibraryError::NoLibrary),
+        };
+        match asked {
+            Ok(()) => {
+                self.setup_helper = Some((id, reply.clone()));
+                Ok(())
+            }
+            Err(LibraryError::Busy) => Err(HookFailure::Busy),
+            Err(_) => Err(HookFailure::Backlog),
+        }
+    }
+
+    /// Whether `e` answers a request of the setup page's: given to the page if it still waits,
+    /// never to the UI, which minted no such id.
+    fn setup_helper_told(&mut self, e: &LibraryEvent) -> bool {
+        let (id, done): (QueryId, Result<Option<HookPreview>, HookFailure>) = match e {
+            LibraryEvent::ArrHookPreview { id, result, .. } => (*id, result.clone().map(Some)),
+            LibraryEvent::ArrHookDone { id, result, .. } => (*id, result.clone().map(|()| None)),
+            _ => return false,
+        };
+        if crate::setup::IDS_FROM - id.0 > self.setup_ids {
+            return false;
+        }
+        if let Some((_, reply)) = self.setup_helper.take_if(|(asked, _)| *asked == id) {
+            // room for one: never waits; the page may have stopped waiting
+            let _ = reply.try_send(Reply::Helper(Box::new(done)));
+        }
+        true
     }
 
     /// What the setup page shows: the services' settings as a UI sees them (keys only as
@@ -2900,6 +2958,9 @@ impl<S: EventSource> Shell<S> {
             sources: self.setup_sources(&list).ok(),
             ssh: None,
             wireguard: None,
+            helpers: (self.library.as_ref())
+                .map(LibraryHost::entries_on)
+                .unwrap_or_default(),
         }
     }
 
@@ -3314,6 +3375,9 @@ impl<S: EventSource> Shell<S> {
     fn library_note(&mut self, n: LibraryNote) {
         match n {
             LibraryNote::Event(e, files) => {
+                if self.setup_helper_told(&e) {
+                    return;
+                }
                 let files: HashMap<ItemId, PathBuf> = files.into_iter().collect();
                 self.learn(&e, &files);
                 if let LibraryEvent::Scanned { counts } = &e {

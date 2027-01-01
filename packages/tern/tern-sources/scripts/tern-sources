@@ -7,9 +7,9 @@
     tern-sources warm     mount the listed shares once the network is up, trying again
                           a few times (never longer than 90 s, failures only logged)
 
-Run by tern-sources.service at boot and, through tern-sources.path, whenever the list or
-the passwords change (docs/decisions/0014-media-sources-in-settings.md). Nothing is mounted
-here: each source gets an automount at /storage/network/<name>, and the share is mounted
+Run by tern-sources.service at boot and, through tern-sources.path and
+tern-sources-secrets.path, whenever the list or the passwords change
+(docs/decisions/0014-media-sources-in-settings.md). Nothing is mounted here: each source gets an automount at /storage/network/<name>, and the share is mounted
 by the first access, read-only, and unmounted after 10 minutes unused.
 
 The list: /storage/.config/tern-sources.conf when that file exists (even empty), else the

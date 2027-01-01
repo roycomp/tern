@@ -1,11 +1,15 @@
 [Unit]
-Description=Watch the media sources' list and passwords
+Description=Watch the media sources' list
 
 [Path]
+# One file a unit (the passwords' is tern-sources-secrets.path). With both here and no
+# passwords' file (NFS sources alone), systemd watches their folder for it: the list's
+# temporary file made there has it set every watch of the unit again, and the list's rename
+# right after is lost with the old one. A source added then waited for the next start.
+#
 # PathExists= would start the service again as soon as it ends, for as long as the file
 # exists; the boot run is the service's own (WantedBy=tern.target)
 PathChanged=/storage/.config/tern-sources.conf
-PathChanged=/storage/.config/tern-sources.secrets
 
 [Install]
 WantedBy=tern.target
