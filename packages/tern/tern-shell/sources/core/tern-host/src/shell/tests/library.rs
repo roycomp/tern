@@ -684,6 +684,86 @@ fn a_source_added_or_changed_is_scanned_after_a_while() {
     );
 }
 
+/// A source added that the system missed (no automount made for it): the list is written again
+/// until it is there, and a scan then finds its files; one never set up is given up on.
+#[test]
+fn a_source_the_system_missed_is_asked_for_again_and_scanned_once_there() {
+    use crate::sources::tests::Files;
+    use tern_api::sources::{SourceDraft, SourceKind, SourceName, SourcesId, SourcesRequest};
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/videos/Paper Boat (2009).mkv", 3_000_000_000)]);
+    let (files, keeper) = Files::new(line!(), "", "/media/network");
+    files.mounts("");
+    let mut r = Rig::new(Options {
+        library: Some(crate::library::tests::config(&scratch, &fs)),
+        sources: Some(keeper),
+        ..Options::default()
+    });
+    r.ready();
+    let scans = |r: &Rig| {
+        (r.library_told().iter())
+            .filter(|e| matches!(e, LibraryEvent::Scanned { .. }))
+            .count()
+    };
+    r.until("the first scan", |r| scans(r) == 1);
+    let add = |id: u64, name: &str| SourcesRequest::Add {
+        id: SourcesId(id),
+        draft: SourceDraft {
+            name: SourceName::new(name).expect("valid"),
+            kind: SourceKind::Nfs,
+            host: "nas.example.test".into(),
+            path: "/srv/media".into(),
+            user: None,
+            password: None,
+        },
+    };
+    let second = Duration::from_secs(1);
+    r.ask(add(1, "films"));
+    r.until("added", |_| {
+        files.conf().is_some_and(|c| c.contains("[films]"))
+    });
+    let (first, text) = (files.conf_file(), files.conf());
+    r.wait(second);
+    assert_eq!(files.conf_file(), first, "the helper is given its time");
+    r.wait(second);
+    let again = files.conf_file();
+    assert_ne!(again, first, "asked again after 2 s");
+    assert_eq!(files.conf(), text);
+    r.wait(second);
+    r.until("the change's own scan", |r| scans(r) == 2);
+    // set up now: found at the next look, its files by a scan of its own, and no more writes
+    let auto = "40 30 0:40 / /media/network/films rw - autofs systemd-1 rw\n";
+    files.mounts(auto);
+    fs.add(
+        "/media/network/films/Ten Lanterns (1999).mkv",
+        4_000_000_000,
+    );
+    r.wait(second);
+    r.wait(second);
+    r.until("the late source's scan", |r| scans(r) == 3);
+    for _ in 0..60 {
+        r.wait(second);
+    }
+    assert_eq!(files.conf_file(), again);
+    assert_eq!(scans(&r), 3);
+    // one that never comes: three more writes, then none
+    r.ask(add(2, "shows"));
+    r.until("added", |_| {
+        files.conf().is_some_and(|c| c.contains("[shows]"))
+    });
+    let (mut last, mut writes) = (files.conf_file(), 0);
+    for _ in 0..120 {
+        r.wait(second);
+        let now = files.conf_file();
+        writes += usize::from(now != last);
+        last = now;
+    }
+    assert_eq!(writes, 3);
+}
+
 /// The marks of the episode that plays, said once, right after its `Media`; the next episode
 /// played over it from its credits on opens at once, and it is watched; a switch off leaves
 /// its part out; none for a film.

@@ -56,6 +56,7 @@ pub fn state_word(s: &SourceState) -> (Dot, &'static str) {
     match s {
         SourceState::Mounted => (Dot::Mounted, "Mounted"),
         SourceState::Waiting => (Dot::Waiting, "Waiting for first use"),
+        SourceState::NotConnected => (Dot::Offline, "Not connected yet"),
         SourceState::Offline => (Dot::Offline, "Offline"),
         SourceState::Invalid(_) => (Dot::Invalid, "Invalid"),
     }
@@ -102,6 +103,9 @@ pub fn note(s: &SourceInfo) -> String {
     let state = match &s.state {
         SourceState::Mounted => "Mounted: its files are there".to_string(),
         SourceState::Waiting => "Mounted, read-only, when it is first used".to_string(),
+        SourceState::NotConnected => {
+            "Not connected yet: Tern tries again by itself; if this stays, restart Tern".to_string()
+        }
         SourceState::Offline => "The last library update couldn't reach it".to_string(),
         SourceState::Invalid(why) => format!("Invalid: {}", invalid_reason(why)),
     };

@@ -8,7 +8,6 @@ use tern_api::setup::{SSH_PASSWORD_MIN, SshPassword, SshSharing, SshStatus};
 use tern_api::setup::{
     WireGuardConfig, WireGuardProblem, WireGuardState, WireGuardStatus, WireGuardTrouble,
 };
-use tern_api::sources::SourceState;
 use tern_library::arr::http::{ArrRequest, ArrTransport};
 use tern_library::tmdb::http::{NetError, Request as TmdbRequest, Response, Transport};
 
@@ -388,6 +387,7 @@ fn stand_with(cfg: SetupConfig, helpers: Helpers) -> Stand {
                             arr: Box::new(s.arr.clone()),
                         }
                     }
+                    Call::Sources(SourcesRequest::List { .. }) => Reply::Sources(Ok(Vec::new())),
                     Call::Sources(r) => {
                         s.sources.push(r);
                         Reply::Sources(Ok(Vec::new()))

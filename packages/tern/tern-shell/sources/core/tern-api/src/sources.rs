@@ -199,9 +199,12 @@ impl std::fmt::Debug for SecretText {
 pub enum SourceState {
     /// Mounted: its files are there.
     Mounted,
-    /// Set up, mounted at the first access (or the helper hasn't been through the list since
-    /// it changed).
+    /// Set up, mounted at the first access.
     Waiting,
+    /// In the list, and nothing is set up for it on the system: the helper hasn't been through
+    /// the list since it changed. Usually for less than a second; the core has it gone through
+    /// again a few times.
+    NotConnected,
     /// The library's last scan couldn't reach it (the server off, the network down).
     Offline,
     /// The helper skipped it, and why: its reason as it wrote it (`/run/tern-sources/errors`),

@@ -70,8 +70,8 @@ use tern_api::setup::{
     SectionResult, SetupError, SetupEvent, SetupSession, SshError, WRONG_CODES, WireGuardError,
 };
 use tern_api::sources::{
-    SecretText, SourceDraft, SourceInfo, SourceKind, SourceName, SourcesError, SourcesId,
-    SourcesRequest,
+    SecretText, SourceDraft, SourceInfo, SourceKind, SourceName, SourceState, SourcesError,
+    SourcesId, SourcesRequest,
 };
 use tern_core::prefs::{ArrInstance, ArrPrefs};
 use tern_library::arr::{self, Service, Status};
@@ -297,6 +297,11 @@ pub(crate) fn url(ip: IpAddr, port: u16, code: &str) -> String {
     };
     format!("http://{host}:{port}/setup?code={code}")
 }
+
+/// How long a source added or changed is given to be set up before the page shows its state
+/// (the helper takes a fraction of a second), and how often it is looked at meanwhile.
+const SOURCE_READY: Duration = Duration::from_secs(2);
+const SOURCE_LOOK: Duration = Duration::from_millis(200);
 
 /// What the page's buttons ask of the Tern helper in an instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1187,7 +1192,10 @@ impl Server {
                 if form.get("sure") != Some("1") {
                     return None;
                 }
-                SourcesRequest::Remove { id, name }
+                SourcesRequest::Remove {
+                    id,
+                    name: name.clone(),
+                }
             }
             Some(action @ ("add" | "update")) => {
                 let kind = match form.get("type") {
@@ -1217,16 +1225,43 @@ impl Server {
                 if action == "add" {
                     SourcesRequest::Add { id, draft }
                 } else {
-                    SourcesRequest::Update { id, name, draft }
+                    SourcesRequest::Update {
+                        id,
+                        name: name.clone(),
+                        draft,
+                    }
                 }
             }
             _ => return None,
         };
         Some(match self.call(Call::Sources(request)) {
-            Some(Reply::Sources(Ok(_))) => SectionResult::SavedUnchecked,
+            Some(Reply::Sources(Ok(_))) => {
+                if form.get("action") != Some("remove") {
+                    self.source_ready(&name);
+                }
+                SectionResult::SavedUnchecked
+            }
             Some(Reply::Sources(Err(e))) => SectionResult::Refused(SectionRefusal::Sources(e)),
             _ => SectionResult::Refused(SectionRefusal::Failed),
         })
+    }
+
+    /// Waits for the system to have set up the source ([`SOURCE_READY`] at most), so that the
+    /// page shows what it came to.
+    fn source_ready(&mut self, name: &SourceName) {
+        let end = Instant::now() + SOURCE_READY;
+        while Instant::now() < end && !self.shared.stop.load(Ordering::SeqCst) {
+            let id = SourcesId(self.next_id());
+            let Some(Reply::Sources(Ok(list))) =
+                self.call(Call::Sources(SourcesRequest::List { id }))
+            else {
+                return;
+            };
+            if !(list.iter()).any(|s| s.name == *name && s.state == SourceState::NotConnected) {
+                return;
+            }
+            std::thread::sleep(SOURCE_LOOK);
+        }
     }
 
     /// SSH on or off, and root's password when one is given (typed twice), with SSH off too:

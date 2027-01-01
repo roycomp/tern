@@ -4180,3 +4180,14 @@ removes itself. Image checks passed; flashing and first boot are untested.
   ("Episode 2", "Part 3") and for films named like episodes (`docs/considerations.md`).
 - An update's install was under way when the user stopped it, about when the card failed: how far it
   had got isn't known.
+
+## 2027-01-01 — A source not set up yet says so, and is tried again
+
+- After the entry above, from the user's TV: the source the system had missed showed "Waiting for first use".
+  The box showed the source in the list and no automount for it; a restart set it up (the box, 16:48).
+- New state `SourceState::NotConnected`: in the list, neither mount nor automount at its folder. "Not connected
+  yet" on the TV (amber) and the setup page, which gives a source just saved 2 s to be set up before it answers.
+- The core looks 2, 5, 15 and 45 s after a change of the sources (`Shell::sources_check_due`); while one isn't
+  set up, the list is written again as it is, so that the helper runs again (three times at most, then said in
+  the journal); once it is there, a scan of its own finds its files.
+- With `536f1bc`'s path units this should never be needed; it covers a slow card or a helper that failed.

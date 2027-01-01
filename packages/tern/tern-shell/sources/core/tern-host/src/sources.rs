@@ -29,8 +29,11 @@
 //!   `Invalid` with the helper's reason when its report ([`ERRORS`], `name<TAB>reason` lines)
 //!   names the source, or the core's own identifier for an entry its checks refuse;
 //!   `Mounted` when [`MOUNTINFO`] lists a mount other than the automount (`autofs`) at the
-//!   source's folder; `Offline` when the library's last scan of the folder couldn't list it;
-//!   else `Waiting`.
+//!   source's folder; `NotConnected` when it lists neither; `Offline` when the library's last
+//!   scan of the folder couldn't list it; else `Waiting`.
+//! - **A change the system missed** ([`SourcesKeeper::not_connected`], looked at by the loop
+//!   after each change, `Shell::sources_check_due`): the list is written again as it is
+//!   ([`SourcesKeeper::write_again`]), which has the helper run again.
 //!
 //! Every path is the config's ([`SourcesConfig`]), so the tests use folders of their own.
 //! The keeper runs on the main loop, as the time zone's choice is written: small files on the
@@ -621,8 +624,9 @@ impl SourcesKeeper {
         let mounted = read_text(&self.cfg.mountinfo)
             .ok()
             .flatten()
-            .map(|t| mounts(&t))
-            .unwrap_or_default();
+            .map(|t| mounts(&t));
+        let mounted_known = mounted.is_some();
+        let mounted = mounted.unwrap_or_default();
         let mut out: Vec<SourceInfo> = Vec::new();
         for b in &list.blocks {
             let Some(name) = b.name.as_deref() else {
@@ -650,6 +654,8 @@ impl SourcesKeeper {
                 .any(|(p, fstype)| *p == folder && fstype != "autofs")
             {
                 SourceState::Mounted
+            } else if mounted_known && !mounted.iter().any(|(p, _)| *p == folder) {
+                SourceState::NotConnected
             } else if offline.iter().any(|p| p.starts_with(&folder)) {
                 SourceState::Offline
             } else {
@@ -668,6 +674,24 @@ impl SourcesKeeper {
             });
         }
         Ok(out)
+    }
+
+    /// The sources of the list nothing is set up for on the system (`NotConnected`).
+    pub(crate) fn not_connected(&self) -> Vec<SourceName> {
+        let list = self.list(&[]).unwrap_or_default();
+        list.into_iter()
+            .filter(|s| s.state == SourceState::NotConnected)
+            .map(|s| s.name)
+            .collect()
+    }
+
+    /// The box's own list written again as it is (nothing while it goes by the image's): the
+    /// helper goes through it again.
+    pub(crate) fn write_again(&self) -> Result<(), SourcesError> {
+        match read_text(&self.cfg.conf).map_err(fail)? {
+            Some(text) => self.write_list(&text),
+            None => Ok(()),
+        }
     }
 
     fn add(&mut self, draft: &SourceDraft) -> Result<(), SourcesError> {

@@ -169,6 +169,29 @@ fn source(r: &Rig, name: &str) -> SourceInfo {
         .expect("the source")
 }
 
+/// A source the system hasn't set up says so: it isn't waiting to be used.
+#[test]
+fn a_source_not_set_up_yet_says_it_isn_t_connected() {
+    assert_eq!(
+        state_word(&SourceState::NotConnected),
+        (Dot::Offline, "Not connected yet")
+    );
+    let s = SourceInfo {
+        name: SourceName::new("films").expect("valid"),
+        kind: SourceKind::Nfs,
+        host: "nas.example.test".into(),
+        path: "/srv/films".into(),
+        user: None,
+        password_set: false,
+        state: SourceState::NotConnected,
+        from_image: false,
+    };
+    assert_eq!(
+        note(&s),
+        "Not connected yet: Tern tries again by itself; if this stays, restart Tern. OK edits it"
+    );
+}
+
 #[test]
 fn the_list_shows_each_source_with_its_state_and_add_under_them() {
     let r = Rig::new(FakeSources::new());

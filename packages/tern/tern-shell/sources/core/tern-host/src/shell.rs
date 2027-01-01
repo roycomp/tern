@@ -293,6 +293,15 @@ pub(crate) struct ShellConfig {
 /// the player's queue couldn't take yet ([`Pending`]).
 const PENDING_RETRY: Duration = Duration::from_millis(50);
 
+/// When a change of the media sources is looked at again, after it: whether the system has set
+/// each source up (the helper takes a fraction of a second; a slow card, seconds).
+const SOURCES_CHECKS: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(45),
+];
+
 /// After a wake the shares come back some seconds after the network does: how often one that
 /// can't be listed yet is looked at again, and how long the library waits for them all.
 const SHARE_AGAIN: Duration = Duration::from_secs(5);
@@ -723,6 +732,9 @@ pub(crate) struct Shell<S: EventSource> {
     /// When the library scans after a source added or changed (`SCAN_AFTER` after the
     /// latest: close changes give one scan).
     sources_scan: Option<Duration>,
+    /// A change of the sources to look at again: when it was made, and the next of
+    /// [`SOURCES_CHECKS`].
+    sources_check: Option<(Duration, usize)>,
     /// How setup sessions are made, if they can be.
     setup_cfg: Option<SetupConfig>,
     /// The setup session open, if one is (`setup`).
@@ -1021,6 +1033,7 @@ impl<S: EventSource> Shell<S> {
             network_wait: cfg.network_wait,
             sources: cfg.sources,
             sources_scan: None,
+            sources_check: None,
             setup_cfg: cfg.setup,
             setup: None,
             setup_ending: Vec::new(),
@@ -1221,6 +1234,7 @@ impl<S: EventSource> Shell<S> {
         self.power_due(now);
         self.restart(now);
         self.repair_due(now);
+        self.sources_check_due(now);
         self.sources_scan_due(now);
         self.setup_due(now);
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
@@ -1281,6 +1295,9 @@ impl<S: EventSource> Shell<S> {
         }
         if let Some(at) = self.sources_scan {
             consider(at);
+        }
+        if let Some((changed, n)) = self.sources_check {
+            consider(changed + SOURCES_CHECKS[n]);
         }
         if let Some((_, sleep)) = &self.sleep {
             consider(sleep.next(now));
@@ -2601,6 +2618,7 @@ impl<S: EventSource> Shell<S> {
             return PartDone::Failed;
         };
         self.sources_scan = Some(self.clock + SCAN_AFTER);
+        self.sources_check = Some((self.clock, 0));
         if let Some(lib) = &self.library {
             for folder in gone {
                 if let Err(e) = lib.forget_place(folder.clone(), true) {
@@ -2980,6 +2998,41 @@ impl<S: EventSource> Shell<S> {
         answer
     }
 
+    /// A while after a change of the sources: whether the system has set each of them up. One
+    /// it hasn't gets the list written again, which has the helper run again, and is looked at
+    /// once more; once it is there, a scan finds it (the one of the change was too early).
+    fn sources_check_due(&mut self, now: Duration) {
+        let Some((changed, n)) = self.sources_check else {
+            return;
+        };
+        if now < changed + SOURCES_CHECKS[n] {
+            return;
+        }
+        self.sources_check = None;
+        let Some(keeper) = &self.sources else {
+            return;
+        };
+        let missing = keeper.not_connected();
+        if missing.is_empty() {
+            if n > 0 {
+                self.sources_scan = Some(now);
+            }
+            return;
+        }
+        let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+        if n + 1 == SOURCES_CHECKS.len() {
+            log!(
+                "sources: {} still not set up: no more tries until a change or a start",
+                names.join(", ")
+            );
+            return;
+        }
+        log!("sources: {} not set up yet: asked again", names.join(", "));
+        // a failure is said by the keeper
+        let _ = keeper.write_again();
+        self.sources_check = Some((changed, n + 1));
+    }
+
     /// The scan asked by a source added or changed, once due.
     fn sources_scan_due(&mut self, now: Duration) {
         if self.sources_scan.is_some_and(|at| at <= now) {
@@ -3026,6 +3079,7 @@ impl<S: EventSource> Shell<S> {
             )
         {
             self.sources_scan = Some(now + SCAN_AFTER);
+            self.sources_check = Some((now, 0));
         }
         if let (Some(folder), Some(lib)) = (answer.removed, &self.library)
             && let Err(e) = lib.forget_place(folder.clone(), false)

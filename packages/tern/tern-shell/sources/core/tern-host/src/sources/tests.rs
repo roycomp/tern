@@ -47,6 +47,17 @@ impl Files {
         }
     }
 
+    /// What the system has mounted (`/proc/self/mountinfo`'s text).
+    pub(crate) fn mounts(&self, text: &str) {
+        std::fs::write(self.0.join("mountinfo"), text).expect("written");
+    }
+
+    /// The file the list is in: another after each write.
+    pub(crate) fn conf_file(&self) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(self.0.join("sources.conf")).map_or(0, |m| m.ino())
+    }
+
     /// The box's list now.
     pub(crate) fn conf(&self) -> Option<String> {
         std::fs::read_to_string(self.0.join("sources.conf")).ok()
@@ -594,7 +605,8 @@ fn a_write_that_fails_is_refused_failed() {
 }
 
 /// The states: the helper's reason, the core's own check, mounted (not the automount
-/// alone), offline by the library's last scan, else waiting.
+/// alone), not connected (no automount either, whatever a scan said), offline by the
+/// library's last scan, else waiting.
 #[test]
 fn states_come_from_the_mounts_the_report_and_the_scans() {
     let mut s = Scratch::new(line!());
@@ -614,7 +626,8 @@ fn states_come_from_the_mounts_the_report_and_the_scans() {
         "22 1 0:21 / /proc rw,nosuid - proc proc rw\n\
          40 30 0:40 / /storage/network/films rw,relatime shared:9 - autofs systemd-1 rw,fd=50\n\
          41 40 0:41 / /storage/network/films ro,nosuid - nfs4 nas.example.test:/srv/films ro\n\
-         42 30 0:42 / /storage/network/tv rw,relatime - autofs systemd-1 rw,fd=51\n",
+         42 30 0:42 / /storage/network/tv rw,relatime - autofs systemd-1 rw,fd=51\n\
+         43 30 0:43 / /storage/network/music rw,relatime - autofs systemd-1 rw,fd=52\n",
     );
     s.put(
         "run/errors",
@@ -656,15 +669,42 @@ fn states_come_from_the_mounts_the_report_and_the_scans() {
     );
     assert_eq!(state("Bad Name"), None, "a name it can't hold: left out");
     assert_eq!(got.len(), 7);
-    // read again at each List: the mount gone
+    assert!(s.keeper.not_connected().is_empty());
+    // read again at each List: the mount and its automount gone, the helper's work undone
     s.put("run/mountinfo", "");
-    assert_eq!(
-        s.list()
-            .iter()
+    let films = |list: Vec<SourceInfo>| {
+        list.into_iter()
             .find(|i| i.name.as_str() == "films")
-            .map(|i| i.state.clone()),
-        Some(SourceState::Waiting)
-    );
+            .map(|i| i.state)
+    };
+    let nothing_there = s.ask_offline(&[PathBuf::from("/storage/network/films")]);
+    assert_eq!(films(nothing_there), Some(SourceState::NotConnected));
+    // those the helper would skip aren't waited for
+    let names: Vec<String> = (s.keeper.not_connected().iter())
+        .map(|n| n.as_str().to_string())
+        .collect();
+    assert_eq!(names, ["films", "tv", "music"]);
+    // the mounts can't be read: nothing is claimed
+    std::fs::remove_file(s.dir.join("run/mountinfo")).expect("removed");
+    assert_eq!(films(s.list()), Some(SourceState::Waiting));
+}
+
+/// The list written again is the same, a new file (what the system watches for); the image's
+/// list isn't made the box's.
+#[test]
+fn the_list_written_again_is_the_same_text_in_a_new_file() {
+    use std::os::unix::fs::MetadataExt;
+    let text = "# mine\n[films]\ntype=nfs\nhost=h\npath=p\n\n[odd\n";
+    let s = Scratch::new(line!());
+    s.put("image/sources.conf", text);
+    s.keeper.write_again().expect("nothing to do");
+    assert_eq!(s.read("config/tern-sources.conf"), None);
+    s.put("config/tern-sources.conf", text);
+    let file = || std::fs::metadata(s.dir.join("config/tern-sources.conf")).expect("there");
+    let before = file().ino();
+    s.keeper.write_again().expect("written");
+    assert_eq!(s.read("config/tern-sources.conf").as_deref(), Some(text));
+    assert_ne!(file().ino(), before);
 }
 
 #[test]

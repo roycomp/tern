@@ -992,8 +992,9 @@ single rows about them elsewhere, 66 in all.
   the number of sources): the network shares the box mounts read-only, as the core lists
   them, a capsule each, `name · type host path`, ending with the source's state, a word
   after a dot of its colour: **Mounted** (green), **Waiting for first use** (blue: set up,
-  mounted on the first access), **Offline** (amber: the last library update couldn't reach
-  it), **Invalid** (red; the line under the rows says why, the core's identifier worded or
+  mounted on the first access), **Not connected yet** (amber: in the list, and nothing set up
+  for it on the system; the core has it tried again), **Offline** (amber: the last library update
+  couldn't reach it), **Invalid** (red; the line under the rows says why, the core's identifier worded or
   the helper's reason as written). A source still the image's has a small "from the image"
   before its state, and is edited like any other. Under them "Add a source"; with none,
   "No media sources yet: add one" above it. While the section shows the list is asked every

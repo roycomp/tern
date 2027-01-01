@@ -38,6 +38,8 @@ mounts itself.
    Started again at each change of the list or of the passwords by two path units, a file
    each (2027-01-01): one unit watching both loses changes of the list while there is no
    passwords' file, so a second NFS source waited for the next start.
+   The core looks again after each change and writes the list once more while a source has
+   nothing set up for it ("Not connected yet").
 4. **The core** (`tern-api` module `sources`): `SourcesRequest::{List, Add, Update, Remove}`
    and events; the core only writes the two files (atomically, same directory, mode as
    above) and reads state: from `/proc/self/mountinfo` (mounted), the helper's errors file,

@@ -376,6 +376,7 @@ fn state(s: &SourceState) -> String {
     match s {
         SourceState::Mounted => "mounted".into(),
         SourceState::Waiting => "mounted when first used".into(),
+        SourceState::NotConnected => "not connected yet".into(),
         SourceState::Offline => "offline".into(),
         SourceState::Invalid(why) => format!("not used: {}", html(why)),
     }
