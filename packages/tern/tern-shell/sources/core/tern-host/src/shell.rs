@@ -306,6 +306,14 @@ const SOURCES_CHECKS: [Duration; 4] = [
 /// can't be listed yet is looked at again, and how long the library waits for them all.
 const SHARE_AGAIN: Duration = Duration::from_secs(5);
 const SHARES_WITHIN: Duration = Duration::from_secs(3 * 60);
+/// The network comes back before them (an address takes 3 to 8 s): how often it is looked for,
+/// and how long at most before the shares are looked at all the same. A connection begun
+/// without the address fails, and the kernel's NFS client tries again only after a while, each
+/// time a longer one.
+const NETWORK_AGAIN: Duration = Duration::from_millis(500);
+const NETWORK_WITHIN: Duration = Duration::from_secs(20);
+/// How long a library item waits for its share after a wake before it is opened all the same.
+const PLAY_WAITS: Duration = Duration::from_secs(45);
 /// The id of the loop's own looks at a share; a UI counts its ids up from the start.
 const A_SHARE: ListId = ListId(u64::MAX);
 
@@ -686,6 +694,17 @@ struct SharesBack {
     /// When the next one is looked at; none while one is.
     next: Option<Duration>,
     until: Duration,
+    /// The network is waited for until then; none once it is there.
+    network_by: Option<Duration>,
+}
+
+/// A library item to play whose share isn't back yet after a wake ([`Shell::looking_up`] has
+/// its session and the requests that came for it).
+struct ShareWait {
+    share: PathBuf,
+    path: PathBuf,
+    playing: tern_api::library::Item,
+    until: Duration,
 }
 
 pub(crate) struct Shell<S: EventSource> {
@@ -767,6 +786,8 @@ pub(crate) struct Shell<S: EventSource> {
     /// A library `Play` of an item the loop didn't know, being looked up, and the playback
     /// requests for its session that came meanwhile (asked once it opens).
     looking_up: Option<(SessionId, ItemId, Vec<PlaybackRequest>)>,
+    /// It was found, and waits for its share.
+    share_wait: Option<ShareWait>,
     /// The marks of the episode that plays, until they are said.
     marks: Option<Gathering>,
     /// Where the file playing stopped, recorded as it plays.
@@ -1051,6 +1072,7 @@ impl<S: EventSource> Shell<S> {
             library_open: None,
             library_playing: None,
             looking_up: None,
+            share_wait: None,
             marks: None,
             recorder: Recorder::default(),
             clock: Duration::ZERO,
@@ -1173,6 +1195,10 @@ impl<S: EventSource> Shell<S> {
                     // its own policy, at once, in place of a source loss settling (the box
                     // loses the source as the TV goes to standby)
                     self.source_lost = None;
+                    // nothing begins to play with the TV off
+                    if self.share_wait.is_some() {
+                        self.give_up_lookup();
+                    }
                     self.on_tv(self.tv.standby, End::TvStandby);
                 }
                 Event::SourceLost => self.lose_source(now),
@@ -1277,6 +1303,7 @@ impl<S: EventSource> Shell<S> {
         }
         self.sleep_due(now);
         self.look_at_the_shares(now);
+        self.play_what_waited(now);
         self.check_the_ui();
 
         let mut next: Option<Duration> = None;
@@ -1304,6 +1331,9 @@ impl<S: EventSource> Shell<S> {
         }
         if let Some(s) = &self.shares_back {
             consider(s.next.map_or(s.until, |at| at.min(s.until)));
+        }
+        if let Some(w) = &self.share_wait {
+            consider(w.until);
         }
         if let Some(s) = &self.setup {
             consider(s.ends_at);
@@ -1964,7 +1994,11 @@ impl<S: EventSource> Shell<S> {
         // file opened first replaces it before it began
         if let Some((session, item, waiting)) = self.looking_up.as_mut() {
             if r.session() == *session {
-                if waiting.len() < LOOKUP_WAITING {
+                if matches!(r, PlaybackRequest::Stop { .. }) && self.share_wait.is_some() {
+                    log!("library: item {} no longer waited for", item.0);
+                    waiting.push(r);
+                    self.give_up_lookup();
+                } else if waiting.len() < LOOKUP_WAITING {
                     waiting.push(r);
                 } else {
                     self.tell(PlaybackEvent::Refused {
@@ -2426,6 +2460,7 @@ impl<S: EventSource> Shell<S> {
                         left: (cfg.shares)().into(),
                         next: Some(now),
                         until: now + SHARES_WITHIN,
+                        network_by: Some(now + NETWORK_WITHIN),
                     });
                 }
             }
@@ -2461,11 +2496,28 @@ impl<S: EventSource> Shell<S> {
 
     /// After a wake: each share listed once, tried again while it can't be (the look mounts
     /// it, if it can), then the library's places scanned; [`SHARES_WITHIN`] at the latest (a
-    /// place that can't be listed loses nothing in the library).
+    /// place that can't be listed loses nothing in the library). None before the network is
+    /// there ([`NETWORK_WITHIN`]).
     fn look_at_the_shares(&mut self, now: Duration) {
         let Some(s) = self.shares_back.as_mut() else {
             return;
         };
+        if let Some(by) = s.network_by
+            && !s.left.is_empty()
+        {
+            if s.next.is_some_and(|at| now < at) {
+                return;
+            }
+            let there = (self.sleep.as_ref()).is_none_or(|(cfg, _)| (cfg.network)());
+            if !there && now < by {
+                s.next = Some(now + NETWORK_AGAIN);
+                return;
+            }
+            if !there {
+                log!("sleep: still no address on the local network: the shares are tried");
+            }
+            s.network_by = None;
+        }
         let Some(dir) = s.left.front().filter(|_| now < s.until) else {
             log!(
                 "sleep: {}: the library is looked at again",
@@ -2500,6 +2552,66 @@ impl<S: EventSource> Shell<S> {
             s.left.push_back(dir);
         }
         s.next = Some(if listed { now } else { now + SHARE_AGAIN });
+    }
+
+    /// A library item found: played, or while its share isn't back yet after a wake, kept
+    /// until it is ([`Self::play_what_waited`]). `waiting`: what came for its session meanwhile.
+    fn play_when_there(
+        &mut self,
+        (session, item): (SessionId, ItemId),
+        path: PathBuf,
+        playing: tern_api::library::Item,
+        waiting: Vec<PlaybackRequest>,
+        now: Duration,
+    ) {
+        if let Some(s) = self.shares_back.as_mut()
+            && let Some(i) = s.left.iter().position(|d| path.starts_with(d))
+            && let Some(share) = s.left.get(i).cloned()
+        {
+            log!(
+                "library: item {} waits for its share after the wake",
+                item.0
+            );
+            // the next one looked at, unless one is being looked at
+            if s.next.is_some() {
+                s.left.swap(0, i);
+            }
+            self.give_up_lookup();
+            self.looking_up = Some((session, item, waiting));
+            self.share_wait = Some(ShareWait {
+                share,
+                path,
+                playing,
+                until: now + PLAY_WAITS,
+            });
+            return;
+        }
+        self.play_item(session, item, path, playing, now);
+        // in order (refused `NotCurrent` if it didn't open)
+        for r in waiting {
+            self.playback(r, now);
+        }
+    }
+
+    /// The item that waited for its share is opened once the share is back, or has been waited
+    /// for long enough: what is wrong then is the player's to say.
+    fn play_what_waited(&mut self, now: Duration) {
+        let Some(w) = &self.share_wait else {
+            return;
+        };
+        let away = (self.shares_back.as_ref()).is_some_and(|s| s.left.contains(&w.share));
+        if away && now < w.until {
+            return;
+        }
+        let (Some(w), Some((session, item, waiting))) =
+            (self.share_wait.take(), self.looking_up.take())
+        else {
+            return;
+        };
+        self.play_item(session, item, w.path, w.playing, now);
+        for r in waiting {
+            self.playback(r, now);
+        }
     }
 
     /// One request from the front end: a folder to the lister, the player's to the player
@@ -3126,7 +3238,9 @@ impl<S: EventSource> Shell<S> {
                 lib.scan();
             }
             LibraryRequest::Play { session, item } => match self.items.get(&item).cloned() {
-                Some((path, playing)) => self.play_item(session, item, path, playing, now),
+                Some((path, playing)) => {
+                    self.play_when_there((session, item), path, playing, Vec::new(), now);
+                }
                 None => {
                     log!("library: item {} not seen in this run: looked up", item.0);
                     match lib.ask(r.clone()) {
@@ -3410,11 +3524,18 @@ impl<S: EventSource> Shell<S> {
 
     /// The item being looked up for a `Play` is given up (another file opens first): the
     /// requests waiting for its session are refused `NotCurrent`, as the session never
-    /// began (its `Play` is refused when the look-up's answer comes).
+    /// began (its `Play` is refused when the look-up's answer comes, or now if it came and the
+    /// item waited for its share).
     fn give_up_lookup(&mut self) {
-        let Some((_, _, waiting)) = self.looking_up.take() else {
+        let Some((session, item, waiting)) = self.looking_up.take() else {
             return;
         };
+        if self.share_wait.take().is_some() {
+            self.library_refused(
+                LibraryRequest::Play { session, item },
+                LibraryError::Playback(Refusal::NotCurrent),
+            );
+        }
         for request in waiting {
             self.tell(PlaybackEvent::Refused {
                 request,
@@ -3491,16 +3612,15 @@ impl<S: EventSource> Shell<S> {
                         if !crate::api::library::looked_up_each_time(item) {
                             self.items.insert(item, (path.clone(), playing.clone()));
                         }
-                        self.play_item(session, item, path, playing, now);
+                        self.play_when_there((session, item), path, playing, waiting, now);
                     }
                     Err(refusal) => {
                         self.library_refused(LibraryRequest::Play { session, item }, refusal);
+                        // refused `NotCurrent`
+                        for r in waiting {
+                            self.playback(r, now);
+                        }
                     }
-                }
-                // what came for the session meanwhile, in order (refused `NotCurrent` if it
-                // didn't open)
-                for r in waiting {
-                    self.playback(r, now);
                 }
             }
         }

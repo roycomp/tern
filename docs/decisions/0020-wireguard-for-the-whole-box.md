@@ -20,7 +20,9 @@ while the tunnel is down.
    config has none.
 3. **The local network stays direct**: directly connected subnets, the gateway, DHCP, multicast.
    SSH, shares, Radarr, Sonarr and the setup page work with the tunnel up, down or misconfigured, so
-   the box can't be locked out of. Other private networks go through the tunnel. The box learns its
+   the box can't be locked out of. While the box has no address there (some seconds after a wake) its
+   own subnets are unreachable, never the tunnel's: a connection begun there would hang for two
+   minutes. Other private networks go through the tunnel. The box learns its
    subnets from what the network says (DHCP, router advertisements), so not all of it is believed
    (2026-12-22):
    - private, link-local, unique local and multicast ranges (and 100.64/10): a directly connected

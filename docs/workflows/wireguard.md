@@ -92,7 +92,8 @@ minutes old; nothing gets out in the meantime either way. When the tunnel's stat
   the clock behind, the tunnel may take up to 5 minutes longer to come up: the server may have
   seen a later time, which the clock has to pass.
 - **Sleep with the TV:** the tunnel's rules stay over a suspend, and after the wake it is
-  connected anew (the endpoint looked up, a new handshake, NTP).
+  connected anew (the endpoint looked up, a new handshake, NTP). Until the box has its address
+  again, the local network is unreachable rather than sent into the tunnel.
 - **The time zone** is not looked up (it would be the server's country): the last one stays, or
   write yours to `/storage/.config/tern-timezone`.
 

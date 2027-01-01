@@ -197,6 +197,55 @@ def closed():
     box.finish()
 
 
+TO_THE_LAN = """
+import socket, time
+s = socket.socket()
+s.settimeout(3)
+t = time.monotonic()
+try:
+    s.connect(("10.7.0.53", 80))
+    print("connected from", s.getsockname()[0])
+except OSError as e:
+    print("refused" if time.monotonic() - t < 1 else "hung", "as", s.getsockname()[0], e)
+"""
+
+
+def gap():
+    """No address on the local network for a while, as after a suspend."""
+    box = Box()
+    box.start()
+    tool("import", "-", data=box.config())
+    connected()
+    Box.put("/run/e2e/to-the-lan.py", TO_THE_LAN)
+
+    def to_the_lan():
+        return sh("python3 -I /run/e2e/to-the-lan.py", "box").strip()
+
+    section("with its address: straight to a local host")
+    check(to_the_lan() == "connected from 10.7.0.2", to_the_lan())
+    wait("its own subnets' rule", 15, lambda: "to 10.7.0.0/24 lookup main unreachable" in rules())
+    check("to fd00:7::/64 lookup main unreachable" in rules("-6"), rules("-6"))
+
+    section("without one: refused at once, never begun in the tunnel; direct again after")
+    sh("%s addr flush dev eth0" % IP, "box")
+    said = to_the_lan()
+    check(said.startswith("refused"), said)
+    time.sleep(12)                          # the service has looked at the network again
+    check("to 10.7.0.0/24 lookup main unreachable" in rules(), "still there: %s" % rules())
+    said = to_the_lan()
+    check(said.startswith("refused"), said)
+    network_up()
+    said = to_the_lan()
+    check(said == "connected from 10.7.0.2", "at once: " + said)
+    wait("through again", 40, lambda: reaches(WEB) == "10.200.0.2")
+
+    section("off: no rule stays")
+    tool("off")
+    service_off()
+    check(" unreachable" not in rules() + rules("-6"), rules())
+    box.finish()
+
+
 def boot():
     box = Box()
     before = snapshot()
@@ -854,8 +903,8 @@ def wide():
     box.finish()
 
 
-GROUPS = {"tunnel": tunnel, "closed": closed, "boot": boot, "files": files,
-          "endpoint": endpoint, "public_dns": public_dns, "overlap": overlap,
+GROUPS = {"tunnel": tunnel, "closed": closed, "gap": gap, "boot": boot,
+          "files": files, "endpoint": endpoint, "public_dns": public_dns, "overlap": overlap,
           "storage": storage, "rules": rules_group, "quiet": quiet, "lan": lan,
           "wide": wide}
 

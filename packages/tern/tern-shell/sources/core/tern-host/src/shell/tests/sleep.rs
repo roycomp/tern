@@ -26,12 +26,15 @@ struct System {
     /// How often its account of the failed ones was read.
     failures: Arc<AtomicU32>,
     ssh: Arc<AtomicBool>,
+    /// The box has no address on the local network, for now.
+    no_network: Arc<AtomicBool>,
 }
 
 impl System {
     fn config(&self, shares: &[&str]) -> SleepConfig {
         let (s, clock, ssh) = (self.clone(), self.slept.clone(), self.ssh.clone());
         let (count, failures) = (self.count.clone(), self.failures.clone());
+        let no_network = self.no_network.clone();
         let shares: Vec<PathBuf> = shares.iter().map(PathBuf::from).collect();
         SleepConfig {
             suspend: Box::new(move || {
@@ -49,6 +52,7 @@ impl System {
             }),
             ssh: Box::new(move || ssh.load(Ordering::SeqCst)),
             shares: Box::new(move || shares.clone()),
+            network: Box::new(move || !no_network.load(Ordering::SeqCst)),
         }
     }
 
@@ -235,6 +239,128 @@ fn the_library_waits_for_the_shares_after_a_wake() {
             .iter()
             .any(|e| matches!(e, CoreEvent::Browse(_)))
     );
+}
+
+/// No share is looked at before the box has its address again, but not for ever.
+#[test]
+fn the_shares_wait_for_the_network_after_a_wake() {
+    for comes in [true, false] {
+        let system = System::default();
+        system.no_network.store(true, Ordering::SeqCst);
+        let mut r = Rig::new(Options {
+            sleep: Some(system.config(&["/media/videos"])),
+            ..Options::default()
+        });
+        r.ready();
+        system.sleep(60);
+        r.turn();
+        r.event(Event::TvOn);
+        let waits = |r: &Rig| {
+            let s = r.shell.shares_back.as_ref();
+            s.map(|s| (s.left.len(), s.next.is_some(), s.network_by.is_some()))
+        };
+        assert_eq!(waits(&r), Some((1, true, true)));
+        if comes {
+            for _ in 0..16 {
+                r.wait(NETWORK_AGAIN);
+            }
+            assert_eq!(waits(&r), Some((1, true, true)), "8 s without an address");
+            system.no_network.store(false, Ordering::SeqCst);
+            r.wait(NETWORK_AGAIN);
+        } else {
+            for _ in 0..40 {
+                r.wait(NETWORK_AGAIN);
+            }
+        }
+        r.until("the share's look", |r| waits(r).is_none());
+    }
+}
+
+/// An item played before its share is back is opened once it is: with what was asked of it
+/// meanwhile, and not if it was stopped, another was played, or the TV went off. A share that
+/// stays away is given to the player in the end.
+#[test]
+fn an_item_waits_for_its_share_after_a_wake() {
+    if no_sqlite() {
+        return;
+    }
+    let (s1, s2) = (SessionId(1), SessionId(2));
+    for case in ["back", "stopped", "another", "tv off", "stays away"] {
+        let scratch = Scratch::new(line!());
+        let fs = Fs::with(&[("/media/videos/Films/a.mkv", 4_000_000_000)]);
+        let system = System::default();
+        let mut r = Rig::new(Options {
+            library: Some(config_for_shell(&scratch, &fs)),
+            sleep: Some(system.config(&["/media/none", "/media/videos"])),
+            ..Options::default()
+        });
+        r.ready();
+        r.until("the first scan", |r| {
+            let told = r.library_told();
+            told.iter()
+                .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+        });
+        let item = r
+            .row(1, tern_api::library::Row::RecentlyAdded)
+            .expect("a row")[0]
+            .id;
+        system.no_network.store(true, Ordering::SeqCst);
+        system.sleep(60);
+        r.turn();
+        r.event(Event::TvOn);
+        r.play_item(s1, item);
+        r.wait(Duration::from_secs(5));
+        assert_eq!(r.shell.sessions.current_open(), None, "{case}: it waits");
+        assert!(r.shell.share_wait.is_some(), "{case}");
+        let refused = |r: &Rig, session| {
+            r.library_told().contains(&LibraryEvent::Refused {
+                request: LibraryRequest::Play { session, item },
+                refusal: tern_api::library::LibraryError::Playback(Refusal::NotCurrent),
+            })
+        };
+        match case {
+            "back" => {
+                system.no_network.store(false, Ordering::SeqCst);
+                r.wait(NETWORK_AGAIN);
+                r.until("playing", |r| r.shell.sessions.playing());
+                assert_eq!(r.shell.sessions.current(), Some(s1));
+                assert!(!refused(&r, s1));
+            }
+            "stopped" => {
+                r.ask(PlaybackRequest::Stop { session: s1 });
+                r.until("the refusal", |r| refused(r, s1));
+            }
+            "another" => {
+                r.play_item(s2, item);
+                r.until("the first's refusal", |r| refused(r, s1));
+                system.no_network.store(false, Ordering::SeqCst);
+                r.wait(NETWORK_AGAIN);
+                r.until("playing", |r| r.shell.sessions.playing());
+                assert_eq!(r.shell.sessions.current(), Some(s2));
+            }
+            "tv off" => {
+                r.event(Event::TvStandby);
+                r.until("the refusal", |r| refused(r, s1));
+            }
+            _ => {
+                // (the player's own fake has the file: what counts is that it is asked)
+                r.wait(PLAY_WAITS);
+                r.until("opened all the same", |r| {
+                    r.shell.sessions.current_open().is_some()
+                });
+            }
+        }
+        assert!(r.shell.share_wait.is_none(), "{case}");
+        if matches!(case, "stopped" | "tv off") {
+            system.no_network.store(false, Ordering::SeqCst);
+            r.wait(PLAY_WAITS);
+            assert_eq!(
+                r.shell.sessions.current_open(),
+                None,
+                "{case}: never opened"
+            );
+        }
+    }
 }
 
 /// The setting, off or switched off in time, and a file that goes on hold the box awake; so

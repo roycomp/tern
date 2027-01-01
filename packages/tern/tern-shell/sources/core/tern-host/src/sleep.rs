@@ -85,6 +85,9 @@ pub(crate) struct SleepConfig {
     pub(crate) ssh: Box<dyn Fn() -> bool + Send>,
     /// The media sources' folders: the library waits for them after a wake.
     pub(crate) shares: Box<dyn Fn() -> Vec<PathBuf> + Send>,
+    /// Whether the box has its address on the local network: it loses it for some seconds
+    /// after a wake, and no share is looked at before.
+    pub(crate) network: Box<dyn Fn() -> bool + Send>,
 }
 
 impl SleepConfig {
@@ -96,6 +99,7 @@ impl SleepConfig {
             failures: Box::new(|| Failures::read(Path::new(STATS))),
             ssh: Box::new(|| ssh_connected(&["/proc/net/tcp", "/proc/net/tcp6"])),
             shares,
+            network: Box::new(|| crate::setup::box_address().is_some()),
         }
     }
 }

@@ -318,6 +318,12 @@ registration vs typed by the user; a listening port on the box.
   name set as type (today's fallback), or the first film's logo (wrong for most series).
   - 2026-12-19, the user: "keep as is for now": collections keep their name as text; no
     fanart.tv for now.
+  - 2027-01-01, asked again where to find them: TMDB still has none. A film's own logo where the
+    film is named as its collection would cover well over half of them, with no new service;
+    fanart.tv has logos for collections under TMDB's collection ids (coverage unknown without a
+    key); Wikidata (P11805 with P154) about a fifth (the logos not looked at).
+  - 2027-01-01, settled, the user: "Forget it". Collections keep their name as text; not to be
+    offered again.
 - 2026-12-19, settled: the player thread no longer wakes at idle (28b778b); shares at boot:
   mounts wait for an address and a warm-up retries (f5e7c77), the core checks a share that
   isn't up every 10 s for 3 minutes after start without showing it offline (shell-dev).

@@ -325,6 +325,9 @@ check((m.PREF_MULTICAST, "to 224.0.0.0/4 lookup main") in rules, "multicast")
 check(not any(p == m.PREF_LOCAL for p, _ in rules), "a plain network: no rule for it")
 six = m.desired_rules(6, network)
 check({p for p, _ in six} == {m.PREF_MARK, m.PREF_MAIN, m.PREF_TUNNEL}, six)
+check({r for p, r in rules if p == m.PREF_NO_LAN}
+      == {"to 192.0.2.0/24 lookup main unreachable", "to 100.64.0.0/10 lookup main unreachable"}, rules)
+check(m.PREF_MAIN < m.PREF_NO_LAN < m.PREF_TUNNEL, "after main's, before the tunnel's")
 check(m.dns_wanted(4, c) == ["10.0.0.1"] and m.dns_wanted(6, c) == [], "dns by port")
 check(m.dns_wanted(4, None) == ["1.1.1.1", "9.9.9.9"], "without a config")
 
@@ -596,6 +599,44 @@ for refuse in (True, False):
     check(good != refuse and (m.PREF_ROUTED in added) != refuse, (refuse, done))
     if not refuse:
         check(added.index(m.PREF_LOCAL) < added.index(m.PREF_ROUTED), done)
+
+# --- the box's own subnets: never into the tunnel while the box has no address there ---
+here = m.Network(nets("10.7.0.0/24"), [("10.7.0.1", "eth0")], [], nets("10.7.0.0/24"))
+moved = m.Network(nets("10.8.0.0/24"), [("10.8.0.1", "eth0")], [], nets("10.8.0.0/24"))
+state = []
+
+
+def kernel_ip(v, *args):
+    """Keeps the rules as the kernel would; main's refused while `state` says so."""
+    if args[:2] == ("rule", "add"):
+        if refuse_main and int(args[3]) == m.PREF_MAIN:
+            return 2, ""
+        check("unreachable" not in args or args[-2] == "type", "busybox's words: %s" % (args,))
+        state.append((int(args[3]), " ".join(args[4:]).replace("type ", "")))
+    elif args[:2] == ("rule", "del"):
+        gone = [r for r in state if r[0] == int(args[3])
+                and (len(args) == 4
+                     or r[1] == " ".join(args[4:]).replace("type ", ""))]
+        if gone:
+            state.remove(gone[0])
+    return 0, ""
+
+
+def no_lan():
+    return [r for p, r in state if p == m.PREF_NO_LAN]
+
+
+m.ip, m.current_rules, refuse_main = kernel_ip, lambda v: list(state), False
+m.apply_rules(4, here, None)
+check(no_lan() == ["to 10.7.0.0/24 lookup main unreachable"], state)
+m.apply_rules(4, m.Network(), None)
+check(no_lan() == ["to 10.7.0.0/24 lookup main unreachable"], "kept while there is no address")
+m.apply_rules(4, moved, None)
+check(no_lan() == ["to 10.8.0.0/24 lookup main unreachable"], "another network: its own")
+state[:], refuse_main = [(m.PREF_NO_LAN, "to 10.7.0.0/24 lookup main unreachable")], True
+m.apply_rules(4, here, None)
+check(not no_lan(), "without main's rule it would close the local network")
+refuse_main = False
 
 # --- DHCP's rule: by netlink only, once, never by ip (which knows no ports) ---
 asked_for = []

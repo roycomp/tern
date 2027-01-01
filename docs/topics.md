@@ -141,6 +141,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Episode options as a bubble behind the row; the clock bar's circles for scans and downloads | `journal.md:4198` 2027-01-01 — An episode's options come from behind its row | | |
 | The remote after a wake, measured: the TV's own switch takes most of it | `journal.md:4219` 2027-01-01 — The remote after a wake | | `docs/logs/2027-01-01-cec-after-wake.log` |
 | The picture cache's slider with its fill; the downloads' circle over at a reset | `journal.md:4230` 2027-01-01 — The picture cache's slider | | |
+| Nothing plays for two minutes after a wake: the local network sent into the tunnel while the box has no address; a title waits for its share | `journal.md:4248` 2027-01-01 — Nothing played after a wake | [0020](decisions/0020-wireguard-for-the-whole-box.md), [0024](decisions/0024-suspend-with-the-tv.md) | `docs/logs/2027-01-01-wake-no-playback.log` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

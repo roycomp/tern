@@ -28,9 +28,10 @@ default. Replaces the user's word of 2026-12-12 that the box stays awake with th
    then claims its CEC address anew, since the driver comes back
    without it; has the TV's connector probed; has the UI draw again; and asks the TV whether it
    is on.
-6. **The TV on, or a key:** the box stays awake; the shares are waited for, then the library,
-   Radarr, Sonarr and TMDB are looked at as at a start. The box never makes itself the TV's
-   source.
+6. **The TV on, or a key:** the box stays awake; the network's address is waited for (20 s at
+   most), then the shares, then the library, Radarr, Sonarr and TMDB are looked at as at a start.
+   A title played before its share is back waits for it (45 s at most) and then starts.
+   The box never makes itself the TV's source.
 7. **The TV still off** a minute after the wake (it says so, or says nothing and no EDID is
    there; a TV may pulse its hot plug in standby): the box sleeps again. After the third such
    wake within 30 minutes it stays awake until the TV's next standby, so it doesn't go to and

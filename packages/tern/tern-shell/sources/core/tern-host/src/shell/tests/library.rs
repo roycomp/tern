@@ -11,7 +11,7 @@ use tern_api::library::{
 };
 
 impl Rig {
-    fn library_told(&self) -> Vec<LibraryEvent> {
+    pub(super) fn library_told(&self) -> Vec<LibraryEvent> {
         self.core_events()
             .into_iter()
             .filter_map(|e| match e {
@@ -22,7 +22,7 @@ impl Rig {
     }
 
     /// Asks a row and waits for its answer.
-    fn row(&mut self, id: u64, row: Row) -> Result<Vec<Item>, LibraryError> {
+    pub(super) fn row(&mut self, id: u64, row: Row) -> Result<Vec<Item>, LibraryError> {
         let id = QueryId(id);
         self.ask(LibraryRequest::Row {
             id,
@@ -48,7 +48,7 @@ impl Rig {
         })
     }
 
-    fn play_item(&mut self, session: SessionId, item: ItemId) {
+    pub(super) fn play_item(&mut self, session: SessionId, item: ItemId) {
         let core = self.ui.core();
         core.ask(LibraryRequest::Play { session, item }.into());
         core.ask(PlaybackRequest::Play { session }.into());

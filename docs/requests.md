@@ -1282,3 +1282,17 @@ download under way; "does the circle reset back to zero whenever it needs to res
 the number on the right should remain showing how much is given, and on the left of the line should be another number saying
 how much is currently used. the slider should be a warm yellow and reflect the fill level, relative to the selector line. if
 the fill level is within 10% of the total size the line should turn red."
+
+"yes" (2027-01-01: build an image of `51d58d3` and update the Pi).
+
+## 2027-01-01 — Clearlogos for collections
+
+"where can we find clearlogos for collections?" (a question; nothing asked to be built).
+
+"Could collection clearlogos be improvised from movie ones? Does tmdb only have one clear logo per movie or choices like for posters and backdrops?" (looked at on the box's own logos: a film named as its collection fits every time; of the others about half have the series' name large over the film's own subtitle).
+
+"Forget it" (2027-01-01: collections keep their name as text; nothing built).
+
+## 2027-01-01 — After a wake, media never started
+
+"Cache slider, episode options, skipping, sound all good. Waking seems to have some issues though. It woke and I tried to play some media but it never started then some warning showed up. I needed to restart tern to get it working again. Check why and fix it."

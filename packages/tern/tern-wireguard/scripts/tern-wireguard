@@ -54,9 +54,14 @@ How the way is closed, in two layers:
   else); DHCP's client (UDP, port 68 to 67) takes main; then the local network, where the
   next rules would cover it; whatever main reaches through a gateway, or is directly
   connected to and isn't the local network, takes the tunnel's table; main without its
-  default route (so the local network stays direct); the tunnel's table, which holds the
-  default route through the tunnel above an "unreachable" one. The last rule goes in only
-  once main's is in: without that one it would take the local network too. The table's
+  default route (so the local network stays direct); the box's own subnets "unreachable";
+  the tunnel's table, which holds the default route through the tunnel above an
+  "unreachable" one. The last two go in only once main's is in: without that one they would
+  take the local network too. The subnets' rules count while the box has no address there,
+  for some seconds after a suspend or with the cable out, and stay until it has one again:
+  a connection to a local address begun then would go into the tunnel with the tunnel's
+  address, and hang on that (127 s, the kernel's tries) long after the network is back, as
+  the NFS shares' did after a wake. Unreachable, it fails at once and is made anew. The table's
   number is 200: busybox's ip takes none above 1023, so wg-quick's 51820 can't be used.
 - an nftables chain on output, which also holds the sockets bound to a device (ConnMan's
   own), for which the kernel takes a destination to be on the link when no route matches:
@@ -156,8 +161,10 @@ TABLE = "200"
 UNREACHABLE_METRIC = "4278198272"
 NFT_TABLE = "tern_wireguard"
 PREFS = (PREF_MARK, PREF_MULTICAST, PREF_DNS, PREF_DHCP, PREF_LOCAL, PREF_ROUTED,
-         PREF_MAIN, PREF_TUNNEL) = tuple(range(88, 96))
+         PREF_MAIN, PREF_NO_LAN, PREF_TUNNEL) = tuple(range(88, 97))
 MAIN_RULE = "lookup main suppress_prefixlength 0"
+# as it is listed (the table of an unreachable rule counts for nothing)
+NO_LAN_RULE = "lookup main unreachable"
 DHCP_RULE = "lookup main"            # how ip lists it, without its ports
 
 # never on the internet: the nftables chain lets these out wherever they are routed
@@ -757,6 +764,13 @@ def listed_net(net):
     return str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
 
 
+def own_subnets(version, network):
+    """The local subnets of one family the box has an address in (link-local aside)."""
+    return {net for net in local_and_away(network)[0] & set(network.subnets)
+            if net.version == version and not net.is_link_local
+            and net.prefixlen < net.max_prefixlen}
+
+
 def desired_rules(version, network):
     """{(preference, the rule after "from all")}: the policy routing of one family, the
     DNS rules (dns_wanted) and DHCP's aside, which are by port."""
@@ -766,6 +780,8 @@ def desired_rules(version, network):
     if version == 4:
         for net in ("224.0.0.0/4", "255.255.255.255"):
             rules.add((PREF_MULTICAST, "to %s lookup main" % net))
+    for net in own_subnets(version, network):
+        rules.add((PREF_NO_LAN, "to %s %s" % (net, NO_LAN_RULE)))
     local, away = local_and_away(network)
     away = [net for net in away if net.version == version]
     for net in away:
@@ -852,32 +868,45 @@ def current_rules(version):
     return rules
 
 
+def rule_ip(version, what, pref, rule):
+    """Adds or deletes ("add", "del") a rule given as it is listed; whether it worked."""
+    words = re.sub(r" unreachable$", " type unreachable", rule).split()
+    return ip(version, "rule", what, "pref", str(pref), *words)[0] == 0
+
+
 def apply_rules(version, network, config):
     """Adds what is missing, then removes what is too much; whether all of it worked."""
     good = True
     wanted = desired_rules(version, network)
     have = current_rules(version)
+    if not own_subnets(version, network):
+        # no address on the local network now: its last subnets' rules are for just that
+        wanted |= {(pref, rule) for pref, rule in have if pref == PREF_NO_LAN}
     main_in = (PREF_MAIN, MAIN_RULE) in have
     tunnel = (PREF_TUNNEL, "lookup " + TABLE)
-    # by preference: main's before the tunnel's, which without it would take the local
+    # by preference: main's before the last two, which without it would take the local
     # network too (SSH); the nftables chain closes the internet either way
     local_in = True
     for pref, rule in sorted(wanted - set(have)):
-        if pref == PREF_TUNNEL and not main_in:
+        if pref in (PREF_NO_LAN, PREF_TUNNEL) and not main_in:
             continue
         # the local network's rules before the ones that would cover it
         if pref == PREF_ROUTED and not local_in:
             continue
-        if ip(version, "rule", "add", "pref", str(pref), *rule.split())[0] != 0:
+        if not rule_ip(version, "add", pref, rule):
             good = False
             local_in = local_in and pref != PREF_LOCAL
         elif pref == PREF_MAIN:
             main_in = True
     if not main_in and tunnel in have:
         ip(version, "rule", "del", "pref", str(PREF_TUNNEL), "lookup", TABLE)
+    if not main_in:
+        for pref, rule in have:
+            if pref == PREF_NO_LAN:
+                rule_ip(version, "del", pref, rule)
     for pref, rule in set(have) - wanted:
         if pref not in (PREF_DNS, PREF_DHCP):
-            ip(version, "rule", "del", "pref", str(pref), *rule.split())
+            rule_ip(version, "del", pref, rule)
     # DHCP's is listed without its ports: there, or added. Never by ip, which would make
     # it a rule for everything
     if version == 4:

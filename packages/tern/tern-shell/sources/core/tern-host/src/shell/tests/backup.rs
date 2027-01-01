@@ -331,6 +331,7 @@ fn two_asked_for_at_once_give_one_backup_and_the_sleep_waits_for_it() {
         failures: Box::new(crate::sleep::Failures::default),
         ssh: Box::new(|| false),
         shares: Box::new(Vec::new),
+        network: Box::new(|| true),
     };
     let with = Options {
         cec: Some(0x1000),

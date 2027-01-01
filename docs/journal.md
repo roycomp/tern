@@ -4240,3 +4240,27 @@ removes itself. Image checks passed; flashing and first boot are untested.
 - Asked and answered: a new backdrop size fetches the backdrops alone (each old one shown until its new one comes); the
   reset ends the round under way between two requests, then starts from nothing.
 - Shot: `settings-cache-<MB held>-<MB given>[-adjust]`.
+
+## 2027-01-01 — `51d58d3` on the box
+
+- Installed at the user's word (a generic image, KERNEL the same as before): gate 17 of 17, `tern-shell` up.
+
+## 2027-01-01 — Nothing played after a wake
+
+- **Reported:** after a wake a title never started, then a warning; a restart put it right. The restart cleared that
+  wake's log (the journal is in memory), so the cause is from the log of the long sleep earlier the same day and a test
+  in the VPN's containers.
+- **Cause:** the box has no address for 3 to 8 s after a wake, so main has no route to the local network, and what was for
+  the NFS server went on to the tunnel's rule. That connection, made with the tunnel's address, can't be answered and
+  hangs for the kernel's 127 s of tries, long after the address is back. Only after idle time: the NFS client closes an
+  idle connection after about 5 min, so a short sleep kept its own. Tern's look at the shares right after the wake began
+  it. A file opened meanwhile fails after about 15 s (`soft,timeo=50,retrans=1`). It also explains the 2 min 15 s of the
+  first whole night.
+- **`tern-wireguard`:** the box's own subnets get an `unreachable` rule between main's (94) and the tunnel's (now 96), kept
+  while there is no address. A connection begun in the gap fails at once and the next one is direct. busybox's `ip` takes
+  it as `type unreachable` and lists it as `lookup main unreachable`.
+- **`tern-host`:** no share is looked at before the network has its address (`NETWORK_WITHIN`, 20 s); a title played before
+  its share is back waits for it (`PLAY_WAITS`, 45 s; "Opening…" on the screen) and is opened then. Stop, another title
+  or the TV going off gives it up.
+- **Checked:** the new e2e group `gap` (the address taken off and put back), 646 checks in all; the wake tests of
+  `shell/tests/sleep.rs`. Not tried on the box.
