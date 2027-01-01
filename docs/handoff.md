@@ -29,13 +29,13 @@ the debrid service fails the plan's limits. Nothing goes into Tern before the re
 
 - **Streaming:** the service's key in the gitignored `.work/streaming.conf`, their downloader paused, and their word to run.
 
-- **To try on the TV** (the box runs `7aee63c`, 2026-12-31; from the images before it: the weekly backup (its first made; a restore not tried on the box), the TV tag under the poster, the whole summary on a title opened, a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
+- **To try on the TV** (the box runs `dfa7e20`, 2027-01-01; from the images before it: the weekly backup (its first made; a restore not tried on the box), the TV tag under the poster, the whole summary on a title opened, a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
   captions, the hero's shade, the popups' second): the shade above all: bands in a dark
   slope in SDR and HDR, the Details turn's and the row move's smoothness (GPU time not measured). Also a series marked
   watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the bigger bubbles;
   Explore's hero (Request and its state), its slide from Popular and Top rated (smooth?), its logo clear of the switch; a
   collection's fade. The user has seen and likes: a series in one row, the wizard's one pane.
-- **To try on the TV after the next update** (not on the box yet): the bubbles over a light picture (dark enough? the
+- **To try on the TV, new in `dfa7e20`** (on the box): the bubbles over a light picture (dark enough? the
   clock's most of all; smooth as a backdrop changes?).
 - **To try on the TV, new in `7aee63c`:** Skip steps and Skip delay (Settings, Player): does 0.75 s
   feel right, does the bar agree with where a 4K film lands, and a held Left or Right; one film each with E-AC-3 and TrueHD

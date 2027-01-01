@@ -54,8 +54,8 @@ impl SearchSprings {
             kb_col: Spring::new(0.0, speed::MOVE),
             kb_row: Spring::new(0.0, speed::MOVE),
             kb_w: Spring::new(1.0, speed::MOVE),
-            kb_focus: Spring::new(0.0, speed::FADE),
-            scroll: Spring::new(0.0, speed::MOVE),
+            kb_focus: Spring::fade(0.0, speed::FADE),
+            scroll: Spring::pixels(0.0, speed::MOVE),
         }
     }
 
@@ -130,17 +130,17 @@ pub struct PlaySprings {
 impl PlaySprings {
     fn new() -> PlaySprings {
         PlaySprings {
-            overlay: Spring::new(0.0, speed::FADE),
-            bar: Spring::new(0.0, speed::FADE),
-            controls: springs(speed::WIDEN),
-            info: Spring::new(0.0, speed::FADE),
-            popup: Spring::new(0.0, speed::FADE),
+            overlay: Spring::fade(0.0, speed::FADE),
+            bar: Spring::fade(0.0, speed::FADE),
+            controls: fades(speed::WIDEN),
+            info: Spring::fade(0.0, speed::FADE),
+            popup: Spring::fade(0.0, speed::FADE),
             pop_lens: Spring::new(0.0, speed::MOVE),
             pop_scroll: Spring::new(0.0, speed::MOVE),
             pop_was: 0.0,
-            pop_fade: Spring::new(1.0, speed::FADE),
-            skip_intro: Spring::new(0.0, speed::FADE),
-            up_next: Spring::new(0.0, speed::FADE),
+            pop_fade: Spring::fade(1.0, speed::FADE),
+            skip_intro: Spring::fade(0.0, speed::FADE),
+            up_next: Spring::fade(0.0, speed::FADE),
             card: None,
             popup_kind: None,
         }
@@ -266,17 +266,17 @@ impl SetSprings {
         SetSprings {
             col_lens: Spring::new(0.0, speed::MOVE),
             col_scroll: Spring::new(0.0, speed::MOVE),
-            row_lens: Spring::new(0.0, speed::MOVE),
-            scroll: Spring::new(0.0, speed::MOVE),
-            side: Spring::new(0.0, speed::FADE),
-            popup: Spring::new(0.0, speed::FADE),
+            row_lens: Spring::pixels(0.0, speed::MOVE),
+            scroll: Spring::pixels(0.0, speed::MOVE),
+            side: Spring::fade(0.0, speed::FADE),
+            popup: Spring::fade(0.0, speed::FADE),
             pop_lens: Spring::new(0.0, speed::MOVE),
             pop_scroll: Spring::new(0.0, speed::MOVE),
-            kb: Spring::new(0.0, speed::FADE),
+            kb: Spring::fade(0.0, speed::FADE),
             kb_col: Spring::new(0.0, speed::MOVE),
             kb_row: Spring::new(0.0, speed::MOVE),
             kb_w: Spring::new(1.0, speed::MOVE),
-            ed: Spring::new(0.0, speed::FADE),
+            ed: Spring::fade(0.0, speed::FADE),
             ed_lens: Spring::new(0.0, speed::MOVE),
             section: (0, None),
             popup_key: None,
@@ -395,9 +395,9 @@ pub struct WizSprings {
 impl WizSprings {
     fn new() -> WizSprings {
         WizSprings {
-            shown: Spring::new(0.0, speed::FADE),
-            step_in: Spring::new(1.0, speed::FADE),
-            parts: Spring::new(1.0, speed::FADE),
+            shown: Spring::fade(0.0, speed::FADE),
+            step_in: Spring::fade(1.0, speed::FADE),
+            parts: Spring::fade(1.0, speed::FADE),
             lens: Spring::new(0.0, speed::MOVE),
             kb_col: Spring::new(0.0, speed::MOVE),
             kb_row: Spring::new(0.0, speed::MOVE),
@@ -821,6 +821,16 @@ fn springs<const N: usize>(omega: f32) -> [Spring; N] {
     [Spring::new(0.0, omega); N]
 }
 
+/// What only fades or lights up.
+fn fades<const N: usize>(omega: f32) -> [Spring; N] {
+    [Spring::fade(0.0, omega); N]
+}
+
+/// Rows' scrolls, in pixels.
+fn scrolls<const N: usize>() -> [Spring; N] {
+    [Spring::pixels(0.0, speed::MOVE); N]
+}
+
 fn target(s: &mut Spring, on: bool) {
     s.to(if on { 1.0 } else { 0.0 });
 }
@@ -829,66 +839,66 @@ impl View {
     pub fn new(home: &Home) -> View {
         let mut v = View {
             bar_open: springs(speed::WIDEN),
-            bar_lit: springs(speed::WIDEN),
-            bar_active: springs(speed::FADE),
+            bar_lit: fades(speed::WIDEN),
+            bar_active: fades(speed::FADE),
             hero: springs(speed::HERO_MOVE),
-            page: Spring::new(0.0, speed::MOVE),
-            peek: Spring::new(layout::ROWS_PEEK, speed::HERO_MOVE),
-            more: springs(speed::FADE),
-            rows: [springs(speed::MOVE); PAGES],
+            page: Spring::pixels(0.0, speed::MOVE),
+            peek: Spring::pixels(layout::ROWS_PEEK, speed::HERO_MOVE),
+            more: fades(speed::FADE),
+            rows: [scrolls(); PAGES],
             tiles: HashMap::new(),
-            menu: Spring::new(0.0, speed::FADE),
-            settings: Spring::new(0.0, speed::FADE),
-            toast: Spring::new(0.0, speed::FADE),
-            notice: Spring::new(0.0, speed::FADE),
+            menu: Spring::fade(0.0, speed::FADE),
+            settings: Spring::fade(0.0, speed::FADE),
+            toast: Spring::fade(0.0, speed::FADE),
+            notice: Spring::fade(0.0, speed::FADE),
             notice_text: crate::arrivals::Notice {
                 lead: "",
                 text: String::new(),
             },
             toast_text: String::new(),
             play: PlaySprings::new(),
-            grid: Spring::new(0.0, speed::MOVE),
-            full_grid: Spring::new(0.0, speed::MOVE),
+            grid: Spring::pixels(0.0, speed::MOVE),
+            full_grid: Spring::pixels(0.0, speed::MOVE),
             sort_lens: Spring::new(0.0, speed::MOVE),
-            sort_focus: Spring::new(0.0, speed::FADE),
-            show_list: Spring::new(0.0, speed::MOVE),
+            sort_focus: Spring::fade(0.0, speed::FADE),
+            show_list: Spring::pixels(0.0, speed::MOVE),
             season_lens: Spring::new(0.0, speed::MOVE),
-            season_focus: Spring::new(0.0, speed::FADE),
+            season_focus: Spring::fade(0.0, speed::FADE),
             bubble_focus: Spring::new(0.0, speed::FADE),
-            more_shown: Spring::new(0.0, speed::FADE),
+            more_shown: Spring::fade(0.0, speed::FADE),
             more_focus: Spring::new(0.0, speed::FADE),
             hero_now: [None; PAGES],
             hero_was: [None; PAGES],
-            hero_mix: [Spring::new(1.0, speed::HERO_FADE); PAGES],
-            explore_rows: [springs(speed::MOVE), springs(speed::MOVE)],
+            hero_mix: [Spring::fade(1.0, speed::HERO_FADE); PAGES],
+            explore_rows: [scrolls(), scrolls()],
             window_lens: [Spring::new(
                 crate::explore::window_index(crate::explore::DEFAULT_WINDOW) as f32,
                 speed::MOVE,
             ); 2],
-            window_focus: Spring::new(0.0, speed::FADE),
+            window_focus: Spring::fade(0.0, speed::FADE),
             top_lens: home
                 .top
                 .map(|w| Spring::new(crate::explore::window_index(w) as f32, speed::MOVE)),
-            top_focus: Spring::new(0.0, speed::FADE),
+            top_focus: Spring::fade(0.0, speed::FADE),
             switch_lens: Spring::new(home.explore.half as f32, speed::MOVE),
-            switch_focus: Spring::new(0.0, speed::FADE),
-            half_in: Spring::new(1.0, speed::FADE),
+            switch_focus: Spring::fade(0.0, speed::FADE),
+            half_in: Spring::fade(1.0, speed::FADE),
             explore_now: None,
             explore_was: None,
-            explore_mix: Spring::new(1.0, speed::HERO_FADE),
+            explore_mix: Spring::fade(1.0, speed::HERO_FADE),
             told_now: None,
-            told: Spring::new(0.0, speed::FADE),
+            told: Spring::fade(0.0, speed::FADE),
             overviews: layout::Overviews::new(),
             backdrops: Default::default(),
             picker: Spring::fraction(0.0, speed::HERO_MOVE),
             picker_shown: None,
             picker_scroll: Spring::new(0.0, speed::MOVE),
-            bars: springs(speed::FADE),
+            bars: fades(speed::FADE),
             set: SetSprings::new(),
             search: SearchSprings::new(),
             wiz: WizSprings::new(),
             screen: Screen::of(home),
-            turn: Spring::new(1.0, speed::FADE),
+            turn: Spring::fade(1.0, speed::FADE),
             morph: Spring::fraction(1.0, speed::HERO_MOVE),
             morph_way: None,
             morph_held: false,

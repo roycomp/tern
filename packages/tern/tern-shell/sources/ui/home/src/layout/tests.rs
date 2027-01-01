@@ -140,6 +140,7 @@ fn the_bar_opens_smoothly_over_frames() {
     let frame = Duration::from_micros(16_667);
     let mut t = NOW;
     let mut frames = 0;
+    let (mut before, mut slowing) = (0.0, false);
     while v.animating() {
         t += frame;
         v.step(t);
@@ -147,6 +148,14 @@ fn the_bar_opens_smoothly_over_frames() {
         // it never shrinks back and never jumps more than a sixth of the way in a frame
         assert!(w + 0.01 >= last);
         assert!(w - last < (f.measure(Face::Label, "TV") + WORD_AT + WORD_END) / 6.0 + 1.0);
+        // and once it slows down it only goes slower: no jump at its end
+        let step = w - last;
+        slowing |= step < before;
+        assert!(
+            !slowing || step <= before + 0.3,
+            "a clunk: {step} after {before}"
+        );
+        before = step;
         last = w;
         frames += 1;
         assert!(frames < 120, "it settles within two seconds");

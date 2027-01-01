@@ -325,6 +325,12 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   cross-fade, its cluster rising and lowering with the rows, its buttons lighting), on Home
   and Explore, takes 1.5 times as long as the rest's (`motion::speed::HERO_SLOWER`, the
   user, 2026-12-17); the rotation's time and the frame rate are unchanged.
+- **No motion ends with a jump** (the user, 2027-01-01: "a weird clunk toward the end" of a
+  bubble opening). A spring rests on its target in one last step, so how near it must be says
+  how big that step is (`motion::SETTLE`): three thousandths for what grows, widens or moves
+  (`Spring::new`, 0.4 px of the longest word's pill; until then a twentieth, 7.7 px), a
+  hundredth for a fade (`Spring::fade`: nothing fainter is drawn), a twentieth of a pixel for
+  a scroll (`Spring::pixels`). A pill opening and the fades beside it end in the same frame.
 - **A button bubble with the focus is 10 % bigger than at rest** (the user, 2026-12-28; 5 %
   until then; `layout::BUTTON_GROW`): Play or Resume, Details, Options, Request, Request
   more, a show's bubbles. It grows about its middle, its word and icon

@@ -4099,3 +4099,50 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   of 255. Tests: two new pixel tests (they fail with the shade off), tern-home-ui 757, clippy,
   fmt and target-check clean.
 - `TERN_SHOT_BACKDROP=white` for `shot`.
+
+## 2027-01-01 — The system runs from a checked copy in memory
+
+- The user said yes to the safer start, then an image of `main` and the update.
+- Patch 0006: `/init` copies `SYSTEM` to memory, checks it against `SYSTEM.md5`, reads it again when
+  it is wrong (three times, the kernel's cache dropped in between) and starts from the card as before
+  when no copy is right. On by default in the script, since an update leaves `cmdline.txt` alone;
+  `notoram` turns it off. Under 1.5 GB of memory it stays on the card.
+- It logs to the kernel's log (`tern: SYSTEM runs from memory, its checksum is right (read 1)`).
+- `tools/tern/tests/test-init-toram.sh`: the script's own functions in BusyBox's shell, 31 checks;
+  it fails with the check, the cache drop, the clean-up or the copy's mode taken out.
+- On the box before it: kernel and initramfs 1.1 s, `md5sum` of `SYSTEM` 0.3 s of CPU.
+- Image of `bbd0d81` built; the 31 checks pass on the `/init` taken out of its KERNEL. The gate refuses
+  the update (16 passed, 1 failed): patch 0006 changes the initramfs, which is inside KERNEL, so KERNEL
+  differs from the box's. Compared: in the initramfs only `init` and busybox's build date; outside it,
+  the same kernel version and size, the differences looked at being addresses moved by the longer
+  `init`. `--force` takes a phrase typed on a terminal, so the install is the user's to confirm. Nothing
+  copied to the box.
+- The first whole night's sleep: 16 h 46 min, awake with the TV, no restart. The NFS server answered
+  2 min 15 s after the wake (4 s after a 16 min sleep on 2026-12-31); the cause isn't known.
+- **Taken out the same day, never installed** (the user: "I want startup to be quick", and a new card is
+  coming). Kept only as the local ref `refs/backup/safer-start-2027-01-01` (`bbd0d81`).
+- Image of `dfa7e20` (2027-01-01) on the box. The rebuilt busybox has a new build date, so KERNEL
+  differed from the box's by that alone; the box's own KERNEL (the image of `7aee63c`, same source) was
+  packed with the new SYSTEM, whose 848 kernel modules are the same: gate 17 of 17. Any change to
+  busybox or `/init` does this again. `target/…-dfa7e20-home-samekernel.tar` is what was installed.
+- After it: WireGuard connected, the way around it blocked, every file and mark there, the database whole,
+  28 settings as before, the shares closed to guests and to the default password.
+- The start was spoiled by the card: the UI hung from 4 s (an event unread for 10 s), the card was
+  "stuck being busy" until 52 s, tern-shell came back at 54.6 s. Two folders of Mesa's shader cache
+  read wrong at that moment, readable a minute later. An update that changes shaders compiles and
+  stores them at its first start, so that start waits on the card the most; not measured apart.
+- The pictures' folder that couldn't be read on 2026-12-31 reads again, none missing.
+
+## 2027-01-01 — No motion ends with a jump
+
+- The user: a bubble opening has "a weird clunk toward the end"; "it used to be smooth I think".
+- Cause: a spring rested on its target from a twentieth of the way off, right for pixels, wrong for
+  what runs from 0 to 1 or counts places. The bar's pill slowed to 0.7 px a frame, then jumped 2.8
+  ("TV"; 7.7 px for a 130 px word). In the code since the first Home (2026-12-15); found for the Details
+  morph alone on 2026-12-19 (`Spring::fraction`). Not the glass's new shade: drawn frame by frame over a
+  light and a mixed picture its light has no step at the end. The box's log had hardly a late frame.
+- Now by kind: `Spring::new` (sizes, places) 0.003, `Spring::fade` 0.01, `Spring::pixels` 0.05 px. Finer
+  for fades drew frames that change nothing after Settings and the player's overlay had gone (three
+  tests showed it); at 0.003 a pill ends in the same frame as the fade beside it.
+- Tests: `nothing_comes_to_rest_with_a_jump`, the bar's test tightened; both fail with the old rule.
+  tern-home-ui 758 passed, clippy, fmt, target-check clean. Not tried on the box.

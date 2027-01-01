@@ -40,26 +40,50 @@ pub struct Spring {
     rest: (f32, f32),
 }
 
-/// Close enough to call it settled: a twentieth of a pixel, and slower than a pixel a second.
-const SETTLE_DISTANCE: f32 = 0.05;
-const SETTLE_SPEED: f32 = 1.0;
+/// Close enough to call a value settled: the distance, and the speed a second. From there it
+/// lands on its target in one step, so this is what the last step may be. A size or a place, as
+/// a part of its way or a place in a list: under half a pixel of a bubble widening for the longest
+/// word, in the frame the fade beside it ends in too (`speed::WIDEN`, `speed::FADE`).
+const SETTLE: (f32, f32) = (0.003, 0.055);
+/// A fade: where it stops showing (nothing fainter than a hundredth is drawn, `crate::layout`);
+/// going on below it would draw frames that change nothing, over a film too.
+const SETTLE_FADE: (f32, f32) = (0.01, 0.15);
+/// A value in pixels.
+const SETTLE_PIXELS: (f32, f32) = (0.05, 1.0);
 
 impl Spring {
-    /// At rest at `value`.
+    /// At rest at `value`: how far something has grown, widened or moved (0 to 1), or a place
+    /// in a list (an index, a column). Not for a light or an opacity ([`Spring::fade`]) or a
+    /// value in pixels ([`Spring::pixels`]).
     pub fn new(value: f32, omega: f32) -> Spring {
         Spring {
             value,
             velocity: 0.0,
             target: value,
             omega,
-            rest: (SETTLE_DISTANCE, SETTLE_SPEED),
+            rest: SETTLE,
+        }
+    }
+
+    /// As [`Spring::new`], for what fades or lights up (0 to 1).
+    pub fn fade(value: f32, omega: f32) -> Spring {
+        Spring {
+            rest: SETTLE_FADE,
+            ..Spring::new(value, omega)
+        }
+    }
+
+    /// As [`Spring::new`], for a value in pixels (a scroll).
+    pub fn pixels(value: f32, omega: f32) -> Spring {
+        Spring {
+            rest: SETTLE_PIXELS,
+            ..Spring::new(value, omega)
         }
     }
 
     /// As [`Spring::new`], for a fraction (0 to 1) that carries something across hundreds
     /// of pixels (a screen's morph): it rests only within a ten-thousandth of its target (a
-    /// tenth of a pixel over 1000), not a twentieth of the whole way, so nothing jumps the
-    /// last stretch as it comes to rest.
+    /// tenth of a pixel over 1000), so nothing jumps the last stretch as it comes to rest.
     pub fn fraction(value: f32, omega: f32) -> Spring {
         Spring {
             rest: (1e-4, 2e-3),
@@ -124,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_move_settles_on_its_target_without_overshoot_within_a_third_of_a_second() {
-        let mut s = Spring::new(0.0, speed::MOVE);
+        let mut s = Spring::pixels(0.0, speed::MOVE);
         s.to(348.0);
         let path = run(&mut s, 0.35);
         assert!(path.windows(2).all(|w| w[1] >= w[0]), "monotonic");
@@ -138,11 +162,43 @@ mod tests {
         assert_eq!(s.value, 348.0, "and at rest soon after");
         assert!(s.settled());
         // most of the way in the first eighth of a second: a quick start, a soft landing
-        let mut s = Spring::new(0.0, speed::MOVE);
+        let mut s = Spring::pixels(0.0, speed::MOVE);
         s.to(100.0);
         let path = run(&mut s, 0.125);
         assert!(*path.last().expect("frames") > 60.0, "{path:?}");
         assert!(path[0] > 1.0 && path[0] < 15.0, "eases in: {}", path[0]);
+    }
+
+    #[test]
+    fn nothing_comes_to_rest_with_a_jump() {
+        // a bubble opening or lighting up (the user, 2027-01-01: "a weird clunk toward the
+        // end"): it came to rest from a twentieth of the way off, in one frame
+        type Kind = fn(f32, f32) -> Spring;
+        let kinds: [(Kind, f32); 2] = [(Spring::new, 0.0045), (Spring::fade, 0.0125)];
+        for (kind, most) in kinds {
+            for omega in [
+                speed::MOVE,
+                speed::WIDEN,
+                speed::FADE,
+                speed::HERO_MOVE,
+                speed::HERO_FADE,
+            ] {
+                for (from, to) in [(0.0, 1.0), (1.0, 0.0), (3.0, 4.0)] {
+                    let mut s = kind(from, omega);
+                    s.to(to);
+                    let (mut was, mut last) = (from, 0.0);
+                    let mut frames = 0;
+                    while !s.settled() {
+                        s.step(FRAME);
+                        last = (s.value - was).abs();
+                        was = s.value;
+                        frames += 1;
+                        assert!(frames < 90, "at rest within a second and a half");
+                    }
+                    assert!(last < most, "{omega}, {from} to {to}: {last} at once");
+                }
+            }
+        }
     }
 
     #[test]
@@ -166,7 +222,7 @@ mod tests {
 
     #[test]
     fn a_retargeted_move_keeps_its_speed() {
-        let mut s = Spring::new(0.0, speed::MOVE);
+        let mut s = Spring::pixels(0.0, speed::MOVE);
         s.to(100.0);
         run(&mut s, 0.05);
         let (v, speed) = (s.value, s.velocity);
@@ -181,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_long_frame_lands_where_the_motion_would_be() {
-        let mut a = Spring::new(0.0, speed::MOVE);
+        let mut a = Spring::pixels(0.0, speed::MOVE);
         let mut b = a;
         a.to(50.0);
         b.to(50.0);

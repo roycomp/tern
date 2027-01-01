@@ -1243,3 +1243,13 @@ and delay. Steps should be a selectable list like it was in Kodi. Default ±10s.
 ## 2027-01-01 — Bubbles that darken over a light picture
 
 "bubbles are hard to read on a light or white background. Make them darken whenever whatever is being them is very light. Can we do this cheaply and dynamically? Like just sampling a rectangle of area behind each bubble like once every second and applying a 50% shadow. If there's a more performant method then feel free to use that instead"
+
+## 2027-01-01 — The safer start, then an image and the update
+
+"Yes. Then build main and update the pi" (to: add the safer start to `main`, which loads the system file into memory and checks it, then build an image and update the Pi with it and the darker bubbles).
+
+"I want startup to be quick. Remove this startup change. I will get a new card" (2027-01-01: the safer start comes off `main`; the image and the update are of the darker bubbles alone).
+
+## 2027-01-01 — A bubble's growth has a clunk near its end
+
+"The bubble expand animation is not smooth. There's a weird clunk toward the end of the animation. It used to be smooth I think" (after the image of `dfa7e20`).

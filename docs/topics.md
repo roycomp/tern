@@ -133,6 +133,8 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | The review before the push of 2026-12-31 and its fixes | `journal.md:4048` 2026-12-31 — Reviewed and pushed | [0016](decisions/0016-radarr-and-sonarr-tell-tern.md), [0024](decisions/0024-suspend-with-the-tv.md) | `docs/logs/2026-12-31-review-core.md`, `docs/logs/2026-12-31-review-ui.md` |
 | Skip steps and delay; disc, music and picture rows and formats removed | `journal.md:4057` 2026-12-31 — Skip steps and the delay | [0010](decisions/0010-settings-store-and-auto.md) | `docs/logs/2026-12-31-skip-steps-core.md`, `docs/logs/2026-12-31-skip-steps-ui.md` |
 | Bubbles (glass) darken over a light picture, measured in the vertex shader; its cost by the V3D compiler | `journal.md:4084` 2027-01-01 — Bubbles darken over a light picture | [design](ui/design.md) | `.work/v3d-shim/shade-2027-01-01/` |
+| The system run from a checked copy of `SYSTEM` in memory: built, not installed, taken out (start-up time) | `journal.md` 2027-01-01 — The system runs from a checked copy in memory | [considerations](considerations.md) | |
+| The clunk at the end of a bubble opening: springs rested from 5 % off; three kinds of rest (size, fade, pixels) | `journal.md` 2027-01-01 — No motion ends with a jump | [design](ui/design.md) | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |
