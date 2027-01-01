@@ -31,12 +31,12 @@ the debrid service fails the plan's limits. Nothing goes into Tern before the re
 
 - **The box was set up anew** on 2027-01-01 from a generic image of `d7f3a40` (a new card, a new host key,
   `pi.sh forget` done): its watched marks start empty; copies of the old card's state are in `.work/pi-backup-*`.
-  It runs `4a00b4d` (generic) since 16:54, with the two path units; to try: a source added shows up by itself.
+  To try: a source added shows up by itself.
 - **To try on the TV, new on 2027-01-01**: an episode's options (Left: smooth in 4K, the mark clear beside the row?);
   the clock bar's circles at Update library and as new titles come.
-- **On `main`, not on the box:** nothing played after a long wake (journal, 2027-01-01): the local network kept out
-  of the tunnel, a title waits for its share. Once installed: a play right after a whole night's sleep.
-- **To try on the TV** (the box runs `51d58d3`, 2027-01-01; from the images before it: the weekly backup (its first made; a restore not tried on the box), the TV tag under the poster, the whole summary on a title opened, a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
+- **To try:** a play right after a whole night's sleep (the fix of 2027-01-01, `87e7548`: the local network kept out of
+  the tunnel, a title waits for its share).
+- **To try on the TV** (the box runs `87e7548`, 2027-01-01; from the images before it: the weekly backup (its first made; a restore not tried on the box), the TV tag under the poster, the whole summary on a title opened, a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
   captions, the hero's shade, the popups' second): the shade above all: bands in a dark
   slope in SDR and HDR, the Details turn's and the row move's smoothness (GPU time not measured). Also a series marked
   watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the bigger bubbles;

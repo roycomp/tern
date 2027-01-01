@@ -698,8 +698,17 @@ struct SharesBack {
     network_by: Option<Duration>,
 }
 
-/// A library item to play whose share isn't back yet after a wake ([`Shell::looking_up`] has
-/// its session and the requests that came for it).
+/// A library `Play` not opened yet.
+struct ToPlay {
+    session: SessionId,
+    item: ItemId,
+    /// The playback requests for its session that came meanwhile (asked once it opens).
+    waiting: Vec<PlaybackRequest>,
+    /// None while the item is being looked up; then what was found, whose share isn't back yet
+    /// after a wake.
+    found: Option<ShareWait>,
+}
+
 struct ShareWait {
     share: PathBuf,
     path: PathBuf,
@@ -783,11 +792,9 @@ pub(crate) struct Shell<S: EventSource> {
     library_open: Option<(SessionId, ItemId)>,
     /// The item it plays (a show's: the episode chosen), said just before its `Opening`.
     library_playing: Option<(SessionId, tern_api::library::Item)>,
-    /// A library `Play` of an item the loop didn't know, being looked up, and the playback
-    /// requests for its session that came meanwhile (asked once it opens).
-    looking_up: Option<(SessionId, ItemId, Vec<PlaybackRequest>)>,
-    /// It was found, and waits for its share.
-    share_wait: Option<ShareWait>,
+    /// A library `Play` of an item the loop didn't know, being looked up, or one that waits for
+    /// its share.
+    looking_up: Option<ToPlay>,
     /// The marks of the episode that plays, until they are said.
     marks: Option<Gathering>,
     /// Where the file playing stopped, recorded as it plays.
@@ -1072,7 +1079,6 @@ impl<S: EventSource> Shell<S> {
             library_open: None,
             library_playing: None,
             looking_up: None,
-            share_wait: None,
             marks: None,
             recorder: Recorder::default(),
             clock: Duration::ZERO,
@@ -1196,9 +1202,7 @@ impl<S: EventSource> Shell<S> {
                     // loses the source as the TV goes to standby)
                     self.source_lost = None;
                     // nothing begins to play with the TV off
-                    if self.share_wait.is_some() {
-                        self.give_up_lookup();
-                    }
+                    self.give_up_lookup();
                     self.on_tv(self.tv.standby, End::TvStandby);
                 }
                 Event::SourceLost => self.lose_source(now),
@@ -1332,7 +1336,7 @@ impl<S: EventSource> Shell<S> {
         if let Some(s) = &self.shares_back {
             consider(s.next.map_or(s.until, |at| at.min(s.until)));
         }
-        if let Some(w) = &self.share_wait {
+        if let Some(w) = self.looking_up.as_ref().and_then(|p| p.found.as_ref()) {
             consider(w.until);
         }
         if let Some(s) = &self.setup {
@@ -1990,26 +1994,32 @@ impl<S: EventSource> Shell<S> {
     /// at once told: the session opening and the one it replaced ending, a stop's end, or the
     /// player's refusal. The rest of the answer comes as the player's events.
     fn playback(&mut self, r: PlaybackRequest, now: Duration) {
-        // a library item being looked up: its session's requests wait for its open; another
-        // file opened first replaces it before it began
-        if let Some((session, item, waiting)) = self.looking_up.as_mut() {
-            if r.session() == *session {
-                if matches!(r, PlaybackRequest::Stop { .. }) && self.share_wait.is_some() {
-                    log!("library: item {} no longer waited for", item.0);
-                    waiting.push(r);
-                    self.give_up_lookup();
-                } else if waiting.len() < LOOKUP_WAITING {
-                    waiting.push(r);
-                } else {
-                    self.tell(PlaybackEvent::Refused {
+        // a library item not opened yet: its session's requests wait for its open (its progress
+        // is answered, as a UI asks until it is; a stop gives it up); another file opened first
+        // replaces it before it began
+        if let Some(p) = self.looking_up.as_mut() {
+            if r.session() == p.session {
+                match r {
+                    PlaybackRequest::Progress { session } => {
+                        let status = self.status();
+                        let progress = api::progress(&status, false, PlayState::Opening, now);
+                        self.tell(PlaybackEvent::Progress { session, progress });
+                    }
+                    PlaybackRequest::Stop { .. } => {
+                        log!("library: item {} stopped before it opened", p.item.0);
+                        p.waiting.push(r);
+                        self.give_up_lookup();
+                    }
+                    _ if p.waiting.len() < LOOKUP_WAITING => p.waiting.push(r),
+                    _ => self.tell(PlaybackEvent::Refused {
                         request: r,
                         refusal: Refusal::Busy,
-                    });
+                    }),
                 }
                 return;
             }
             if matches!(r, PlaybackRequest::Open { .. }) {
-                log!("library: item {} replaced before it was found", item.0);
+                log!("library: item {} replaced before it was found", p.item.0);
                 self.give_up_lookup();
             }
         }
@@ -2564,6 +2574,8 @@ impl<S: EventSource> Shell<S> {
         waiting: Vec<PlaybackRequest>,
         now: Duration,
     ) {
+        // one not opened yet is replaced
+        self.give_up_lookup();
         if let Some(s) = self.shares_back.as_mut()
             && let Some(i) = s.left.iter().position(|d| path.starts_with(d))
             && let Some(share) = s.left.get(i).cloned()
@@ -2576,13 +2588,16 @@ impl<S: EventSource> Shell<S> {
             if s.next.is_some() {
                 s.left.swap(0, i);
             }
-            self.give_up_lookup();
-            self.looking_up = Some((session, item, waiting));
-            self.share_wait = Some(ShareWait {
-                share,
-                path,
-                playing,
-                until: now + PLAY_WAITS,
+            self.looking_up = Some(ToPlay {
+                session,
+                item,
+                waiting,
+                found: Some(ShareWait {
+                    share,
+                    path,
+                    playing,
+                    until: now + PLAY_WAITS,
+                }),
             });
             return;
         }
@@ -2596,15 +2611,18 @@ impl<S: EventSource> Shell<S> {
     /// The item that waited for its share is opened once the share is back, or has been waited
     /// for long enough: what is wrong then is the player's to say.
     fn play_what_waited(&mut self, now: Duration) {
-        let Some(w) = &self.share_wait else {
-            return;
-        };
-        let away = (self.shares_back.as_ref()).is_some_and(|s| s.left.contains(&w.share));
-        if away && now < w.until {
-            return;
-        }
-        let (Some(w), Some((session, item, waiting))) =
-            (self.share_wait.take(), self.looking_up.take())
+        let shares = self.shares_back.as_ref();
+        let there =
+            |w: &ShareWait| now >= w.until || shares.is_none_or(|s| !s.left.contains(&w.share));
+        let ready = self
+            .looking_up
+            .take_if(|p| p.found.as_ref().is_some_and(there));
+        let Some(ToPlay {
+            session,
+            item,
+            waiting,
+            found: Some(w),
+        }) = ready
         else {
             return;
         };
@@ -3248,7 +3266,12 @@ impl<S: EventSource> Shell<S> {
                             // an earlier look-up is replaced: its `Play` is refused when its
                             // answer comes, the requests waiting for it now
                             self.give_up_lookup();
-                            self.looking_up = Some((session, item, Vec::new()));
+                            self.looking_up = Some(ToPlay {
+                                session,
+                                item,
+                                waiting: Vec::new(),
+                                found: None,
+                            });
                         }
                         Err(e) => self.library_refused(r, e),
                     }
@@ -3527,16 +3550,17 @@ impl<S: EventSource> Shell<S> {
     /// began (its `Play` is refused when the look-up's answer comes, or now if it came and the
     /// item waited for its share).
     fn give_up_lookup(&mut self) {
-        let Some((session, item, waiting)) = self.looking_up.take() else {
+        let Some(p) = self.looking_up.take() else {
             return;
         };
-        if self.share_wait.take().is_some() {
+        if p.found.is_some() {
+            let (session, item) = (p.session, p.item);
             self.library_refused(
                 LibraryRequest::Play { session, item },
                 LibraryError::Playback(Refusal::NotCurrent),
             );
         }
-        for request in waiting {
+        for request in p.waiting {
             self.tell(PlaybackEvent::Refused {
                 request,
                 refusal: Refusal::NotCurrent,
@@ -3595,7 +3619,9 @@ impl<S: EventSource> Shell<S> {
                 found,
             } => {
                 let waiting = match self.looking_up.take() {
-                    Some((s, i, waiting)) if s == session && i == item => waiting,
+                    Some(p) if p.session == session && p.item == item && p.found.is_none() => {
+                        p.waiting
+                    }
                     other => {
                         // replaced by another file meanwhile (or the program is ending)
                         self.looking_up = other;

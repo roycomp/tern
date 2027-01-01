@@ -94,6 +94,33 @@ fd123456789a00000000000000000023 02 40 00 00     eth0\n";
         Some("fd12:3456:789a::23".parse().expect("ip"))
     );
     assert_eq!(inet6_ula("garbage\n", &lan), None);
+
+    // an address of any kind but link-local, on a LAN
+    let subnet = |routes: &[String]| on_a_subnet(&format!("{HEAD}{}", routes.concat()), &lan);
+    let net = |name: &str, to| route(name, to, ANY, 1, 0, [255, 255, 0, 0]);
+    for there in [[10, 20, 0, 0], [100, 64, 0, 0], [203, 0, 113, 0]] {
+        assert!(subnet(&[net("eth0", there)]), "{there:?}");
+    }
+    for none in [
+        net("tern-wg0", [10, 99, 0, 0]),
+        net("eth0", [169, 254, 0, 0]),
+        net("eth0", [224, 0, 0, 0]),
+        net("eth0", ANY),
+        "eth0 zz\n\n".into(),
+    ] {
+        assert!(!subnet(std::slice::from_ref(&none)), "{none}");
+    }
+    assert!(inet6_global(inet6, &lan));
+    let global = "20010db8000000000000000000000001 02 40 00 00     eth0\n";
+    assert!(inet6_global(global, &lan));
+    for none in [
+        global.replace("00 00 ", "00 40 "),
+        global.replace("eth0", "tern-wg0"),
+        global.replace("40 00", "40 20"),
+        "garbage\n".into(),
+    ] {
+        assert!(!inet6_global(&none, &lan), "{none}");
+    }
 }
 
 #[test]

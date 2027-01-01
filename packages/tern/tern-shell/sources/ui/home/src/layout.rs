@@ -749,7 +749,7 @@ fn bar(layer: &mut Layer, fonts: &Fonts, view: &View, wall: Option<u32>) {
         });
         // the scan's and the downloads' circles before it, the glass opening for them
         let circles = right.then(|| {
-            let at = clock.map_or(x0 + 26.0, |(_, tx)| tx);
+            let at = clock.map_or(x0 + BAR_PAD, |(_, tx)| tx);
             x0 -= rings_room(view);
             at
         });

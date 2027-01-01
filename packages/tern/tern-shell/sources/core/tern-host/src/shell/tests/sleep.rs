@@ -311,7 +311,25 @@ fn an_item_waits_for_its_share_after_a_wake() {
         r.play_item(s1, item);
         r.wait(Duration::from_secs(5));
         assert_eq!(r.shell.sessions.current_open(), None, "{case}: it waits");
-        assert!(r.shell.share_wait.is_some(), "{case}");
+        let waits = |r: &Rig| {
+            let p = r.shell.looking_up.as_ref();
+            p.map(|p| (p.found.is_some(), p.waiting.len()))
+        };
+        assert_eq!(waits(&r), Some((true, 1)), "{case}");
+        // how far it is, asked again and again by the screen: answered, never kept or refused
+        for _ in 0..40 {
+            r.ask(PlaybackRequest::Progress { session: s1 });
+        }
+        r.turn();
+        assert_eq!(waits(&r), Some((true, 1)), "{case}");
+        let told = r.shell.told();
+        let opening = told.iter().filter(|e| {
+            matches!(e, PlaybackEvent::Progress { session, progress }
+                if *session == s1 && progress.state == PlayState::Opening)
+        });
+        assert_eq!(opening.count(), 40, "{case}");
+        let busy = |e: &PlaybackEvent| matches!(e, PlaybackEvent::Refused { .. });
+        assert!(!told.iter().any(busy), "{case}");
         let refused = |r: &Rig, session| {
             r.library_told().contains(&LibraryEvent::Refused {
                 request: LibraryRequest::Play { session, item },
@@ -350,7 +368,7 @@ fn an_item_waits_for_its_share_after_a_wake() {
                 });
             }
         }
-        assert!(r.shell.share_wait.is_none(), "{case}");
+        assert_eq!(waits(&r), None, "{case}");
         if matches!(case, "stopped" | "tv off") {
             system.no_network.store(false, Ordering::SeqCst);
             r.wait(PLAY_WAITS);
@@ -360,6 +378,52 @@ fn an_item_waits_for_its_share_after_a_wake() {
                 "{case}: never opened"
             );
         }
+    }
+}
+
+/// An item still being looked up when it is stopped, or the TV goes off, never opens: both it
+/// and what waited for it are refused.
+#[test]
+fn an_item_looked_up_is_given_up_by_a_stop_and_the_tv_s_standby() {
+    if no_sqlite() {
+        return;
+    }
+    for stop in [true, false] {
+        let scratch = Scratch::new(line!());
+        let fs = Fs::with(&[("/media/videos/Films/a.mkv", 4_000_000_000)]);
+        let mut r = Rig::new(Options {
+            library: Some(config_for_shell(&scratch, &fs)),
+            ..Options::default()
+        });
+        r.ready();
+        r.until("the first scan", |r| {
+            let told = r.library_told();
+            told.iter()
+                .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+        });
+        let (session, item) = (SessionId(7), tern_api::library::ItemId(1));
+        r.shell.items.clear();
+        let now = r.shell.clock;
+        let play = LibraryRequest::Play { session, item };
+        r.shell.library_request(play.clone(), now);
+        r.shell.playback(PlaybackRequest::Play { session }, now);
+        assert!(r.shell.looking_up.is_some());
+        if stop {
+            r.shell.playback(PlaybackRequest::Stop { session }, now);
+        } else {
+            r.event(Event::TvStandby);
+        }
+        assert!(r.shell.looking_up.is_none(), "stop {stop}");
+        r.until("both refused", |r| {
+            r.library_told().contains(&LibraryEvent::Refused {
+                request: play.clone(),
+                refusal: tern_api::library::LibraryError::Playback(Refusal::NotCurrent),
+            }) && r.heard(&PlaybackEvent::Refused {
+                request: PlaybackRequest::Play { session },
+                refusal: Refusal::NotCurrent,
+            })
+        });
+        assert_eq!(r.shell.sessions.current_open(), None);
     }
 }
 

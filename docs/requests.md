@@ -1256,7 +1256,9 @@ and delay. Steps should be a selectable list like it was in Kodi. Default ±10s.
 
 "Yes" (2027-01-01: build an image of `d7f3a40` and update the Pi).
 
-- 2027-01-01: Make an image of the SD card attached to this PC (LibreELEC on it), flashable onto a new card so everything carries on as it was; shrunk to the occupied size if possible.
+## 2027-01-01 — An image of an SD card
+
+- Make an image of the SD card attached to this PC (LibreELEC on it), flashable onto a new card so everything carries on as it was; shrunk to the occupied size if possible.
 
 ## 2027-01-01 — The setup page on a fresh card: Save scrolls up, the helper's buttons, what a source holds
 
@@ -1296,3 +1298,9 @@ the fill level is within 10% of the total size the line should turn red."
 ## 2027-01-01 — After a wake, media never started
 
 "Cache slider, episode options, skipping, sound all good. Waking seems to have some issues though. It woke and I tried to play some media but it never started then some warning showed up. I needed to restart tern to get it working again. Check why and fix it."
+
+"Yes" (2027-01-01: build an image of `87e7548` and update the Pi).
+
+## 2027-01-01 — Review and push
+
+"Yes" (review the eight commits on `main` and push it to GitHub).

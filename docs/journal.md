@@ -4264,3 +4264,24 @@ removes itself. Image checks passed; flashing and first boot are untested.
   or the TV going off gives it up.
 - **Checked:** the new e2e group `gap` (the address taken off and put back), 646 checks in all; the wake tests of
   `shell/tests/sleep.rs`. Not tried on the box.
+
+## 2027-01-01 — `87e7548` on the box
+
+- Installed at the user's word (a generic image, KERNEL the same as before): gate 17 of 17, `tern-shell` up, the new
+  rule 95 in place, settings and library as before. A play after a long sleep is still to be tried.
+
+## 2027-01-01 — Reviewed before the push
+
+- Two reviewers over the 8 commits (`docs/logs/2027-01-01-review-core.md`, `-review-ui.md`): no leak, no lock-out, no
+  secret. Put right here:
+  - a title waiting for its share left the screen's questions for its progress unanswered, so the screen asked again at
+    once, without a pause, for up to 45 s, and a pause or skip meanwhile was refused as busy. Answered now ("opening");
+  - one still being looked up is given up by a stop or the TV's standby, as one that waits is; what waits and what was
+    found are one value (`ToPlay`), so they can't come apart;
+  - "the network is there" means any address but a link-local one, not only a private one;
+  - the clock bar's circle stood on the first item while the box had no time yet; the slider's sum can't overflow.
+- Left: with cable and Wi-Fi on two subnets, the first one back after a wake takes the other's `unreachable` rule away
+  (considerations.md).
+- The unpushed commits were written anew before the push: two journal lines told numbers of the user's own library. So the
+  builds and notes name the old ones, the code the same: `d7f3a40` is `c065d65` now, `536f1bc` `b673eb8`, `4a00b4d`
+  `2c9a1eb`, `699c4fb` `b39d790`, `51d58d3` `fd5c735`, `87e7548` `4b240ce`.

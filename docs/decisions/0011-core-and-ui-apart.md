@@ -63,8 +63,8 @@ V3D driver can sample the decoder's frames; release builds abort on a panic.
    value when it starts; neither needs a core edit.
 7. **Kept apart mechanically.** A test reads the workspace's manifests and fails if a UI
    crate depends on a core crate other than `tern-api`, or a core crate on a UI crate; the
-   reviewer flags a commit that edits both sides (an API change goes first, alone), UI
-   wording added to the core, and Mesa linked by a core crate.
+   reviewer flags UI wording added to the core, and Mesa linked by a core crate. (A commit
+   may edit both sides: one commit a round, the user, 2026-12-30.)
 8. **Layout.** One LibreELEC package, one Cargo workspace, one binary:
 
    ```

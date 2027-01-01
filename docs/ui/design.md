@@ -149,8 +149,8 @@ there is some library scan happening and metadata is being downloaded. make it p
 nonintrusive"): the clock bar opens to its left for a small circle (24 px, white on a faint
 whole one, filling clockwise) before the time, and closes again after it. Two of them, each
 only while its work goes on: nearest the time what TMDB is asked for (titles matched, pictures
-fetched), left of it a scan of the places (by the files of the last whole scan, the first one
-by its places). Quiet: one shows only once its work has lasted 0.9 s, never goes back, moves by
+fetched), left of it a scan of the places (by the files of the last whole scan or by its
+places, whichever is further). Quiet: one shows only once its work has lasted 0.9 s, never goes back, moves by
 twenty-fourths (so a long download draws a frame now and then), and stays full for 0.7 s at the
 end. The artwork's reset starts the downloads' circle over.
 Nowhere but in that bar, and nothing moves for them under a film or Settings

@@ -61,7 +61,7 @@ struct Work {
 impl Work {
     /// Under way, `done` of it: whether what shows changed.
     fn at(&mut self, done: f32, now: Duration) -> bool {
-        let was = (self.shown, self.part());
+        let was = self.shows();
         if self.since.is_none() || self.until.is_some() {
             // another one: a circle still showing starts over in its place
             *self = Work {
@@ -72,7 +72,12 @@ impl Work {
         }
         self.done = self.done.max(done.clamp(0.0, NOT_DONE));
         self.step(now);
-        was != (self.shown, self.part())
+        was != self.shows()
+    }
+
+    /// The part its circle shows; none while there is none.
+    fn shows(&self) -> Option<f32> {
+        self.shown.then(|| self.part())
     }
 
     /// At its end, whole if it was carried out: whether what shows changed.
@@ -229,7 +234,7 @@ mod tests {
         assert!(b.idle() && b.deadline().is_none());
         assert!(!b.scanning(&scan(0, 0), ms(0)));
         assert_eq!(b.deadline(), Some(AFTER));
-        assert!(!b.scanning(&scan(2, 50), ms(300)) || !b.ring(Ring::Scan).0);
+        assert!(!b.scanning(&scan(2, 50), ms(300)), "nothing shows yet");
         assert!(!b.scanned(&scan(4, 100), ms(600)));
         assert!(b.idle() && b.deadline().is_none());
         b.step(ms(5000));

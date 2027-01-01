@@ -188,6 +188,44 @@ pub(crate) fn box_address() -> Option<IpAddr> {
     })
 }
 
+/// Whether the box has an address on a LAN, of any kind but link-local.
+pub(crate) fn on_a_network() -> bool {
+    let read = |p| std::fs::read_to_string(p).unwrap_or_default();
+    on_a_subnet(&read("/proc/net/route"), &on_a_lan)
+        || inet6_global(&read("/proc/net/if_inet6"), &on_a_lan)
+}
+
+/// Whether `/proc/net/route`'s text has a subnet (an address brings one) on a LAN's interface.
+pub(crate) fn on_a_subnet(routes: &str, on_lan: &dyn Fn(&str) -> bool) -> bool {
+    routes.lines().skip(1).any(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let (Some(name), Some(to), Some(via)) = (f.first(), f.get(1), f.get(2)) else {
+            return false;
+        };
+        let Ok(to) = u32::from_str_radix(to, 16) else {
+            return false;
+        };
+        let to = Ipv4Addr::from(to.to_ne_bytes());
+        *via == "00000000"
+            && !to.is_unspecified()
+            && !to.is_link_local()
+            && !to.is_multicast()
+            && on_lan(name)
+    })
+}
+
+/// Whether `/proc/net/if_inet6`'s text has an address of global scope (00), in use (not
+/// tentative, 0x40), on a LAN's interface.
+pub(crate) fn inet6_global(text: &str, on_lan: &dyn Fn(&str) -> bool) -> bool {
+    text.lines().any(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let flags = f.get(4).and_then(|h| u32::from_str_radix(h, 16).ok());
+        f.get(3) == Some(&"00")
+            && flags.is_some_and(|n| n & 0x40 == 0)
+            && f.get(5).is_some_and(|name| on_lan(name))
+    })
+}
+
 /// Whether the interface is one of a LAN: wired, Wi-Fi or a bridge, which have an Ethernet
 /// link layer (`ARPHRD_ETHER`, 1). A tunnel (WireGuard's, tun) has none (65534) whatever its
 /// name, and the loopback is 772.

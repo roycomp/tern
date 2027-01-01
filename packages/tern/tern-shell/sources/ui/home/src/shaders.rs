@@ -886,7 +886,7 @@ mod tests {
             assert!(fs.contains(" float v_shade"), "{g:?}");
             assert_eq!(fs.matches('{').count(), fs.matches('}').count());
             // its own kinds' branches kept, the others' gone
-            let kept: Vec<i32> = [0, 1, 2, 3, 4, 6]
+            let kept: Vec<i32> = [0, 1, 2, 3, 4, 6, 7]
                 .into_iter()
                 .filter(|k| fs.contains(&format!("kind == {k}")))
                 .collect();
@@ -895,7 +895,7 @@ mod tests {
                 Group::Flat => assert_eq!((kept, picture), (vec![1, 2, 4], false)),
                 Group::Picture => assert_eq!((kept, picture), (vec![3], true)),
                 Group::Glass => assert_eq!((kept, picture), (vec![0], false)),
-                Group::Rating => assert_eq!((kept, picture), (vec![6], false)),
+                Group::Rating => assert_eq!((kept, picture), (vec![6, 7], false)),
             }
             assert_eq!(Group::ALL[g.index()], g);
         }

@@ -89,3 +89,25 @@ fn a_scan_moves_nothing_where_the_clock_bar_isn_t() {
     v.sync(&h, now);
     assert_eq!((v.busy[1].value, v.busy_done[1].value), (1.0, 0.75));
 }
+
+/// Without a time of day (the clock not set yet) a circle stands in the room made for it: inside
+/// the glass, clear of the first item.
+#[test]
+fn a_circle_without_the_time_keeps_off_the_items() {
+    let f = fonts();
+    let mut h = crate::testing::home_with(3, 3);
+    h.wall = None;
+    let mut v = View::new(&h);
+    let now = Duration::from_secs(1);
+    v.sync(&h, now);
+    v.settle();
+    let (shut, _) = bar_of(&h, &v, &f, now);
+    h.scanning(counts(1), now);
+    h.tick(now + AFTER);
+    v.sync(&h, now + AFTER);
+    v.settle();
+    let (open, one) = bar_of(&h, &v, &f, now + AFTER);
+    assert_eq!(one.len(), 1);
+    assert!(one[0].x >= open.x + BAR_PAD - 1.0, "inside the glass");
+    assert!(one[0].x + one[0].w <= shut.x + 1.0, "clear of the items");
+}

@@ -99,7 +99,7 @@ impl SleepConfig {
             failures: Box::new(|| Failures::read(Path::new(STATS))),
             ssh: Box::new(|| ssh_connected(&["/proc/net/tcp", "/proc/net/tcp6"])),
             shares,
-            network: Box::new(|| crate::setup::box_address().is_some()),
+            network: Box::new(crate::setup::on_a_network),
         }
     }
 }
