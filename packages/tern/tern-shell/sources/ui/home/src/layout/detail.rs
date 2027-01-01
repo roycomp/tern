@@ -63,7 +63,7 @@ pub(super) const PLOT_W: f32 = VIEW_W - 2.0 * MARGIN;
 pub(super) const PLOT_LINES: usize =
     2 + ((HALF - PANEL_GAP - (HERO_BUTTONS + REST_DY + BUTTON_H)) / OVERVIEW_LINE) as usize;
 const ROW_H: f32 = 60.0;
-const MENU_W: f32 = 400.0;
+pub(super) const MENU_W: f32 = 400.0;
 
 pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<Layer> {
     let Some(v) = &home.detail else {

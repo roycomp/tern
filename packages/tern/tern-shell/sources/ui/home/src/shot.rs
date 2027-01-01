@@ -27,6 +27,7 @@ use tern_api::sources::{
     SourceInfo, SourceKind, SourceName, SourceState, SourcesEvent, SourcesRequest,
 };
 
+use crate::busy::Ring;
 use crate::home::{Action, Home};
 use crate::layout;
 use crate::paint::Painter;
@@ -194,8 +195,13 @@ pub enum Shot {
     ArtShow,
     /// The same, the focus on the series' Options bubble.
     ArtShowBubble,
-    /// The same, an episode's options open (Left on it, or Right while the list fits).
+    /// The same, an episode's options open (Left on it).
     ArtShowEpisode,
+    /// The same, the episode's row that far aside (percent).
+    ArtShowAside(u8),
+    /// Home's Movies, the clock bar's circles there: how full the scan's and the downloads'
+    /// are (percent; 255: not there).
+    Busy(u8, u8),
     /// The show's screen, Sonarr having seasons of it not all there: Request more at the
     /// bar's right (`true`: OK on it, the seasons listed).
     ArtShowMore(bool),
@@ -442,6 +448,13 @@ impl Shot {
             return Some(Shot::Setup(SetupShot::Turn(way, pct.min(100))));
         }
         // slide-<place>-<open|close>-<percent>
+        if let Some(percent) = s.strip_prefix("art-show-aside-") {
+            return Some(Shot::ArtShowAside(percent.parse().ok()?));
+        }
+        if let Some(rest) = s.strip_prefix("busy-") {
+            let (scan, fetch) = rest.split_once('-')?;
+            return Some(Shot::Busy(scan.parse().ok()?, fetch.parse().ok()?));
+        }
         if let Some(rest) = s.strip_prefix("slide-") {
             let mut it = rest.split('-');
             let place = SlideShot::parse(it.next()?)?;
@@ -1455,12 +1468,14 @@ fn play(
         | Shot::LibraryAll
         | Shot::LibraryScanning
         | Shot::ArtRow(_)
+        | Shot::Busy(..)
         | Shot::ArtHero
         | Shot::LateBackdrop(_)
         | Shot::ArtTv
         | Shot::ArtShow
         | Shot::ArtShowBubble
         | Shot::ArtShowEpisode
+        | Shot::ArtShowAside(_)
         | Shot::ArtShowMore(_)
         | Shot::ArtDetail
         | Shot::Notice { .. }
@@ -1915,12 +1930,14 @@ pub fn png(
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::ArtRow(_)
+        | Shot::Busy(..)
         | Shot::ArtHero
         | Shot::LateBackdrop(_)
         | Shot::ArtTv
         | Shot::ArtShow
         | Shot::ArtShowBubble
         | Shot::ArtShowEpisode
+        | Shot::ArtShowAside(_)
         | Shot::ArtShowMore(_)
         | Shot::ArtDetail
         | Shot::Notice { .. }
@@ -1959,6 +1976,17 @@ pub fn png(
     let mut view = View::new(&home);
     view.sync(&home, now);
     view.settle();
+    if let Shot::ArtShowAside(p) = shot {
+        view.aside.snap(f32::from(p.min(100)) / 100.0);
+    }
+    if let Shot::Busy(scan, fetch) = shot {
+        for (ring, part) in [(Ring::Scan, scan), (Ring::Fetch, fetch)] {
+            if part <= 100 {
+                view.busy[ring.index()].snap(1.0);
+                view.busy_done[ring.index()].snap(f32::from(part) / 100.0);
+            }
+        }
+    }
     if shot == Shot::ArtRow(RowAt::Both) {
         view.more = [crate::motion::Spring::new(1.0, 1.0); 2];
     }
@@ -2107,25 +2135,28 @@ fn posed(
         for kind in crate::library::KINDS {
             stock(&mut home, kind, Vec::new());
         }
-        home.scanning(ScanCounts {
+        let counts = ScanCounts {
             places: 2,
             places_done: 1,
             folders: 37,
             files: 412,
             new: 412,
             ..ScanCounts::default()
-        });
+        };
+        home.scanning(counts, now);
     } else if matches!(
         shot,
         Shot::PlayerEpisode
             | Shot::PlayerInfo
             | Shot::ArtRow(_)
+            | Shot::Busy(..)
             | Shot::ArtHero
             | Shot::LateBackdrop(_)
             | Shot::ArtTv
             | Shot::ArtShow
             | Shot::ArtShowBubble
             | Shot::ArtShowEpisode
+            | Shot::ArtShowAside(_)
             | Shot::ArtShowMore(_)
             | Shot::ArtDetail
             | Shot::Notice { .. }
@@ -2184,12 +2215,16 @@ fn posed(
         | Shot::Offers(_)
         | Shot::Hero(_) => &[],
         Shot::ArtRow(RowAt::Last) => &[Key::Down, Key::Down, Key::Right, Key::Right],
-        Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
+        Shot::ArtRow(RowAt::First | RowAt::Both) | Shot::Busy(..) => {
+            &[Key::Down, Key::Right, Key::Right]
+        }
         Shot::ArtRow(RowAt::TopWindow) => &[Key::Down, Key::Down, Key::Right, Key::Up],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
-        Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode | Shot::ArtShowMore(_) => {
-            &[Key::Up, Key::Right, Key::Select]
-        }
+        Shot::ArtShow
+        | Shot::ArtShowBubble
+        | Shot::ArtShowEpisode
+        | Shot::ArtShowAside(_)
+        | Shot::ArtShowMore(_) => &[Key::Up, Key::Right, Key::Select],
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
         Shot::Notice { .. } | Shot::Versions(_) => &[],
         Shot::DetailInfo(_) => &[Key::Right, Key::Select],
@@ -2358,7 +2393,11 @@ fn posed(
                 home.key(k, false, now);
             }
         }
-        Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode | Shot::ArtShowMore(_) => {
+        Shot::ArtShow
+        | Shot::ArtShowBubble
+        | Shot::ArtShowEpisode
+        | Shot::ArtShowAside(_)
+        | Shot::ArtShowMore(_) => {
             let mut items = vec![art_show()];
             items.extend(art_films().into_iter().take(4).map(|mut i| {
                 // others on the shelf: not matched as shows
@@ -2375,11 +2414,15 @@ fn posed(
             );
             home.key(Key::Select, false, now);
             answer_show(&mut home);
-            // up to the bar, then Left off its first season; Right on an episode
+            // up to the bar, then Left off its first season; Left on an episode
             let keys: &[Key] = if shot == Shot::ArtShowBubble {
                 &[Key::Up, Key::Up, Key::Up, Key::Left]
-            } else if shot == Shot::ArtShowEpisode {
-                &[Key::Down, Key::Down, Key::Right]
+            } else if matches!(shot, Shot::ArtShowEpisode | Shot::ArtShowAside(_)) {
+                if shot == Shot::ArtShowAside(0) {
+                    &[Key::Down, Key::Down]
+                } else {
+                    &[Key::Down, Key::Down, Key::Left]
+                }
             } else {
                 &[Key::Down, Key::Down]
             };
@@ -2391,6 +2434,7 @@ fn posed(
             }
         }
         Shot::ArtRow(_)
+        | Shot::Busy(..)
         | Shot::Versions(_)
         | Shot::ArtHero
         | Shot::LateBackdrop(_)

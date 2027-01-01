@@ -121,7 +121,7 @@ fn an_empty_library_has_no_hero_and_says_so_or_that_it_scans() {
         files: 12,
         ..ScanCounts::default()
     };
-    assert!(h.scanning(c));
+    assert!(h.scanning(c, Duration::ZERO));
     assert_eq!(
         h.content[0].state(h.scan.as_ref()),
         ShelfState::Scanning(&c)
@@ -140,7 +140,7 @@ fn an_empty_library_has_no_hero_and_says_so_or_that_it_scans() {
     );
     // a shelf with rows doesn't show the scan
     let mut h = home_with(3, 0);
-    assert!(!h.scanning(c));
+    assert!(!h.scanning(c, Duration::ZERO));
 }
 
 #[test]
@@ -788,7 +788,7 @@ fn update_library_scans_and_says_what_it_found() {
         new: 2,
         ..ScanCounts::default()
     };
-    h.scanning(c);
+    h.scanning(c, Duration::ZERO);
     h.scanned(c, NOW);
     assert_eq!(
         h.toast.as_ref().map(|t| t.text.as_str()),

@@ -4191,3 +4191,21 @@ removes itself. Image checks passed; flashing and first boot are untested.
   set up, the list is written again as it is, so that the helper runs again (three times at most, then said in
   the journal); once it is there, a scan of its own finds its files.
 - With `536f1bc`'s path units this should never be needed; it covers a slow card or a helper that failed.
+
+- `4a00b4d` on the box (generic image, the same kernel file, gate 17 of 17): both path units up, both sources
+  mounted, settings kept, no errors from the card. Adding a source on the box with it: not tried yet.
+
+## 2027-01-01 — An episode's options come from behind its row; circles for scans and downloads
+
+- **Episode options** (the user's request): no menu over the words any more. A small arrow and cog
+  (`Icon::CaretLeft`, baked with the others; `IconSize::Hint`) beside the focused episode; Left, Right or Menu slide
+  the row to the right and a bubble of the same glass and height comes forward at its left
+  (`layout::show::options_behind`, `View::aside`). The keys and what the options do are unchanged: Left and Right both
+  open them since the user's request of 2026-12-17. The row and its options are layers of their own while they move
+  (a layer's words are drawn over all its glass).
+- **Circles in the clock bar** (`ui/home/src/busy.rs`): one for TMDB's titles and pictures, one for a scan, from the
+  counts the core already sent (`Scanning`, `Matching`); no core change. A new shape, `Kind::Ring`, in the ratings'
+  shader program, so the shadows' and fills' program is as it was.
+- A test caught a spring moving unseen: a scan too short to show a circle would have had Home draw frames for nothing.
+- Ratings aren't in `MatchProgress`, so the circle doesn't count them.
+- Shots: `art-show-aside-<percent>`, `busy-<scan>-<downloads>` (255: not there).

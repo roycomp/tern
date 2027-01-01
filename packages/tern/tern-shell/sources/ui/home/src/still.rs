@@ -50,7 +50,7 @@ pub fn weight(s: &Shape) -> f32 {
     match s.kind {
         Kind::Glass => 6.0,
         Kind::Shadow => 0.3,
-        Kind::Fill | Kind::Progress | Kind::Art | Kind::Rating => 1.8,
+        Kind::Fill | Kind::Progress | Kind::Art | Kind::Rating | Kind::Ring => 1.8,
         Kind::Picture if s.radius <= 0.0 => 0.5,
         Kind::Picture => 1.8,
     }

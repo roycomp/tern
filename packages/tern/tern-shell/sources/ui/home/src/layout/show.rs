@@ -10,25 +10,27 @@
 //! focused one on a capsule of smoked glass. The list scrolls to keep the focused episode
 //! whole and fades out under the chooser. At the bar's left, a bubble of its own: the
 //! series' Options. A menu open (the film's, `super::detail::options_menu`) hangs under the
-//! bubble (the series'), under the bar's lens (the season's) or beside the focused episode
-//! (its own); the artwork chooser is the film's.
+//! bubble (the series') or under the bar's lens (the season's); the artwork chooser is the
+//! film's. An episode's own options lie at the left of its row, behind it, as a small arrow and
+//! a cog in the margin beside the focused one say: the row slides to the right, and a bubble of
+//! the same glass and height comes forward from behind it ([`options_behind`]).
 
 use crate::all::Loading;
 use crate::home::Home;
 use crate::library::words;
 use crate::scene::{Layer, VIEW_H, VIEW_W};
 use crate::scrollbar::{Extent, ListId};
-use crate::text::{Face, Fonts};
+use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::{EPISODES, View};
 
-use super::detail::{chooser, options_menu, options_size};
+use super::detail::{MENU_W, chooser, options_menu, options_size};
 use super::full::{CHOICE_H, CHOICE_PAD, CHOOSER_H};
 use super::scrollbar::{Place, bar};
 use super::{
-    Art, BUTTON_GAP, Growing, LENS, MARGIN, TILE_GROW, TINT, WHITE, glass, grey, grown,
-    plain_ground, plain_picture, shadow, text, tile_state,
+    Art, BAR_PAD, BUTTON_GAP, Growing, LENS, MARGIN, NOTICE_GAP, TILE_GROW, TINT, WHITE, dim_since,
+    glass, grey, grown, icon, plain_ground, plain_picture, shadow, smooth, text, tile_state,
 };
-use crate::options::Scope;
+use crate::options::{Options, Scope};
 use crate::scene::{Kind, Shape};
 
 /// The bar of seasons: its middle (where Home's bars are), and the dark tint over its glass
@@ -51,6 +53,19 @@ const STILL_W: f32 = 256.0;
 const STILL_H: f32 = 144.0;
 const WORDS_X: f32 = MARGIN + STILL_W + 40.0;
 const WORDS_W: f32 = VIEW_W - MARGIN - WORDS_X - 24.0;
+/// An episode's panel: its left, its width, how far over the row's top it starts, its corners.
+const PANEL_X: f32 = MARGIN - 18.0;
+const PANEL_W: f32 = VIEW_W - 2.0 * MARGIN + 36.0;
+const PANEL_UP: f32 = 12.0;
+const PANEL_R: f32 = 44.0;
+/// The mark of the focused episode's options, in the margin beside its panel: the cog's middle
+/// and the arrow's, the arrow's point to the cog's teeth in little more than an icon's width.
+const COG_X: f32 = 56.0;
+const ARROW_X: f32 = 38.0;
+/// The room between an episode's options and its row aside (the two glasses don't bend each
+/// other), and how large the options are behind the row, before they come forward.
+const ASIDE_GAP: f32 = NOTICE_GAP;
+const BEHIND: f32 = 0.84;
 
 /// Where the focused episode's row ends at the lowest.
 const LIST_FOOT: f32 = VIEW_H - 40.0;
@@ -155,6 +170,11 @@ fn screen(
         ..Layer::new()
     };
     let scroll = view.show_list.value;
+    // an episode's row aside for its options, or on its way: in layers of its own, its
+    // options' under it
+    let t = view.aside.value.clamp(0.0, 1.0);
+    let aside = view.aside_shown.as_ref().filter(|_| t > 0.0);
+    let mut moved: Vec<Layer> = Vec::new();
     let mut focused = None;
     for (i, item) in v.episodes().iter().enumerate() {
         let y = LIST_TOP + i as f32 * PITCH - scroll;
@@ -162,19 +182,38 @@ fn screen(
             continue;
         }
         let f = view.tile((EPISODES, v.season, i));
+        if let Some((_, m)) = aside.filter(|(id, _)| *id == item.id) {
+            let own = || Layer {
+                alpha: a,
+                fade: Some(FADE),
+                ..Layer::new()
+            };
+            let (w, options) = options_behind(own(), fonts, m, y, t);
+            let mut row = own();
+            // the options have the focus: its row's light goes over to them
+            let x = (w + ASIDE_GAP) * t;
+            episode(&mut row, fonts, art, item, (x, y), f * (1.0 - t));
+            mark(&mut row, fonts, y, f * (1.0 - 2.5 * t).max(0.0));
+            moved.extend([options, row]);
+            continue;
+        }
         if i == v.focus && !v.chooser && !v.bubble && !v.more {
             focused = Some((i, y, f));
             continue;
         }
-        episode(&mut list, fonts, art, item, y, f);
+        episode(&mut list, fonts, art, item, (0.0, y), f);
+        mark(&mut list, fonts, y, f);
     }
     if let Some((i, y, f)) = focused
         && let Some(item) = v.episodes().get(i)
     {
-        episode(&mut list, fonts, art, item, y, f);
+        episode(&mut list, fonts, art, item, (0.0, y), f);
+        mark(&mut list, fonts, y, f);
     }
     // the list's bar, beside it
+    // (gone while a row is aside: it goes out of the frame there)
     let e = extent(v.episodes().len());
+    let (shapes, glyphs) = (seasons.shapes.len(), seasons.glyphs.len());
     bar(
         &mut seasons.shapes,
         BAR,
@@ -182,7 +221,10 @@ fn screen(
         scroll,
         view.bar(ListId::Episodes),
     );
-    let mut out = vec![list, options, seasons];
+    dim_since(&mut seasons, shapes, glyphs, 1.0 - t);
+    let mut out = vec![list];
+    out.extend(moved);
+    out.extend([options, seasons]);
     if shown > 0.01 {
         let more_x = VIEW_W - MARGIN - more_w;
         out.push(bubble(
@@ -206,23 +248,126 @@ fn screen(
             ));
         }
     }
-    if let Some(m) = &v.menu {
-        let (w, h) = options_size(fonts, m);
+    if let Some(m) = v.menu.as_ref().filter(|m| m.scope != Scope::Episode) {
+        let (w, _) = options_size(fonts, m);
         let under = BAR_Y + CHOOSER_H * 0.5 + MENU_GAP;
-        let (x, y) = match m.scope {
-            Scope::Series | Scope::Film => (MARGIN, under),
+        let x = match m.scope {
             // under the lens, which stays at the bar's middle
-            Scope::Season => ((bar_x + VIEW_W - MARGIN) * 0.5 - w * 0.5, under),
-            // at the right of the focused episode's row, over its words
-            Scope::Episode => {
-                let row = LIST_TOP + v.focus as f32 * PITCH - scroll - 12.0;
-                let y = (row + (ROW_H - h) * 0.5).clamp(under, VIEW_H - 40.0 - h);
-                (VIEW_W - MARGIN - w, y)
-            }
+            Scope::Season => (bar_x + VIEW_W - MARGIN) * 0.5 - w * 0.5,
+            Scope::Series | Scope::Film | Scope::Episode => MARGIN,
         };
-        out.push(options_menu(fonts, m, x, y, a));
+        out.push(options_menu(fonts, m, x, under, a));
     }
     out
+}
+
+/// The mark that the focused episode (`f`) has options at its left: an arrow and a cog, close
+/// together in the margin beside its row at `y`, over a soft dark haze as the corner's carets
+/// are.
+fn mark(layer: &mut Layer, fonts: &Fonts, y: f32, f: f32) {
+    if f <= 0.01 {
+        return;
+    }
+    let cy = y - PANEL_UP + ROW_H * 0.5;
+    layer.shapes.push(shadow(
+        [ARROW_X - 6.0, cy - 10.0, COG_X - ARROW_X + 16.0, 20.0],
+        10.0,
+        12.0,
+        0.0,
+        grey(0.0, 0.45 * f),
+    ));
+    for (glyph, x) in [(Icon::CaretLeft, ARROW_X), (Icon::Settings, COG_X)] {
+        icon(
+            layer,
+            fonts,
+            glyph,
+            false,
+            IconSize::Hint,
+            x,
+            cy,
+            grey(1.0, 0.85 * f),
+        );
+    }
+}
+
+/// An episode's options `m`, on `l`, at the left of its row at `y`: a bubble as its row's is,
+/// as high and of the same glass, one line a choice, the focused one on a lens; `t` of the way
+/// forward from behind the row, smaller and dark there. With its width.
+fn options_behind(mut l: Layer, fonts: &Fonts, m: &Options, y: f32, t: f32) -> (f32, Layer) {
+    let words = (m.rows.iter())
+        .map(|c| fonts.measure(Face::Body, m.word(*c)))
+        .fold(0.0, f32::max);
+    let w = MENU_W.max(words + 2.0 * (BAR_PAD + 30.0));
+    let (x, y, h) = (PANEL_X, y - PANEL_UP, ROW_H);
+    let n = m.rows.len().max(1) as f32;
+    // the lines fill the bubble, no higher than a menu's
+    let line = ((h - 2.0 * BAR_PAD) / n).min(64.0);
+    let top = y + (h - line * n) * 0.5;
+    // out of the dark early on, while the row still covers most of it
+    let there = smooth(0.0, 0.6, t);
+    l.alpha *= there;
+    l.shapes.push(shadow(
+        [x, y, w, h],
+        PANEL_R,
+        18.0,
+        6.0,
+        grey(0.0, 0.25 * t),
+    ));
+    l.shapes.push(glass(x, y, w, h, PANEL_R, t, LENS));
+    l.shapes
+        .push(Shape::new(Kind::Fill, x, y, w, h, PANEL_R).color(grey(0.0, DARK + 0.3 * (1.0 - t))));
+    for (i, c) in m.rows.iter().enumerate() {
+        let ly = top + i as f32 * line;
+        if i == m.row {
+            l.shapes.push(
+                glass(
+                    x + BAR_PAD,
+                    ly,
+                    w - 2.0 * BAR_PAD,
+                    line,
+                    line * 0.5,
+                    1.0,
+                    LENS,
+                )
+                .opacity(t),
+            );
+        }
+        let ink = if m.offered(*c) { 1.0 } else { 0.4 };
+        text(
+            &mut l,
+            fonts,
+            Face::Body,
+            m.word(*c),
+            x + BAR_PAD + 30.0,
+            ly + line * 0.5 + 9.0,
+            grey(1.0, ink * (0.4 + 0.6 * t)),
+        );
+    }
+    from_behind(
+        &mut l,
+        (x + w * 0.5, y + h * 0.5),
+        BEHIND + (1.0 - BEHIND) * t,
+    );
+    (w, l)
+}
+
+/// All of `l` at `size` of its own, about the point `at`: farther from the screen's face.
+fn from_behind(l: &mut Layer, at: (f32, f32), size: f32) {
+    if size == 1.0 {
+        return;
+    }
+    let place = |v: f32, c: f32| c + (v - c) * size;
+    for s in &mut l.shapes {
+        (s.x, s.y) = (place(s.x, at.0), place(s.y, at.1));
+        s.w *= size;
+        s.h *= size;
+        s.radius *= size;
+    }
+    for g in &mut l.glyphs {
+        (g.x, g.y) = (place(g.x, at.0), place(g.y, at.1));
+        g.w *= size;
+        g.h *= size;
+    }
 }
 
 /// A bubble's width for its word.
@@ -277,38 +422,38 @@ fn bubble(fonts: &Fonts, word: &str, x: f32, f: f32, a: f32) -> Layer {
     l
 }
 
-/// An episode's row at `y`: on a capsule of brighter glass as far as it is focused (`f`),
-/// its still, its words.
+/// An episode's row at `at`, how far it is aside and its `y`: on a capsule of brighter glass as
+/// far as it is focused (`f`), its still, its words.
 fn episode(
     layer: &mut Layer,
     fonts: &Fonts,
     art: Art,
     item: &tern_api::library::Item,
-    y: f32,
+    (aside, y): (f32, f32),
     f: f32,
 ) {
-    let (x, w) = (MARGIN - 18.0, VIEW_W - 2.0 * MARGIN + 36.0);
-    // a slight dark panel under every episode, for its words
+    let (x, w) = (PANEL_X + aside, PANEL_W);
+    let words_x = (WORDS_X + aside).round();
     if f > 0.01 {
         layer.shapes.push(shadow(
-            [x, y - 12.0, w, ROW_H],
-            44.0,
+            [x, y - PANEL_UP, w, ROW_H],
+            PANEL_R,
             18.0,
             6.0,
             grey(0.0, 0.25 * f),
         ));
         layer
             .shapes
-            .push(glass(x, y - 12.0, w, ROW_H, 44.0, f, LENS).opacity(f));
+            .push(glass(x, y - PANEL_UP, w, ROW_H, PANEL_R, f, LENS).opacity(f));
     }
     // a slight dark panel under every episode, for its words; the focused one's glass
     // stays dark under it too: smoked glass
     layer
         .shapes
-        .push(Shape::new(Kind::Fill, x, y - 12.0, w, ROW_H, 44.0).color(grey(0.0, DARK)));
+        .push(Shape::new(Kind::Fill, x, y - PANEL_UP, w, ROW_H, PANEL_R).color(grey(0.0, DARK)));
     let grow = 1.0 + TILE_GROW * f;
     let sy = y + (ROW_H - 24.0 - STILL_H) * 0.5;
-    let place = plain_ground(layer, item, [MARGIN, sy, STILL_W, STILL_H], f);
+    let place = plain_ground(layer, item, [MARGIN + aside, sy, STILL_W, STILL_H], f);
     let inner = place.0;
     let still = item.artwork.as_deref().and_then(|w| w.still.or(w.backdrop));
     if let Some(id) = still {
@@ -322,7 +467,7 @@ fn episode(
         fonts,
         Face::Heading,
         &heading,
-        WORDS_X,
+        words_x,
         y + 30.0,
         WHITE,
     );
@@ -334,7 +479,7 @@ fn episode(
             fonts,
             Face::Small,
             &facts,
-            WORDS_X,
+            words_x,
             y + 64.0,
             grey(1.0, 0.70),
         );
@@ -354,7 +499,7 @@ fn episode(
             fonts,
             Face::Small,
             l,
-            WORDS_X,
+            words_x,
             y + 100.0 + n as f32 * 28.0,
             grey(1.0, 0.62),
         );

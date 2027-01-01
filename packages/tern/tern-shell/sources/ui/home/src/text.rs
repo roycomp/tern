@@ -121,11 +121,13 @@ pub enum Icon {
     CaretUp,
     /// caret-down: more below
     CaretDown,
+    /// caret-left: an episode's options lie that way (`layout::show`)
+    CaretLeft,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 10] = [
+    pub const ALL: [Icon; 11] = [
         Icon::Search,
         Icon::Movies,
         Icon::Tv,
@@ -136,6 +138,7 @@ impl Icon {
         Icon::Pause,
         Icon::CaretUp,
         Icon::CaretDown,
+        Icon::CaretLeft,
     ];
 
     /// Its place in the baked file: the regular weight from U+E000, the fill from U+E100.
@@ -151,6 +154,7 @@ impl Icon {
             Icon::Pause => 7,
             Icon::CaretUp => 8,
             Icon::CaretDown => 9,
+            Icon::CaretLeft => 10,
         };
         char::from_u32(if fill { 0xe100 } else { 0xe000 } + n).unwrap_or(REPLACEMENT)
     }
@@ -167,14 +171,17 @@ pub enum IconSize {
     Grown,
     /// The playback pill's: 34.
     Pill,
+    /// A hint's, beside what it is about: 24.
+    Hint,
 }
 
 impl IconSize {
-    pub const ALL: [IconSize; 4] = [
+    pub const ALL: [IconSize; 5] = [
         IconSize::Bar,
         IconSize::Button,
         IconSize::Grown,
         IconSize::Pill,
+        IconSize::Hint,
     ];
 
     pub fn px(self) -> f32 {
@@ -183,6 +190,7 @@ impl IconSize {
             IconSize::Button => 26.0,
             IconSize::Grown => 26.0 * (1.0 + BUTTON_GROW),
             IconSize::Pill => 34.0,
+            IconSize::Hint => 24.0,
         }
     }
 
@@ -194,6 +202,7 @@ impl IconSize {
                 IconSize::Button => 1,
                 IconSize::Grown => 2,
                 IconSize::Pill => 3,
+                IconSize::Hint => 4,
             }
     }
 }

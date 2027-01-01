@@ -193,7 +193,7 @@ impl Group {
         match code.round() as i32 {
             0 => Group::Glass,
             1 | 2 | 4 => Group::Flat,
-            6 => Group::Rating,
+            6 | 7 => Group::Rating,
             _ => Group::Picture,
         }
     }
@@ -238,7 +238,7 @@ pub fn group_fs(group: Group, transfer: i32) -> Option<String> {
     if fs.matches(RATING).count() != 1 || fs.matches(PICTURE).count() != 1 {
         return None;
     }
-    for kind in [0, 1, 2, 3, 4, 6] {
+    for kind in [0, 1, 2, 3, 4, 6, 7] {
         if !group.keeps(kind) {
             fs = fs.replace(&format!("kind == {kind}"), "false");
         }
@@ -642,6 +642,16 @@ void main() {
         // a rating's icon (above), in the square inside the quad
         vec2 q = p / (0.5 * min(size.x, size.y));
         c = rating_icon(int(a + 0.5), q, b > 0.5) * v_color;
+    } else if (kind == 7) {
+        // a circle filled clockwise from its top as far as `a`, its ends round
+        float line = 0.5 * v_params.x;
+        float mid = 0.5 * min(size.x, size.y) - line;
+        float whole = abs(length(p) - mid) - line;
+        float turn = fract(atan(p.x, -p.y) / 6.2831853 + 1.0);
+        vec2 end = mid * vec2(sin(a * 6.2831853), -cos(a * 6.2831853));
+        float ends = min(length(p - vec2(0.0, -mid)), length(p - end)) - line;
+        float done = a >= 1.0 || turn <= a ? whole : ends;
+        c = v_color * max(0.25 * cover(whole), cover(done));
     } else {
         // a picture (premultiplied, as the core decodes it), clipped by the same outline as
         // the rest, darkened toward its foot (a) and its left (b) for words over it
@@ -898,6 +908,7 @@ mod tests {
             crate::scene::Kind::Progress,
             crate::scene::Kind::Picture,
             crate::scene::Kind::Rating,
+            crate::scene::Kind::Ring,
         ] {
             let g = Group::of(k.code());
             assert_eq!(Group::ALL.iter().filter(|x| **x == g).count(), 1);
@@ -917,6 +928,7 @@ mod tests {
             "kind == 3",
             "kind == 4",
             "kind == 6",
+            "kind == 7",
         ] {
             assert!(shape_fs.contains(k), "{k}");
         }

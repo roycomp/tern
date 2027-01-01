@@ -138,6 +138,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | SD card backup image, shrink, LibreELEC resize | `journal.md:4150` 2027-01-01 — Shrunk image of a LibreELEC SD card | | |
 | Setup page: answers at its section, the Tern helper's buttons; a source added never mounted (path units) | `journal.md:4160` 2027-01-01 — The setup page answers where it was asked | 0014, 0016, 0017 | |
 | A source in the list with nothing mounted: "Not connected yet", tried again after a change | `journal.md:4184` 2027-01-01 — A source not set up yet says so | 0014 | |
+| Episode options as a bubble behind the row; the clock bar's circles for scans and downloads | `journal.md:4198` 2027-01-01 — An episode's options come from behind its row | | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

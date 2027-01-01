@@ -22,7 +22,7 @@
 use std::process::ExitCode;
 
 /// The icons, in the order of `src/text.rs`'s `Icon`: Phosphor's names.
-const ICONS: [&str; 10] = [
+const ICONS: [&str; 11] = [
     "magnifying-glass",
     "film-slate",
     "television-simple",
@@ -33,6 +33,7 @@ const ICONS: [&str; 10] = [
     "pause",
     "caret-up",
     "caret-down",
+    "caret-left",
 ];
 
 const REGULAR_AT: u32 = 0xe000;

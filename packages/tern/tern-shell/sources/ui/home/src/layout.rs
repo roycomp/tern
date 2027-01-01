@@ -21,6 +21,7 @@ use tern_api::plane::Transfer;
 
 use tern_api::library::{self as lib, Kind as Shelf, PictureId};
 
+use crate::busy::Ring;
 use crate::home::{
     COLLECTION, Content, ExploreAt, Focus, HeroButton, Home, Item, LEAD_WINDOW, Overlay, PowerItem,
     ROWS, ShelfState, Tab,
@@ -681,6 +682,47 @@ pub fn bar_items(fonts: &Fonts, view: &View) -> [(f32, f32); 6] {
     out
 }
 
+/// The clock bar's circles (`crate::busy`): their size, their line's width, and the room from
+/// one to the next and to the time.
+const RING: f32 = 24.0;
+const RING_LINE: f32 = 3.5;
+const RING_GAP: f32 = 12.0;
+
+/// The room the clock bar makes for its circles now.
+fn rings_room(view: &View) -> f32 {
+    (view.busy.iter())
+        .map(|s| (RING + RING_GAP) * s.value.clamp(0.0, 1.0))
+        .sum()
+}
+
+/// The clock bar's circles, from the time at `x` to the left, on the bar's line: each comes up
+/// from nothing as the bar opens for it.
+fn rings(layer: &mut Layer, view: &View, x: f32) {
+    let mut right = x - RING_GAP;
+    let cy = BAR_TOP + BAR_PAD + ITEM * 0.5;
+    for r in Ring::ALL {
+        let there = view.busy[r.index()].value.clamp(0.0, 1.0);
+        if there <= 0.01 {
+            continue;
+        }
+        let size = RING * (0.5 + 0.5 * there);
+        let cx = right - RING * 0.5 * there;
+        layer.shapes.push(
+            Shape::new(
+                Kind::Ring,
+                cx - size * 0.5,
+                cy - size * 0.5,
+                size,
+                size,
+                RING_LINE * size / RING,
+            )
+            .params(view.busy_done[r.index()].value.clamp(0.0, 1.0), 0.0)
+            .color(grey(1.0, 0.85 * there)),
+        );
+        right -= (RING + RING_GAP) * there;
+    }
+}
+
 fn bar(layer: &mut Layer, fonts: &Fonts, view: &View, wall: Option<u32>) {
     let time = wall.map(crate::clock::hh_mm);
     let items = bar_items(fonts, view);
@@ -705,6 +747,12 @@ fn bar(layer: &mut Layer, fonts: &Fonts, view: &View, wall: Option<u32>) {
             x0 -= w + 30.0;
             (t, x0 + 26.0)
         });
+        // the scan's and the downloads' circles before it, the glass opening for them
+        let circles = right.then(|| {
+            let at = clock.map_or(x0 + 26.0, |(_, tx)| tx);
+            x0 -= rings_room(view);
+            at
+        });
         layer.shapes.push(shadow(
             [x0, BAR_TOP, x1 - x0, h],
             h * 0.5 * R_PILL,
@@ -725,6 +773,9 @@ fn bar(layer: &mut Layer, fonts: &Fonts, view: &View, wall: Option<u32>) {
                 BAR_TOP + h * 0.5 + 9.0,
                 grey(1.0, 0.9),
             );
+        }
+        if let Some(at) = circles {
+            rings(layer, view, at);
         }
     }
     for item in Item::ALL {
@@ -2884,7 +2935,7 @@ const NOTICE_GAP: f32 = 26.0;
 
 /// Where the arrival notice is (`[x, y, w, h]`) for words `w` wide: in the bars' band, its
 /// right end [`NOTICE_GAP`] left of the clock bar at its widest (Settings' or Power's word
-/// open, any time of day), centred on the bars' line, so it never moves as the bars open
+/// open, any time of day, both circles there), centred on the bars' line, so it never moves as the bars open
 /// and close; over the video (no bars there) at the top right, under the line the player's
 /// messages take. It never moves while it shows: it only fades.
 pub fn notice_rect(fonts: &Fonts, words_w: f32, over_video: bool) -> [f32; 4] {
@@ -2909,7 +2960,8 @@ pub fn notice_rect(fonts: &Fonts, words_w: f32, over_video: bool) -> [f32; 4] {
         .into_iter()
         .fold(0.0, f32::max)
         + 30.0;
-    let left = VIEW_W - MARGIN - 2.0 * BAR_PAD - widest - clock;
+    let circles = Ring::ALL.len() as f32 * (RING + RING_GAP);
+    let left = VIEW_W - MARGIN - 2.0 * BAR_PAD - widest - clock - circles;
     let h = ITEM + 2.0 * BAR_PAD;
     [
         left - NOTICE_GAP - w,

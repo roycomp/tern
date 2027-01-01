@@ -690,14 +690,16 @@ impl Front {
                 return;
             }
             Update::Scanning(counts) => {
-                if !self.home.scanning(counts) {
+                if !self.home.scanning(counts, now) {
                     return;
                 }
             }
             Update::Matching(progress) => {
-                // the overlay's only: its words take it at their next making
+                // (the overlay's words take it at their next making)
                 self.matching = Some(progress);
-                return;
+                if !self.home.matching(&progress, now) {
+                    return;
+                }
             }
             Update::Scanned(counts) => {
                 self.say(&format!(

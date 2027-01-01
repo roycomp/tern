@@ -16,11 +16,13 @@ use std::cell::Cell;
 
 use tern_api::library::{ItemId, PictureId};
 
+use crate::busy::Ring;
 use crate::home::{
     COLLECTION, ExploreAt, Focus, HeroButton, Home, Item, Overlay, PAGES, ROWS, Tab,
 };
 use crate::layout;
 use crate::motion::{Spring, speed};
+use crate::options::{Options, Scope};
 use crate::player::{Control, ListKind, Offer};
 use crate::scene::{Layer, Scene, Shade, Shape};
 use crate::scrollbar::ListId;
@@ -687,6 +689,10 @@ pub struct View {
     pub bar_lit: [Spring; 6],
     /// The tab shown, marked in the bar when the focus is elsewhere.
     pub bar_active: [Spring; 6],
+    /// The clock bar's circles (`crate::busy::Ring`): each there (1) or not (0), the bar
+    /// opening for it, and how full it is.
+    pub busy: [Spring; 2],
+    pub busy_done: [Spring; 2],
     /// The hero's Play and Details lit under the focus.
     pub hero: [Spring; 3],
     /// The page's scroll, down.
@@ -725,6 +731,10 @@ pub struct View {
     pub season_focus: Spring,
     /// The series' Options bubble's focus (0 to 1).
     pub bubble_focus: Spring,
+    /// An episode's row aside (1) for its options, which come forward at its left, or in its
+    /// place (0); its options as they were last shown, kept while it slides back.
+    pub aside: Spring,
+    pub aside_shown: Option<(ItemId, Options)>,
     /// A show's Request more bubble: how far it shows, and its focus (0 to 1).
     pub more_shown: Spring,
     pub more_focus: Spring,
@@ -841,6 +851,8 @@ impl View {
             bar_open: springs(speed::WIDEN),
             bar_lit: fades(speed::WIDEN),
             bar_active: fades(speed::FADE),
+            busy: springs(speed::WIDEN),
+            busy_done: springs(speed::HERO_FADE),
             hero: springs(speed::HERO_MOVE),
             page: Spring::pixels(0.0, speed::MOVE),
             peek: Spring::pixels(layout::ROWS_PEEK, speed::HERO_MOVE),
@@ -865,6 +877,8 @@ impl View {
             season_lens: Spring::new(0.0, speed::MOVE),
             season_focus: Spring::fade(0.0, speed::FADE),
             bubble_focus: Spring::new(0.0, speed::FADE),
+            aside: Spring::fraction(0.0, speed::WIDEN),
+            aside_shown: None,
             more_shown: Spring::fade(0.0, speed::FADE),
             more_focus: Spring::new(0.0, speed::FADE),
             hero_now: [None; PAGES],
@@ -930,6 +944,8 @@ impl View {
             .iter_mut()
             .chain(&mut self.bar_lit)
             .chain(&mut self.bar_active)
+            .chain(&mut self.busy)
+            .chain(&mut self.busy_done)
             .chain(&mut self.hero)
             .chain(&mut self.more)
             .chain(self.rows.iter_mut().flatten())
@@ -951,6 +967,7 @@ impl View {
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
+                &mut self.aside,
                 &mut self.more_shown,
                 &mut self.more_focus,
                 &mut self.turn,
@@ -1576,6 +1593,21 @@ impl View {
                 self.season_lens.to(v.season as f32);
                 target(&mut self.season_focus, v.chooser);
                 target(&mut self.bubble_focus, v.bubble);
+                let options = v.menu.as_ref().filter(|m| m.scope == Scope::Episode);
+                let of = options.and_then(|m| Some((v.episodes().get(v.focus)?.id, m.clone())));
+                target(&mut self.aside, of.is_some());
+                if let Some(now) = of {
+                    if self
+                        .aside_shown
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id != now.0)
+                    {
+                        // another's, the last one's still sliding back
+                        self.aside.snap(0.0);
+                        self.aside.to(1.0);
+                    }
+                    self.aside_shown = Some(now);
+                }
                 let more = home.show_more();
                 target(&mut self.more_shown, more);
                 target(&mut self.more_focus, more && v.more);
@@ -1584,12 +1616,45 @@ impl View {
                 self.show_open = false;
                 self.season_focus.to(0.0);
                 self.bubble_focus.to(0.0);
+                self.aside.snap(0.0);
+                self.aside_shown = None;
                 self.more_shown.snap(0.0);
                 self.more_focus.snap(0.0);
             }
         }
         if screen == Screen::Player {
             self.rest_shelves();
+        }
+        self.sync_busy(home, screen);
+    }
+
+    /// The clock bar's circles: moving only where that bar is, so that a scan draws nothing
+    /// over a film or under Settings; elsewhere they are as they stand once it comes back.
+    fn sync_busy(&mut self, home: &Home, screen: Screen) {
+        let bars = match screen {
+            Screen::Tab(tab, _) => tab != Tab::Collection,
+            Screen::Full | Screen::Browser(_) => true,
+            Screen::Down
+            | Screen::Player
+            | Screen::Chooser
+            | Screen::Detail(_)
+            | Screen::ExploreDetail
+            | Screen::Show => false,
+        };
+        let moves = bars && home.overlay.is_none() && home.wizard.is_none();
+        for r in Ring::ALL {
+            let (shown, done) = home.busy.ring(r);
+            let (there, full) = (&mut self.busy[r.index()], &mut self.busy_done[r.index()]);
+            if there.value == 0.0 {
+                // not there: it comes as full as it is, and nothing moves unseen meanwhile
+                full.snap(done);
+            }
+            target(there, shown);
+            full.to(done);
+            if !moves {
+                there.snap(there.target);
+                full.snap(full.target);
+            }
         }
     }
 
@@ -1655,6 +1720,8 @@ impl View {
             .iter_mut()
             .chain(&mut self.bar_lit)
             .chain(&mut self.bar_active)
+            .chain(&mut self.busy)
+            .chain(&mut self.busy_done)
             .chain(&mut self.hero)
             .chain(&mut self.more)
             .chain(self.rows.iter_mut().flatten())
@@ -1676,6 +1743,7 @@ impl View {
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
+                &mut self.aside,
                 &mut self.more_shown,
                 &mut self.more_focus,
                 &mut self.turn,
@@ -1712,6 +1780,8 @@ impl View {
             .iter()
             .chain(&self.bar_lit)
             .chain(&self.bar_active)
+            .chain(&self.busy)
+            .chain(&self.busy_done)
             .chain(&self.hero)
             .chain(&self.more)
             .chain(self.rows.iter().flatten())
@@ -1733,6 +1803,7 @@ impl View {
                 &self.season_lens,
                 &self.season_focus,
                 &self.bubble_focus,
+                &self.aside,
                 &self.more_shown,
                 &self.more_focus,
                 &self.turn,

@@ -751,6 +751,8 @@ pub struct Home {
     all_reversed: [[bool; crate::all::SORTS.len()]; 2],
     /// A scan runs: its counts so far.
     pub scan: Option<ScanCounts>,
+    /// The clock bar's circles: a scan, what TMDB is asked for.
+    pub busy: crate::busy::Busy,
     /// Update library was chosen: its end is said.
     scan_asked: bool,
     /// The last thing asked removed from the library (a film, a show, a season, an
@@ -969,6 +971,7 @@ impl Home {
             all_sort: [Sort::Title; 2],
             all_reversed: [[false; crate::all::SORTS.len()]; 2],
             scan: None,
+            busy: crate::busy::Busy::default(),
             scan_asked: false,
             removing: None,
             play_waits: None,
@@ -1355,16 +1358,25 @@ impl Home {
         self.all.as_ref().or(behind).map(|a| (a.kind, a.sort))
     }
 
-    /// A scan runs: its counts so far; whether they show (on a shelf that waits for it).
-    pub fn scanning(&mut self, counts: ScanCounts) -> bool {
+    /// A scan runs: its counts so far; whether they show (on a shelf that waits for it, or in
+    /// the clock bar).
+    pub fn scanning(&mut self, counts: ScanCounts, now: Duration) -> bool {
         self.scan = Some(counts);
-        self.shown()
+        let ring = self.busy.scanning(&counts, now);
+        ring || self
+            .shown()
             .is_some_and(|c| matches!(c.state(self.scan.as_ref()), ShelfState::Scanning(_)))
+    }
+
+    /// Where matching with TMDB stands; whether what the clock bar shows of it changed.
+    pub fn matching(&mut self, progress: &lib::MatchProgress, now: Duration) -> bool {
+        self.busy.matching(progress, now)
     }
 
     /// A scan has ended: after Update library, its counts said.
     pub fn scanned(&mut self, counts: ScanCounts, now: Duration) {
         self.scan = None;
+        self.busy.scanned(&counts, now);
         if std::mem::take(&mut self.scan_asked) {
             self.toast(&words::scanned(&counts), now);
         }
@@ -2281,6 +2293,10 @@ impl Home {
     /// anything did), and the player's waiting skip and progress are asked for when due.
     pub fn tick(&mut self, now: Duration) -> (bool, Vec<Action>) {
         let mut changed = self.settings.tick(now);
+        if self.busy.deadline().is_some_and(|t| t <= now) {
+            self.busy.step(now);
+            changed = true;
+        }
         let held = self.notices_held();
         changed |= self.notices.tick(now, held);
         if self.toast.as_ref().is_some_and(|t| now >= t.until) {
@@ -2432,6 +2448,7 @@ impl Home {
             told,
             wizard,
             wireguard,
+            self.busy.deadline(),
         ]
         .into_iter()
         .flatten()

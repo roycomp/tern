@@ -144,6 +144,17 @@ Power) is the **clock bar**.
 once, and when the scan ends a message says what it found ("Library updated: 412 videos, 12
 new, 1 missing"). The core's own scans (at start, daily) say nothing.
 
+**Scanning and downloading** (the user, 2027-01-01: "add some little progress circles whenever
+there is some library scan happening and metadata is being downloaded. make it pretty
+nonintrusive"): the clock bar opens to its left for a small circle (24 px, white on a faint
+whole one, filling clockwise) before the time, and closes again after it. Two of them, each
+only while its work goes on: nearest the time what TMDB is asked for (titles matched, pictures
+fetched), left of it a scan of the places (by the files of the last whole scan, the first one
+by its places). Quiet: one shows only once its work has lasted 0.9 s, never goes back, moves by
+twenty-fourths (so a long download draws a frame now and then), and stays full for 0.7 s at the
+end. Nowhere but in that bar, and nothing moves for them under a film or Settings
+(`crate::busy`, `View::sync_busy`). The arrival notice keeps clear of the bar at its widest.
+
 ### The rows, as the user set them (2026-12-15)
 
 This replaces what the two sections below say where they differ; it is not built yet.
@@ -419,8 +430,15 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
     core changing all of its episodes or none (Specials and the episodes known only by
     date are seasons too); the view asks the episodes again when the core says they
     changed;
-  - an episode's (beside its row): mark it watched or unwatched, start from the beginning
+  - an episode's: mark it watched or unwatched, start from the beginning
     (an episode with a resume point, not watched), remove the episode from Tern's library.
+    **Not a menu** (the user, 2027-01-01): a small arrow and a cog, close together in the margin
+    left of the focused episode, say that its options lie that way. Opened, the row slides to
+    the right, partly out of the frame, and a bubble as high as it, of the same glass and
+    corners, comes forward from behind it into its place at the left: from 84 % of its size and
+    dark to its own, a line a choice, the lens on the first. The row's light goes over to it,
+    the scroll bar fades. Left, Right, Back or Menu put all of it back; the focus moving on
+    meanwhile waits for nothing. Motion: one spring (`View::aside`), turned round where it is.
   Removing is Tern-side only, as a film's: the files stay, and the next library update
   finds them again.
 - **Whose options** (2026-12-28): what is asked of the whole series is asked of the show's

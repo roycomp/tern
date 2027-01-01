@@ -246,19 +246,19 @@ fn shape_kind(s: &Shape, plain: bool) -> (&'static str, f64) {
         Kind::Progress => ("progress", 0.0),
         Kind::Picture if plain => ("pic-plain", 0.0),
         Kind::Picture => ("pic-round", 0.0),
-        Kind::Rating => ("rating", 0.0),
+        Kind::Rating | Kind::Ring => ("rating", 0.0),
     }
 }
 
 /// The program a shape would be drawn with, were the shape program split by what the kinds
 /// read: no texture (shadow, fill, progress), a picture or its stand-in art, the glass, a
-/// rating's icon.
+/// rating's icon or a circle of work.
 fn group(kind: Kind) -> &'static str {
     match kind {
         Kind::Shadow | Kind::Fill | Kind::Progress => "flat",
         Kind::Picture | Kind::Art => "picture",
         Kind::Glass => "glass",
-        Kind::Rating => "rating",
+        Kind::Rating | Kind::Ring => "rating",
     }
 }
 
@@ -1084,7 +1084,7 @@ impl Model {
                     && s.pic
                         .is_some_and(|p| self.pics.get(&p.tex).is_some_and(|t| t.2))
             }
-            Kind::Shadow | Kind::Progress | Kind::Rating => false,
+            Kind::Shadow | Kind::Progress | Kind::Rating | Kind::Ring => false,
         };
         if !solid {
             return None;

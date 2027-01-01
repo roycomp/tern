@@ -41,6 +41,9 @@ pub enum Kind {
     /// field in the square quad, crisp at any size: `a` which (`Glyph::code`), `b` 1 for the
     /// all-white look; multiplied by the colour (white: as drawn).
     Rating,
+    /// A circle that fills as work goes on, clockwise from its top, its ends round: the part
+    /// done whole over a faint whole circle; `radius` its line's width, `a` the part (0 to 1).
+    Ring,
 }
 
 impl Kind {
@@ -54,6 +57,7 @@ impl Kind {
             Kind::Progress => 4.0,
             Kind::Picture => 5.0,
             Kind::Rating => 6.0,
+            Kind::Ring => 7.0,
         }
     }
 }
