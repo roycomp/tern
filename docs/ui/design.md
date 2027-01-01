@@ -47,6 +47,16 @@ smoothness and responsiveness come before effects.
   30 %), sets how frosted every piece of glass is: at 100 % fully blurred and tinted, at
   0 % nearly clear (barely blurred, a faint tint) but still glass (the bend, the rim of
   light, the specular).
+- **Dark over a light picture** (the user, 2027-01-01: "bubbles are hard to read on a light
+  or white background. Make them darken whenever whatever is [behind] them is very light"):
+  a piece of glass brings what is behind it down to 45 % light where it is lighter, all of
+  the piece alike, so over white it comes out half as bright as the white; over anything
+  darker it is as it was. Its own shader measures it, at the piece's corners and not for each
+  pixel (24 points of the blurred picture it samples anyway, the lighter ones counting for
+  more), in every frame that is drawn: no timer, nothing read back from the GPU, and it
+  follows a cross-fade and a moving bubble smoothly. `shaders::glass_vs`, the numbers in
+  `lens.rs` (`SHADE_*`); `TERN_SHOT_BACKDROP=white` draws the worst case. Glass over playing
+  video samples nothing and is dark enough as it is.
 - **Control:** the TV remote's direction keys, OK and Back over CEC, or a USB keyboard and
   mouse. No gamepads.
 

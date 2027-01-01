@@ -93,6 +93,49 @@ void main() {
 }
 ";
 
+/// The glass's vertices: the shapes' ([`SHAPE_VS`]), and how much the glass darkens what is
+/// behind it for its white words to read, one number for the whole piece (`v_shade`, 1 where
+/// it leaves it as it is).
+///
+/// It is measured here, at the piece's corners, not for each pixel: a few points spread over
+/// it, read from the blurred picture the glass samples anyway, at the level of detail whose
+/// texels are about as far apart as the points, so nearly all of what is behind counts and
+/// none of what is beside it. So it costs a few dozen reads a piece, asks nothing back from
+/// the GPU, needs no timer, and follows a cross-fade or a moving bubble frame by frame. The
+/// lighter points count for more (a mean of fourth powers): half a white picture behind a
+/// bubble is as hard on its words as a whole one.
+pub fn glass_vs() -> String {
+    const MAIN: &str = "void main() {\n";
+    let measure = "uniform sampler2D u_blur;
+flat out float v_shade;
+float shade_of(vec2 at, vec2 size) {
+    vec2 cell = size / vec2(LENS_SHADE_ACROSS, LENS_SHADE_DOWN);
+    float lod = clamp(log2(max(0.5 * min(cell.x, cell.y) / LENS_TEXEL, 1.0)), 0.0, LENS_LOD_MAX);
+    float sum = 0.0;
+    for (float y = 0.5; y < LENS_SHADE_DOWN; y += 1.0) {
+        for (float x = 0.5; x < LENS_SHADE_ACROSS; x += 1.0) {
+            vec3 c = textureLod(u_blur, (at + cell * vec2(x, y)) / u_view, lod).rgb;
+            float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            sum += l * l * l * l;
+        }
+    }
+    float light = sqrt(sqrt(sum / (LENS_SHADE_ACROSS * LENS_SHADE_DOWN)));
+    return min(1.0, LENS_SHADE_ABOVE / max(light, 1e-3));
+}
+";
+    SHAPE_VS.replace(
+        MAIN,
+        &[
+            crate::lens::glsl().as_str(),
+            measure,
+            MAIN,
+            // glass over video samples nothing (`v_params.w`): it is dark enough as it is
+            "    v_shade = a_params.w > 0.5 ? 1.0 : shade_of(a_pos - a_local * a_size, a_size);\n",
+        ]
+        .concat(),
+    )
+}
+
 /// The shapes' declarations and shared functions, before the lens's constants
 /// (`crate::lens`).
 const SHAPE_FS_HEAD: &str = concat!(
@@ -103,6 +146,7 @@ in vec2 v_size;
 flat in vec4 v_params;
 in vec4 v_color;
 flat in float v_opacity;
+flat in float v_shade;
 in float v_y;
 in vec2 v_uv;
 uniform sampler2D u_blur;
@@ -124,6 +168,10 @@ out vec4 o_color;
 pub fn shape_fs() -> String {
     [SHAPE_FS_HEAD, &crate::lens::glsl(), SHAPE_FS_BODY].concat()
 }
+
+/// The declaration of the glass's darkening ([`glass_vs`]), a constant in the other groups'
+/// programs, whose vertices ([`SHAPE_VS`]) don't give it.
+const SHADE_IN: &str = "flat in float v_shade;\n";
 
 /// The groups of shape kinds, each with a program of its own ([`group_fs`]): by what a kind
 /// reads and how long its part of the shader is.
@@ -201,6 +249,10 @@ pub fn group_fs(group: Group, transfer: i32) -> Option<String> {
             "    } else if (false) {\n        // a picture (premultiplied",
         );
     }
+    if group != Group::Glass {
+        // only the glass's vertices measure it (`glass_vs`)
+        fs = fs.replace(SHADE_IN, "const float v_shade = 1.0;\n");
+    }
     Some(with_transfer(&fs, transfer))
 }
 
@@ -230,7 +282,7 @@ pub fn glass_inside_fs(transfer: i32) -> String {
     vec2 lim = max(size * 0.5 - vec2(LENS_INSET), vec2(0.0));
     vec2 q = p * (1.0 - LENS_MAGNIFY);
     vec2 o = gl_FragCoord.xy - p * scale;
-    vec3 col = textureLod(u_blur, (o + clamp(q, -lim, lim) * scale) / u_fb, 0.0).rgb;
+    vec3 col = textureLod(u_blur, (o + clamp(q, -lim, lim) * scale) / u_fb, 0.0).rgb * v_shade;
     col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col,
         1.0 + LENS_SATURATE * fr), vec3(0.0));
     col = mix(col, v_color.rgb, v_color.a * mix(0.15, 1.0, fr));
@@ -545,6 +597,8 @@ void main() {
             } else {
                 col = textureLod(u_blur, (o + clamp(q, -lim, lim) * scale) / u_fb, 0.0).rgb;
             }
+            // darkened where it is too light for white words (`glass_vs`), all of it alike
+            col *= v_shade;
             // the material: what shows through a little more vivid, as frosted as the glass;
             // the bevel gathers its light (more vivid, brighter, less tinted), so what it
             // bends in keeps its colour while the flat is frosted
@@ -785,10 +839,17 @@ mod tests {
     fn the_shaders_are_glsl_es_3_and_write_their_output() {
         let ground_vs = ground_vs();
         assert!(ground_vs.contains("vec2(0.00100000, 0.00303030)"));
-        for vs in [SHAPE_VS, TEXT_VS, ground_vs.as_str()] {
+        let glass_vs = glass_vs();
+        for vs in [SHAPE_VS, TEXT_VS, ground_vs.as_str(), glass_vs.as_str()] {
             assert!(vs.starts_with("#version 300 es\n"));
             assert!(vs.contains("gl_Position ="));
+            assert_eq!(vs.matches('{').count(), vs.matches('}').count());
         }
+        // the glass's vertices are the shapes' and its darkening, which only its programs take
+        assert!(glass_vs.contains("v_shade = a_params.w > 0.5 ? 1.0 :"));
+        assert!(glass_vs.contains(&format!("flat out{}", &SHADE_IN["flat in".len()..])));
+        assert!(!SHAPE_VS.contains("v_shade"));
+        assert!(glass_inside_fs(0).contains(SHADE_IN));
         assert!(UP_FS.contains("u_weight") && UP_FS.contains("o_color ="));
         let shape_fs = shape_fs();
         assert!(shape_fs.contains("uniform float u_frost;"));
@@ -811,6 +872,8 @@ mod tests {
         for g in Group::ALL {
             let fs = group_fs(g, 1).expect("the places to edit");
             assert!(fs.contains("const int u_transfer = 1;") && !fs.contains("uniform int"));
+            assert_eq!(fs.contains(SHADE_IN), g == Group::Glass);
+            assert!(fs.contains(" float v_shade"), "{g:?}");
             assert_eq!(fs.matches('{').count(), fs.matches('}').count());
             // its own kinds' branches kept, the others' gone
             let kept: Vec<i32> = [0, 1, 2, 3, 4, 6]

@@ -77,6 +77,16 @@ pub const RIM_GAIN: f32 = 0.15;
 pub const RIM_CLEAR: f32 = 0.7;
 /// The steepest slope the arithmetic takes (the edge's own is a right angle).
 pub const SLOPE_MAX: f32 = 40.0;
+/// How light (0 to 1, as the screen shows it) what lies behind a piece of glass may be before
+/// the glass darkens it, all over and evenly, for its white words to read: lighter than this it
+/// is brought down to this, and a darker picture is left as it is. The material lays a little
+/// light of its own over it, so over white the glass comes out half as bright as the white
+/// (the user's 50 %, 2027-01-01): white words then stand at about 4 to 1 on it at rest, and
+/// over 3 to 1 with the focus.
+pub const SHADE_ABOVE: f32 = 0.45;
+/// The points it is measured at, across and down the glass (`shaders::glass_vs`).
+pub const SHADE_ACROSS: f32 = 6.0;
+pub const SHADE_DOWN: f32 = 4.0;
 
 /// The bevel's width for a shape `w` by `h` pixels.
 pub fn bevel(w: f32, h: f32) -> f32 {
@@ -144,6 +154,9 @@ pub fn glsl() -> String {
         c("LENS_RIM_GAIN", RIM_GAIN),
         c("LENS_RIM_CLEAR", RIM_CLEAR),
         c("LENS_SLOPE_MAX", SLOPE_MAX),
+        c("LENS_SHADE_ABOVE", SHADE_ABOVE),
+        c("LENS_SHADE_ACROSS", SHADE_ACROSS),
+        c("LENS_SHADE_DOWN", SHADE_DOWN),
     ]
     .concat()
 }

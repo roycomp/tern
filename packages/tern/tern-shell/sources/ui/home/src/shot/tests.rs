@@ -212,3 +212,120 @@ fn the_rating_icons_draw_their_colours_and_white_in_black_and_white() {
     assert!(dark(at(4, true, 0.0, 0.05)));
     assert!(dark(at(0, true, 0.98, -0.98)));
 }
+
+/// A capsule and a panel of Home's glass over `left` and `right`, greys of half the frame
+/// each, which meet in the middle of both.
+fn glass_over(left: f32, right: f32, focus: f32, frost: f32) -> Scene {
+    let mut ground = Layer::new();
+    for (x, v) in [(0.0, left), (VIEW_W * 0.5, right)] {
+        ground
+            .shapes
+            .push(Shape::new(Kind::Fill, x, 0.0, VIEW_W * 0.5, VIEW_H, 0.0).color(grey(v, 1.0)));
+    }
+    let mut top = Layer::new();
+    for (w, h, y, r) in [(440.0, 72.0, 100.0, 36.0), (1400.0, 600.0, 300.0, 40.0)] {
+        top.shapes.push(
+            Shape::new(Kind::Glass, (VIEW_W - w) * 0.5, y, w, h, r)
+                .params(focus, 0.0)
+                .color([0.86, 0.91, 1.0, 0.10]),
+        );
+    }
+    let mut s = nothing_at(frost);
+    s.layers = vec![ground, top];
+    s
+}
+
+/// A scene with nothing in it, at a frost.
+fn nothing_at(frost: f32) -> Scene {
+    Scene {
+        backdrop: Backdrop::Background,
+        background: Vec::new(),
+        shade: crate::scene::Shade::NONE,
+        layers: Vec::new(),
+        transfer: Transfer::Sdr,
+        frost,
+        blur: true,
+        turn: None,
+    }
+}
+
+#[test]
+fn glass_over_a_light_picture_darkens_for_its_words_and_over_a_dark_one_does_not() {
+    let Ok(fonts) = Fonts::load() else {
+        panic!("the baked fonts load");
+    };
+    let mut r = renderer(&fonts);
+    // the capsule's flat and the panel's, left and right of the middle
+    let (pill, panel) = (136.0, 600.0);
+    let (l, rt) = (VIEW_W * 0.5 - 120.0, VIEW_W * 0.5 + 120.0);
+    for frost in [0.0, 0.3, 1.0] {
+        for focus in [0.0, 1.0] {
+            let mut at = |left: f32, right: f32, x: f32, y: f32| {
+                drawn(&mut r, &glass_over(left, right, focus, frost)).map(|f| luma(f.px(x, y)))
+            };
+            for y in [pill, panel] {
+                let what = format!("frost {frost}, focus {focus}, at {y}");
+                let Some(white) = at(1.0, 1.0, l, y) else {
+                    return;
+                };
+                // white comes out about half as bright, a little more with the focus
+                assert!((0.42..0.66).contains(&white), "{what}: over white {white}");
+                // a little light and very light come out alike: no step where it sets in
+                let light = at(0.7, 0.7, l, y).unwrap_or(0.0);
+                assert!((light - white).abs() < 0.02, "{what}: {light} {white}");
+                // a dark picture is left as it is: the glass only lays its light over it
+                for v in [0.0, 0.2, 0.4] {
+                    let dark = at(v, v, l, y).unwrap_or(0.0);
+                    assert!(dark >= v - 0.01, "{what}: over {v}, {dark}");
+                }
+                // half of it over white is darkened nearly as all of it is, and both halves
+                // alike: one shade for the whole piece
+                let (a, b) = (at(1.0, 0.0, l, y), at(0.0, 1.0, rt, y));
+                let (a, b) = (a.unwrap_or(1.0), b.unwrap_or(1.0));
+                assert!(
+                    a < white + 0.16,
+                    "{what}: half white {a}, all white {white}"
+                );
+                assert!((a - b).abs() < 0.02, "{what}: {a} {b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_glass_s_shade_is_even_and_what_lies_beside_it_does_not_count() {
+    let Ok(fonts) = Fonts::load() else {
+        panic!("the baked fonts load");
+    };
+    let mut r = renderer(&fonts);
+    let over = |beside: f32| {
+        let mut s = glass_over(1.0, 1.0, 0.0, 0.3);
+        // all but the capsule's own place is `beside`
+        let (x, y, w, h) = ((VIEW_W - 440.0) * 0.5, 100.0, 440.0, 72.0);
+        s.layers[1].shapes.truncate(1);
+        for q in [
+            [0.0, 0.0, VIEW_W, y],
+            [0.0, y + h, VIEW_W, VIEW_H - y - h],
+            [0.0, y, x, h],
+            [x + w, y, x, h],
+        ] {
+            s.layers[0]
+                .shapes
+                .push(Shape::new(Kind::Fill, q[0], q[1], q[2], q[3], 0.0).color(grey(beside, 1.0)));
+        }
+        s
+    };
+    let (Some(a), Some(b)) = (drawn(&mut r, &over(1.0)), drawn(&mut r, &over(0.0))) else {
+        return;
+    };
+    let mid = VIEW_W * 0.5;
+    let (c, d) = (luma(a.px(mid, 136.0)), luma(b.px(mid, 136.0)));
+    assert!((c - d).abs() < 0.05, "beside it white {c}, black {d}");
+    // along the capsule's middle, and on both of its triangles: one shade
+    for x in [-120.0, -60.0, 60.0, 120.0] {
+        for dy in [-6.0, 6.0] {
+            let at = luma(a.px(mid + x, 136.0 + dy));
+            assert!((at - c).abs() < 0.02, "{x} {dy}: {at} {c}");
+        }
+    }
+}

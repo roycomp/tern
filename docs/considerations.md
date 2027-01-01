@@ -390,3 +390,7 @@ TMDB allows. Drop those without a group that has a file, after a while?
   again from Settings; a collection whose last film goes while it is open shows its films until Back; `look_for_a_sleep`
   reads the kernel's suspend counts at each pass of the loop while a sleep is awaited; the shares' `server string` still
   names LibreELEC; the agents' files still ask for an API change as a commit of its own (`docs/README.md`: one a round).
+- **A start that a bad read can't spoil** (2026-12-31, offered to the user, not answered): LibreELEC's `toram` copies `SYSTEM` into
+  memory in the initramfs, without a check; Tern would check the copy against `SYSTEM.md5` and copy again (about 120 MB, 1.5 s to
+  read). It also takes `SYSTEM`'s reads away from the others at a start, where the card's reads were mixed up. `/storage`'s
+  own reads stay exposed. To tell card and kernel apart: a card of another make, or a slower bus mode.

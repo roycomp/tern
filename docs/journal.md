@@ -4068,3 +4068,34 @@ blocked, shares, Sonarr and Radarr reachable; `SYSTEM` in memory matches the bui
   `tern-media/src/formats.rs`. Tern never played discs, music or pictures. Every sound inside a video stays, and single
   `.m2ts` and `.vob` files.
 - Checks: every crate's tests, clippy, target-check. Not on a box yet.
+
+- `7aee63c` on the box at the user's word: gate 17 of 17, `tern-shell` up, the settings' names the same, both skip settings at
+  their defaults, marks and the library's integrity right, no share without the login. The card gave wrong data for one block
+  of `SYSTEM` 13 s into the start and stalled 23 s later (the file read past the cache is the one built): WireGuard's
+  interface couldn't be added ("internal"), so no internet, and nothing past the VPN. The second start of this kind.
+- The box slept again before it, 44 minutes, and woke with the TV.
+- The user restarted it (19:48): WireGuard connected, nothing past it, the library's integrity and marks right. Tern restarted
+  itself once (the UI held 10 s by a stall of the card), and ext4 counted errors for one folder of the kept pictures (`2e`).
+- **What the bad data is:** the folder's block is whole on the card (read with O_DIRECT); the page in memory held, all 4 KB of
+  it, a page of `/flash/SYSTEM` (offset 111,050,752) instead. So a read was answered with another read's data, about 12 s into
+  the start, with no CRC error counted (`err_stats`: 6 command and 1 data timeouts, 2 requests timed out). The card, or the
+  kernel's way of going on after a timeout: not told apart. The two starts spoiled before fit it (the file on the card whole).
+
+## 2027-01-01 — Bubbles darken over a light picture
+
+- Asked: bubbles hard to read on white; sample behind each about once a second and lay a 50 %
+  shadow, or something cheaper. Done cheaper: the glass's vertex shader (`shaders::glass_vs`)
+  reads 24 points of the blurred picture the glass samples anyway and gives the whole piece one
+  number; both glass programs multiply what is behind by it. No timer, no read-back, right in
+  every frame drawn. `lens::SHADE_ABOVE` 0.45: with the material's own light, white comes out
+  at half.
+- White words' contrast over white, before and after: clock 1.0 to 4.0, the bar 1.4 to 3.8, the
+  focused tab 1.1 to 3.2. Made-up dark and middling scenes: Settings and the top bar not a
+  pixel different; a bar's lens over a light spot by 14 of 255 at most.
+- Cost by Mesa's V3D 7.1 compiler (the shim of 2026-12-20, `tool/dump-shade.rs`): the glass's
+  fragments 379 to 382 instructions, the flat inside's 88 to 92; its vertices 50 to 272, six a
+  piece. All programs of the three curves link. GPU time on the box not measured.
+- `audit::compare` (a pane in parts against whole): 372 pixels of 3697 frames differ, each by 1
+  of 255. Tests: two new pixel tests (they fail with the shade off), tern-home-ui 757, clippy,
+  fmt and target-check clean.
+- `TERN_SHOT_BACKDROP=white` for `shot`.

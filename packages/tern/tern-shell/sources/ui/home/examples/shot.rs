@@ -40,7 +40,7 @@
 //! makes the player's stand-in picture dark all over, `=light` light (its left half is light
 //! otherwise); `TERN_SHOT_BACKDROP=bright` makes every backdrop a bright and busy one (a pale
 //! sky over a town in full sun), `=plain` one flat light grey, to judge the shade behind a
-//! hero's words by.
+//! hero's words by, `=white` plain white, to judge how the glass's words read by.
 //!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default
 //! frost, written to the system's temporary folder as `tern-home-<scene>.png`. The settings
@@ -252,11 +252,13 @@ fn picture(id: PictureId, max_w: u16, max_h: u16) -> Option<Image> {
 /// The backdrop `TERN_SHOT_BACKDROP` asks for, `w` by `h`: "bright", a made-up town in full sun
 /// (a pale sky with clouds over rows of light fronts with dark windows, white awnings and a
 /// striped square before them), as hard on the words over it as a picture gets; "plain", one
-/// light grey, on which an edge or a band of the shade would show. None: as it is.
+/// light grey, on which an edge or a band of the shade would show; "white", as light as what
+/// is behind a piece of glass gets. None: as it is.
 fn judged_backdrop(w: usize, h: usize) -> Option<Vec<u8>> {
-    let bright = match std::env::var("TERN_SHOT_BACKDROP").as_deref() {
-        Ok("bright") => true,
-        Ok("plain") => false,
+    let (bright, flat) = match std::env::var("TERN_SHOT_BACKDROP").as_deref() {
+        Ok("bright") => (true, 0.0),
+        Ok("plain") => (false, 206.0),
+        Ok("white") => (false, 255.0),
         Ok(_) | Err(_) => return None,
     };
     let mut px = Vec::with_capacity(w * h * 4);
@@ -270,7 +272,7 @@ fn judged_backdrop(w: usize, h: usize) -> Option<Vec<u8>> {
         for x in 0..w {
             let (u, v) = (x as f32 * 1920.0 / w as f32, y as f32 * 1080.0 / h as f32);
             let c = if !bright {
-                [206.0, 206.0, 206.0]
+                [flat; 3]
             } else {
                 let house = (u / 148.0).floor() as i32;
                 let roof = 380.0 + 150.0 * of(house, 7);

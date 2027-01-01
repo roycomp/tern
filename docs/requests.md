@@ -1235,3 +1235,11 @@ the pi should never send a wake command to the tv. It should only ever listen fo
 discs too?" (answered: discs, all placeholders). "Yes remove all dvd and BluRay disc, as well as all music related settings and
 capabilities and features. Also remove the pictures settings and features. Also implement the skip steps settings. Both the step
 and delay. Steps should be a selectable list like it was in Kodi. Default ±10s."
+
+"yes, build from main and update the pi" (2026-12-31, of `7aee63c`).
+
+"I just rebooted it" (2026-12-31, after the card spoiled the start of `7aee63c`).
+
+## 2027-01-01 — Bubbles that darken over a light picture
+
+"bubbles are hard to read on a light or white background. Make them darken whenever whatever is being them is very light. Can we do this cheaply and dynamically? Like just sampling a rectangle of area behind each bubble like once every second and applying a 50% shadow. If there's a more performant method then feel free to use that instead"

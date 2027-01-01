@@ -310,7 +310,10 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
             let name = format!("{curve} {g:?}").to_lowercase();
             let fs = shaders::group_fs(*g, transfer)
                 .ok_or("the shape shader's text has changed under its groups")?;
-            let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_blur", "u_pic"])?;
+            // the glass's vertices measure how light what is behind it is
+            let glass = (*g == Group::Glass).then(shaders::glass_vs);
+            let vs = glass.as_deref().unwrap_or(shaders::SHAPE_VS);
+            let p = Prog::build(gl, &name, vs, &fs, &["u_blur", "u_pic"])?;
             Ok((p, name))
         }
         None if i == Group::ALL.len() => {
@@ -334,7 +337,7 @@ fn curve_prog(gl: &Rc<Gl>, t: usize, i: usize) -> Result<(Prog, String), String>
         None if i == INSIDE => {
             let name = format!("{curve} glass inside").to_lowercase();
             let fs = shaders::glass_inside_fs(transfer);
-            let p = Prog::build(gl, &name, shaders::SHAPE_VS, &fs, &["u_blur", "u_pic"])?;
+            let p = Prog::build(gl, &name, &shaders::glass_vs(), &fs, &["u_blur", "u_pic"])?;
             // the normal's z, given at run time so that the compiler can't fold the
             // light's `normalize` the glass's own program computes (`glass_inside_fs`)
             p.program.bind();
