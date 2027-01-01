@@ -7,7 +7,8 @@
 //! goes on, by the counts the core's events give ([`ScanCounts`], [`MatchProgress`]).
 //!
 //! Kept quiet: a piece of work shows only once it has lasted [`AFTER`] (most scans find nothing
-//! new within a second); its circle never goes back; it moves by whole [`STEPS`], so a long
+//! new within a second); its circle never goes back, but for the artwork's reset, which starts
+//! the downloads over ([`Busy::over`]); it moves by whole [`STEPS`], so a long
 //! download draws a frame now and then, not without end; done, it stays full for [`LINGER`]
 //! and goes.
 
@@ -163,6 +164,13 @@ impl Busy {
         work.at((self.fetched as f64 / all) as f32, now)
     }
 
+    /// The artwork was reset: all of it is fetched again, from nothing.
+    pub fn over(&mut self) {
+        self.left = 0;
+        self.fetched = 0;
+        self.work[Ring::Fetch.index()].done = 0.0;
+    }
+
     /// The time has come to `now`.
     pub fn step(&mut self, now: Duration) {
         for w in &mut self.work {
@@ -210,6 +218,7 @@ mod tests {
             },
             shows: MatchCounts::default(),
             pictures: 0,
+            picture_bytes: 0,
             pictures_to_fetch: pictures,
         }
     }
@@ -288,5 +297,23 @@ mod tests {
         b.step(ms(5000) + AFTER);
         assert!(b.matching(&fetch(Done, 0, 5), ms(7000)));
         assert_eq!(b.ring(Ring::Fetch), (true, 1.0));
+    }
+
+    #[test]
+    fn an_artwork_reset_starts_the_downloads_circle_over() {
+        let mut b = Busy::default();
+        b.matching(&fetch(MatchActivity::Running, 0, 400), ms(0));
+        b.step(AFTER);
+        b.matching(&fetch(MatchActivity::Running, 0, 100), ms(1000));
+        assert_eq!(b.ring(Ring::Fetch), (true, 0.75));
+        // more to fetch never takes it back, the reset does
+        b.matching(&fetch(MatchActivity::Running, 200, 100), ms(1100));
+        assert_eq!(b.ring(Ring::Fetch), (true, 0.75));
+        b.over();
+        assert_eq!(b.ring(Ring::Fetch), (true, 0.0));
+        b.matching(&fetch(MatchActivity::Running, 200, 0), ms(1200));
+        assert_eq!(b.ring(Ring::Fetch), (true, 0.0));
+        b.matching(&fetch(MatchActivity::Running, 100, 0), ms(1300));
+        assert_eq!(b.ring(Ring::Fetch), (true, 0.5));
     }
 }

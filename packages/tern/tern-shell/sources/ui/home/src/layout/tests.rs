@@ -4071,3 +4071,57 @@ fn the_database_s_check_and_repair_are_said_whole() {
         assert_eq!(f.fit(Face::Body, &said, TOAST_WORDS), said);
     }
 }
+
+/// The picture cache's slider: the yellow as far towards the line as the cache is full, the
+/// line red from nine tenths on, where it stands the size's alone.
+#[test]
+fn the_picture_cache_s_line_turns_red_when_it_is_nearly_full() {
+    use crate::layout::settings_pane::{LEVEL_LINE, LEVEL_RED, LEVEL_W, LEVEL_YELLOW};
+    let f = fonts();
+    let mut h = home(10);
+    h.key(Key::Up, false, NOW);
+    for _ in 0..3 {
+        h.key(Key::Right, false, NOW);
+    }
+    h.key(Key::Select, false, NOW);
+    let rows = |h: &mut Home| {
+        let live = h.frost_now();
+        h.settings.rows(live).iter().position(|r| {
+            r.id == crate::settings::RowId::Setting(crate::settings::CACHE_KEY.into())
+        })
+    };
+    let media = (0..20).find(|s| {
+        h.settings.section = *s;
+        rows(&mut h).is_some()
+    });
+    assert!(media.is_some(), "the row's section");
+    h.settings.pane = crate::settings::Pane::Rows;
+    h.settings.row = rows(&mut h).expect("the row");
+    let given = 2048.0;
+    let mut at = None;
+    for (held, red) in [
+        (0_u64, false),
+        (1024, false),
+        (1843, false),
+        (1844, true),
+        (2048, true),
+    ] {
+        h.settings.cache_used(held << 20);
+        let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+        let track = sliders(&s);
+        let track = track.iter().find(|s| s.w == LEVEL_W).expect("its track");
+        assert_eq!(track.color, LEVEL_YELLOW);
+        let line = s
+            .shapes()
+            .find(|s| s.kind == Kind::Fill && [s.w, s.h] == LEVEL_LINE)
+            .copied()
+            .expect("its line");
+        let place = (line.x + line.w * 0.5 - track.x) / LEVEL_W;
+        assert_eq!(*at.get_or_insert(place), place, "the line stays");
+        assert!(
+            (track.a - place * held as f32 / given).abs() < 1e-3,
+            "{held}"
+        );
+        assert_eq!(line.color == LEVEL_RED, red, "{held} MB");
+    }
+}

@@ -90,6 +90,17 @@ pub const SLIDER_TRACK: f32 = 6.0;
 const SLIDER_KNOB: f32 = 24.0;
 pub const SLIDER_ADJUST_TRACK: f32 = 8.0;
 pub const SLIDER_ADJUST_KNOB: f32 = 32.0;
+/// The picture cache's slider: its track's width and height, the line where its size is (wide,
+/// high), both larger while it is adjusted; its warm yellow, and the line's red once the cache is
+/// full to [`NEARLY_FULL`].
+pub const LEVEL_W: f32 = 420.0;
+pub const LEVEL_TRACK: f32 = 10.0;
+pub const LEVEL_LINE: [f32; 2] = [4.0, 30.0];
+pub const LEVEL_ADJUST_TRACK: f32 = 12.0;
+pub const LEVEL_ADJUST_LINE: [f32; 2] = [6.0, 40.0];
+pub const LEVEL_YELLOW: [f32; 4] = [0.98, 0.76, 0.30, 1.0];
+pub const LEVEL_RED: [f32; 4] = [0.96, 0.27, 0.24, 1.0];
+pub const NEARLY_FULL: f32 = 0.9;
 /// A switch that is on: a calm green.
 const ON: [f32; 4] = [0.20, 0.72, 0.42, 1.0];
 
@@ -883,6 +894,41 @@ fn slider(shapes: &mut Vec<Shape>, done: f32, x: f32, w: f32, cy: f32, a: f32, a
     shapes.push(Shape::new(Kind::Fill, kx, cy - k * 0.5, k, k, k * 0.5).color(ink));
 }
 
+/// The picture cache's slider, its track from `x`: a line `at` the size given, and the yellow
+/// from the left as far towards it as the cache is `full` (past it only while a smaller size
+/// was just given and the core hasn't dropped pictures for it yet).
+fn level(
+    shapes: &mut Vec<Shape>,
+    (at, full): (f32, Option<f32>),
+    x: f32,
+    cy: f32,
+    a: f32,
+    adjusting: bool,
+) {
+    let (th, [lw, lh]) = if adjusting {
+        (LEVEL_ADJUST_TRACK, LEVEL_ADJUST_LINE)
+    } else {
+        (LEVEL_TRACK, LEVEL_LINE)
+    };
+    shapes.push(
+        Shape::new(Kind::Progress, x, cy - th * 0.5, LEVEL_W, th, th * 0.5)
+            .params((at * full.unwrap_or(0.0)).clamp(0.0, 1.0), 0.0)
+            .color(scale(LEVEL_YELLOW, a)),
+    );
+    let line = [x + LEVEL_W * at - lw * 0.5, cy - lh * 0.5, lw, lh];
+    let ink = if full.is_some_and(|f| f >= NEARLY_FULL) {
+        LEVEL_RED
+    } else {
+        grey(1.0, 1.0)
+    };
+    if adjusting {
+        shapes.push(shadow(line, lw * 0.5, 14.0, 0.0, scale(ink, 0.45 * a)));
+    }
+    shapes.push(shadow(line, lw * 0.5, 6.0, 2.0, grey(0.0, 0.35 * a)));
+    let [lx, ly, lw, lh] = line;
+    shapes.push(Shape::new(Kind::Fill, lx, ly, lw, lh, lw * 0.5).color(scale(ink, a)));
+}
+
 /// Where the pane's glass is while it turns in or out (it rises [`RISE`] pixels to its
 /// place): x, y, width, height.
 pub fn area() -> [f32; 4] {
@@ -1269,6 +1315,21 @@ pub fn contents(
                         let tx = right - vw.max(70.0) - 28.0 - tw;
                         slider(&mut controls, done, tx, tw, cy, ink_a, adjusting);
                         right - tx
+                    }
+                    Control::Level { at, full } => {
+                        let adjusting = focused && s.adjust;
+                        let value_a = if adjusting { 1.0 } else { 0.8 };
+                        let mut number = |s: &str, right: f32, a: f32| {
+                            let ink = grey(1.0, a * ink_a);
+                            right_aligned(&mut list, fonts, Face::Label, s, right, base, ink)
+                        };
+                        // (the room of the largest, so the track stays as the sizes change)
+                        let room = fonts.measure(Face::Label, "16384 MB");
+                        number(&r.value, right, value_a);
+                        let tx = right - room - 28.0 - LEVEL_W;
+                        level(&mut controls, (at, full), tx, cy, ink_a, adjusting);
+                        let vw = number(&r.detail, tx - 28.0, 0.8);
+                        right - tx + 28.0 + vw
                     }
                     Control::State(dot) => {
                         let vw = right_aligned(

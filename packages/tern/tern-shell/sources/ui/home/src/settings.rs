@@ -132,6 +132,13 @@ pub enum Control {
     Switch(bool),
     /// A number along its range (0 to 1), with its value in words.
     Slider(f32),
+    /// The picture cache's size: a line `at` its place along the track (0 to 1), with the value
+    /// in words after it, and how `full` the cache is, 1 at the line (none: not known yet), with
+    /// what it holds in words (the row's detail) before it.
+    Level {
+        at: f32,
+        full: Option<f32>,
+    },
     /// The value in words.
     Text,
     /// The value in words; OK opens a list.
@@ -430,6 +437,8 @@ pub struct SettingsView {
     pub sources: SourcesView,
     /// The reset of the artwork, as its row shows it.
     pub reset: Reset,
+    /// The bytes the picture cache holds, as the core last said; none before.
+    pub cached: Option<u64>,
     /// The check and the repair of the library's database, as their row shows them.
     pub store: StoreCheck,
     /// The backups, the one opened, a restore under way (System › Backup).
@@ -484,6 +493,9 @@ pub enum Reset {
     /// The core refused it: why, in words, for the line under the rows.
     Refused(String),
 }
+
+/// The picture cache's size, whose row says how full it is too ([`Control::Level`]).
+pub const CACHE_KEY: &str = "library.picture_cache_mb";
 
 /// The reset's row, its place: after the core's settings of Media, Library.
 pub const RESET_PLACE: (&str, &str) = ("Media", "Library");
@@ -671,6 +683,7 @@ impl SettingsView {
             adjust: false,
             keyboard: None,
             sources: SourcesView::new(),
+            cached: None,
             reset: Reset::Idle,
             store: StoreCheck::default(),
             backup: BackupView::default(),
@@ -861,8 +874,15 @@ impl SettingsView {
         }
     }
 
+    /// What the picture cache holds now: whether its row's words changed.
+    pub fn cache_used(&mut self, bytes: u64) -> bool {
+        let was = self.cached.replace(bytes);
+        was.map(words::cached) != Some(words::cached(bytes))
+    }
+
     fn setting_row(&self, s: &Setting, live: Option<Frost>) -> Row {
         let key = s.key.as_str();
+        let mut detail = String::new();
         let glass = key == frost::KEY;
         let mut value = words::value(s, &self.snap);
         let mut dim = s.lock != Lock::Open;
@@ -870,6 +890,16 @@ impl SettingsView {
         let control = match (&s.kind, &s.value) {
             // (one for something this box can't do says so instead)
             (Kind::Switch, Value::Switch(on)) if s.lock != Lock::ReadOnly => Control::Switch(*on),
+            (Kind::Number { max, .. }, Value::Number(n)) if key == CACHE_KEY => {
+                detail = self.cached.map(words::cached).unwrap_or_default();
+                let given = (*n).max(1) as f64;
+                Control::Level {
+                    // by its square root: most sizes in use are a small part of the largest,
+                    // and how full it is has to be seen left of them
+                    at: (given / (*max).max(1) as f64).sqrt().min(1.0) as f32,
+                    full: (self.cached).map(|b| (b as f64 / (given * 1_048_576.0)) as f32),
+                }
+            }
             (Kind::Number { min, max, .. }, Value::Number(n)) => {
                 let mut n = *n;
                 if glass && let Some(f) = live {
@@ -902,7 +932,7 @@ impl SettingsView {
             kind: RowKind::Setting,
             label: words::label(key),
             value,
-            detail: String::new(),
+            detail,
             control,
             dim,
             indent: s.group.is_some(),

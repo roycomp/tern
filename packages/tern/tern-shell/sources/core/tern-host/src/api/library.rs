@@ -98,6 +98,7 @@ pub(crate) fn match_progress(
         films: counts(&t.films),
         shows: counts(&t.shows),
         pictures: t.pictures,
+        picture_bytes: t.picture_bytes,
         pictures_to_fetch: t.pictures_to_fetch,
     }
 }

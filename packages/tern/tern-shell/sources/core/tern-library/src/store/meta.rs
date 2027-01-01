@@ -586,6 +586,8 @@ pub struct MatchTally {
     pub shows: KindTally,
     /// Pictures in the cache.
     pub pictures: u32,
+    /// Their bytes ([`Library::pictures_bytes`]): what the cache's size is held against.
+    pub picture_bytes: u64,
     /// Pictures due ([`Library::pictures_to_fetch`]'s).
     pub pictures_to_fetch: u32,
 }
@@ -1682,6 +1684,7 @@ impl Library {
             self.stmt("SELECT count(*) FROM pictures WHERE file IS NOT NULL")?
                 .query_one(&[], |r| r.int(0))?,
         );
+        tally.picture_bytes = self.pictures_bytes()?;
         let stale = now - to_i64(REFRESH_AFTER.as_secs());
         tally.pictures_to_fetch = count(
             self.stmt(concat!(

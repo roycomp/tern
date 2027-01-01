@@ -1228,6 +1228,7 @@ mod tests {
             films: counts(140, 20),
             shows: counts(30, 30),
             pictures: 40,
+            picture_bytes: 0,
             pictures_to_fetch: 500,
         };
         let done = Some(&(

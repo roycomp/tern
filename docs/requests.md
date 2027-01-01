@@ -1267,3 +1267,18 @@ and delay. Steps should be a selectable list like it was in Kodi. Default ±10s.
 ## 2027-01-01 — Episode options as a second bubble; scan and download progress by the clock
 
 "on the left side of an episode in the episode list, add a tiny gear icon with an arrow pointing left. the same sort of arrow as we use in the home view to show the up and down but pointing left. tuck the two together neatly and tightly. this is the options indicator for that episode. also instead of the episode options being a little popup, make that episode slide over to reveal another identical square bubble with the options. this options bubble should also come forward towards the screen as if it was sitting in the background waiting. automatically have the focus move to that list. to get out of that list the user can press left again or back. the episode row should slide back to its original place. also add some little progress circles whenever there is some library scan happening and metadata is being downloaded. make it pretty nonintrusive. perhaps in the settings bubble to the left of the clock. the bubble can expand and contract as needed to encompass the status. make the changes, then build and update the pi"
+
+## 2027-01-01 — The remote after a wake
+
+"cec is a little slow to start after a wake. around 2 seconds before tern accepts a cec input. is there a way to speed
+this up? might be from the tv side, but check if there is anything in tern that causes this."
+
+## 2027-01-01 — How full the picture cache is, on its slider
+
+Asked before it (answered): whether a new backdrop size fetches all artwork again; whether the artwork's reset stops a
+download under way; "does the circle reset back to zero whenever it needs to restart?" (at a reset it didn't: put right).
+
+"the picture cache setting slider should show how full the cache currently is. the circle should change to a vertical line,
+the number on the right should remain showing how much is given, and on the left of the line should be another number saying
+how much is currently used. the slider should be a warm yellow and reflect the fill level, relative to the selector line. if
+the fill level is within 10% of the total size the line should turn red."

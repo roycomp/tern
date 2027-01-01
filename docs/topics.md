@@ -139,6 +139,8 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Setup page: answers at its section, the Tern helper's buttons; a source added never mounted (path units) | `journal.md:4160` 2027-01-01 — The setup page answers where it was asked | 0014, 0016, 0017 | |
 | A source in the list with nothing mounted: "Not connected yet", tried again after a change | `journal.md:4184` 2027-01-01 — A source not set up yet says so | 0014 | |
 | Episode options as a bubble behind the row; the clock bar's circles for scans and downloads | `journal.md:4198` 2027-01-01 — An episode's options come from behind its row | | |
+| The remote after a wake, measured: the TV's own switch takes most of it | `journal.md:4219` 2027-01-01 — The remote after a wake | | `docs/logs/2027-01-01-cec-after-wake.log` |
+| The picture cache's slider with its fill; the downloads' circle over at a reset | `journal.md:4230` 2027-01-01 — The picture cache's slider | | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
 | The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

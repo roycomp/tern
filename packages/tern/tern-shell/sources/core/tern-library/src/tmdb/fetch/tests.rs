@@ -843,12 +843,15 @@ fn the_tally_counts_groups_and_pictures() {
             films: all(2, 2),
             shows: all(1, 1),
             pictures: 0,
+            picture_bytes: 0,
             pictures_to_fetch: 0,
         }
     );
     let mut ctl = FakeControl::new(w.clock.clone());
     assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
     let after = w.lib.match_tally(ctl.wall(), "en-US").expect("tally");
+    assert!(after.picture_bytes > 0);
+    assert_eq!(w.lib.pictures_bytes(), Ok(after.picture_bytes));
     assert_eq!(
         (after.films, after.shows),
         (

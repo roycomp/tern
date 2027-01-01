@@ -296,6 +296,7 @@ mod tests {
                 },
                 shows: MatchCounts::default(),
                 pictures: 300,
+                picture_bytes: 0,
                 pictures_to_fetch: 40,
             }),
         }

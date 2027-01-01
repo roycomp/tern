@@ -1368,9 +1368,12 @@ impl Home {
             .is_some_and(|c| matches!(c.state(self.scan.as_ref()), ShelfState::Scanning(_)))
     }
 
-    /// Where matching with TMDB stands; whether what the clock bar shows of it changed.
+    /// Where matching with TMDB stands; whether what shows of it changed: the clock bar's
+    /// circle, and on Settings how full the picture cache is.
     pub fn matching(&mut self, progress: &lib::MatchProgress, now: Duration) -> bool {
-        self.busy.matching(progress, now)
+        let used = self.settings.cache_used(progress.picture_bytes)
+            && self.overlay == Some(Overlay::Settings);
+        self.busy.matching(progress, now) || used
     }
 
     /// A scan has ended: after Update library, its counts said.
@@ -1396,6 +1399,7 @@ impl Home {
     /// their new pictures.
     pub fn artwork_reset(&mut self, titles: u32, now: Duration) -> Vec<Action> {
         self.settings.reset_done();
+        self.busy.over();
         self.toast(&words::artwork_reset(titles), now);
         let mut out = Vec::new();
         let items = [

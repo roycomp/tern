@@ -2196,6 +2196,7 @@ mod tests {
             films: k(120, 25, 5, 90),
             shows: k(30, 2, 0, 28),
             pictures: 14,
+            picture_bytes: 0,
             pictures_to_fetch: 380,
         };
         let start = Pace::default();

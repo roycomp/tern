@@ -166,6 +166,8 @@ pub enum Shot {
     SettingsStore(bool),
     /// Settings on "Suspend with CEC", the switch on (`true`), or on a box that can't sleep.
     SettingsSuspend(bool),
+    /// Settings on the picture cache's size: so many MB held of so many, its slider adjusted.
+    SettingsCache(u32, u32, bool),
     /// Settings on Requests: a made-up Radarr set up and connected, Sonarr off, the focus on
     /// Radarr's URL (its line under the rows).
     SettingsRequests,
@@ -450,6 +452,11 @@ impl Shot {
         // slide-<place>-<open|close>-<percent>
         if let Some(percent) = s.strip_prefix("art-show-aside-") {
             return Some(Shot::ArtShowAside(percent.parse().ok()?));
+        }
+        if let Some(rest) = s.strip_prefix("settings-cache-") {
+            let mut it = rest.split('-');
+            let (held, of) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+            return Some(Shot::SettingsCache(held, of, it.next() == Some("adjust")));
         }
         if let Some(rest) = s.strip_prefix("busy-") {
             let (scan, fetch) = rest.split_once('-')?;
@@ -1497,6 +1504,7 @@ fn play(
         | Shot::SettingsLibrary
         | Shot::SettingsStore(_)
         | Shot::SettingsSuspend(_)
+        | Shot::SettingsCache(..)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_)
@@ -1924,6 +1932,7 @@ pub fn png(
         | Shot::SettingsLibrary
         | Shot::SettingsStore(_)
         | Shot::SettingsSuspend(_)
+        | Shot::SettingsCache(..)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_)
@@ -2309,6 +2318,7 @@ fn posed(
         | Shot::SettingsLibrary
         | Shot::SettingsStore(_)
         | Shot::SettingsSuspend(_)
+        | Shot::SettingsCache(..)
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
         | Shot::SettingsPick(_) => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
@@ -2780,6 +2790,18 @@ fn posed(
             {
                 home.settings.row = i;
             }
+        }
+        Shot::SettingsCache(held, of, adjust) => {
+            let mut snap = home.settings.snap.clone();
+            for s in &mut snap.settings {
+                if s.key.as_str() == crate::settings::CACHE_KEY {
+                    s.value = tern_api::settings::Value::Number(i64::from(of));
+                }
+            }
+            home.follow_settings(snap, None);
+            home.settings.cache_used(u64::from(held) << 20);
+            settings_row(&mut home, crate::settings::CACHE_KEY);
+            home.settings.adjust = adjust;
         }
         Shot::SettingsSuspend(can) => {
             let key = "power.suspend_with_cec";

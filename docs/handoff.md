@@ -34,7 +34,7 @@ the debrid service fails the plan's limits. Nothing goes into Tern before the re
   It runs `4a00b4d` (generic) since 16:54, with the two path units; to try: a source added shows up by itself.
 - **To try on the TV, new on 2027-01-01**: an episode's options (Left: smooth in 4K, the mark clear beside the row?);
   the clock bar's circles at Update library and as new titles come.
-- **To try on the TV** (the box ran `dfa7e20` before, 2027-01-01; from the images before it: the weekly backup (its first made; a restore not tried on the box), the TV tag under the poster, the whole summary on a title opened, a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
+- **To try on the TV** (the box runs `699c4fb`, 2027-01-01; from the images before it: the weekly backup (its first made; a restore not tried on the box), the TV tag under the poster, the whole summary on a title opened, a collection as Movies' home, a film once on Movies, the library database's check in Settings (its repair not run on the box); not yet confirmed from before: the TV view's OK, posters without
   captions, the hero's shade, the popups' second): the shade above all: bands in a dark
   slope in SDR and HDR, the Details turn's and the row move's smoothness (GPU time not measured). Also a series marked
   watched and unwatched from Recently added; the scroll bars; the chapters' lines from the sofa; the bigger bubbles;

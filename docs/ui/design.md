@@ -152,7 +152,8 @@ only while its work goes on: nearest the time what TMDB is asked for (titles mat
 fetched), left of it a scan of the places (by the files of the last whole scan, the first one
 by its places). Quiet: one shows only once its work has lasted 0.9 s, never goes back, moves by
 twenty-fourths (so a long download draws a frame now and then), and stays full for 0.7 s at the
-end. Nowhere but in that bar, and nothing moves for them under a film or Settings
+end. The artwork's reset starts the downloads' circle over.
+Nowhere but in that bar, and nothing moves for them under a film or Settings
 (`crate::busy`, `View::sync_busy`). The arrival notice keeps clear of the bar at its widest.
 
 ### The rows, as the user set them (2026-12-15)
@@ -983,6 +984,14 @@ single rows about them elsewhere, 66 in all.
   alone for one Home has no name for). OK opens the core's suggestions (Automatic first)
   with **Another country…** last, which opens the keyboard on the value: two letters, any
   case (the core keeps them in upper case and refuses anything else, said as any refusal).
+- **Picture cache size** (Media, Library; the user, 2027-01-01): its slider says how full the
+  cache is too. Right of the track the size given, left of it what the cache holds ("113 MB");
+  on the track a vertical line instead of the knob, where the size is, and the track in a warm
+  yellow, full from its left as far towards the line as the cache is full, so that it reaches
+  the line when the cache is. From nine tenths full on the line is red. The line's place is the
+  square root of the size's part of the largest: in proportion, the usual sizes would leave no
+  room to see how full it is. The bytes come with the core's `Matching` counts
+  (`MatchProgress::picture_bytes`): nothing left of the track before the first.
 - **Reset artwork** (Media, Library, after its settings, an action rather than a setting):
   "Reset artwork and download it again", the line under the rows "Forgets the artwork you
   chose, empties the picture cache and fetches every picture again; this takes a while".

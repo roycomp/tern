@@ -560,6 +560,14 @@ pub fn number(s: &Setting, n: i64) -> String {
     }
 }
 
+/// What the picture cache holds, in the unit its size is given in.
+pub fn cached(bytes: u64) -> String {
+    match (bytes + (1 << 19)) >> 20 {
+        0 if bytes > 0 => "1 MB".to_string(),
+        mb => format!("{mb} MB"),
+    }
+}
+
 /// A setting's value as its row reads.
 pub fn value(s: &Setting, snap: &Snapshot) -> String {
     let key = s.key.as_str();

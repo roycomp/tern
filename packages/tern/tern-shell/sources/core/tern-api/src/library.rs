@@ -1075,6 +1075,9 @@ pub struct MatchProgress {
     pub shows: MatchCounts,
     /// Pictures in the box's cache.
     pub pictures: u32,
+    /// Their bytes: how full the cache is, against `library.picture_cache_mb`
+    /// ([`crate::settings`]).
+    pub picture_bytes: u64,
     /// Pictures of matched titles still to fetch (posters, backdrops, logos).
     pub pictures_to_fetch: u32,
 }

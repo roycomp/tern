@@ -1874,3 +1874,33 @@ fn a_setting_is_shown_with_the_change_on_its_way_and_as_it_is_without_one() {
         .expect("its row");
     assert_eq!(row.value, words::value(&shown, &r.view.snap));
 }
+
+/// The picture cache's row: the size given after its slider, what the cache holds before it,
+/// once the core said so.
+#[test]
+fn the_picture_cache_s_row_says_how_full_it_is() {
+    let mut r = Rig::new();
+    r.go("Media", &setting(CACHE_KEY));
+    let row = r.focused().expect("the row");
+    assert_eq!((row.value.as_str(), row.detail.as_str()), ("2048 MB", ""));
+    let Control::Level { at, full: None } = row.control else {
+        panic!("{:?}", row.control);
+    };
+    assert!((at - 0.125_f32.sqrt()).abs() < 1e-6);
+    assert!(r.view.cache_used(512 << 20), "its words come");
+    assert!(!r.view.cache_used((512 << 20) + 1000), "they read the same");
+    let row = r.focused().expect("the row");
+    assert_eq!(row.detail, "512 MB");
+    assert_eq!(
+        row.control,
+        Control::Level {
+            at,
+            full: Some(512.0 / 2048.0 + 1000.0 / (2048.0 * 1_048_576.0))
+        }
+    );
+    // next to nothing isn't nothing
+    assert_eq!(
+        (words::cached(0), words::cached(10)),
+        ("0 MB".into(), "1 MB".into())
+    );
+}

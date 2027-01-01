@@ -2225,3 +2225,24 @@ fn an_arrival_s_notice_shows_its_time_and_goes_and_takes_no_key() {
 pub(crate) fn only_its_file(a: &[Action]) -> bool {
     a.iter().all(|x| matches!(x, Action::AskFileInfo(_)))
 }
+
+/// How full the picture cache is asks for a frame only on Settings, and once its words change.
+#[test]
+fn the_picture_cache_filling_draws_only_on_settings() {
+    use tern_api::library::{MatchActivity, MatchCounts, MatchProgress};
+    let mut h = crate::testing::home_with(3, 3);
+    let held = |mb: u64| MatchProgress {
+        activity: MatchActivity::Done,
+        films: MatchCounts::default(),
+        shows: MatchCounts::default(),
+        pictures: 0,
+        picture_bytes: mb << 20,
+        pictures_to_fetch: 0,
+    };
+    assert!(!h.matching(&held(10), NOW));
+    h.overlay = Some(Overlay::Settings);
+    assert!(!h.matching(&held(10), NOW), "nothing new");
+    assert!(h.matching(&held(11), NOW));
+    h.overlay = None;
+    assert!(!h.matching(&held(12), NOW));
+}

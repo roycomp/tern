@@ -4209,3 +4209,34 @@ removes itself. Image checks passed; flashing and first boot are untested.
 - A test caught a spring moving unseen: a scan too short to show a circle would have had Home draw frames for nothing.
 - Ratings aren't in `MatchProgress`, so the circle doesn't count them.
 - Shots: `art-show-aside-<percent>`, `busy-<scan>-<downloads>` (255: not there).
+
+## 2027-01-01 — `699c4fb` on the box
+
+- Installed at the user's word (generic image): gate 17 of 17, `tern-shell` up, no restarts, WireGuard connected, both
+  sources mounted, every file found, settings as before, no card errors. The options' slide and the circles not yet
+  seen on the TV.
+
+## 2027-01-01 — The remote after a wake: measured, nothing to speed up in Tern
+
+- Two wakes read from the box's journal (`docs/logs/2027-01-01-cec-after-wake.log`), from the kernel's first line after the
+  sleep: 0.34 s its devices, then `tern-shell` runs; its CEC address is back 0.18 and 0.20 s later; the TV's Routing Change
+  0.43 and 0.93 s after that, its Set Stream Path 0.12 s later, the box's Active Source acknowledged 0.11 to 0.17 s after it.
+  So the box holds its address before the TV turns to it. The 1 s retry of a refused claim (`RECLAIM_RETRY`) didn't come up.
+- Not measured: the firmware's part before the kernel runs, and a key pressed in the first seconds (none came: the first
+  one 5.3 s after the one wake, none soon after the other).
+- Left as it is. Possible, small: Wi-Fi's wake is 0.21 s of the kernel's 0.34; keeping the address through a sleep would
+  need a kernel patch for 0.2 s. An unasked Active Source is out: it could switch the TV's input.
+
+## 2027-01-01 — The picture cache's slider says how full it is; the downloads' circle starts over at a reset
+
+- **The slider** (the user's request): `Control::Level`, drawn by `layout::settings_pane::level`: what is held left of the
+  track, the size right of it, a line where the size is, the track warm yellow up to how full it is, the line red from 90 %.
+  "On the left of the line" read as left of the track, as the size is right of it. The line's place goes by the square root:
+  in proportion 2048 of 16384 MB left 32 px for the whole fill.
+- **The bytes:** `MatchTally::picture_bytes`, with the counts the core sends at most once a second while a round runs and
+  at its end (`MatchProgress::picture_bytes`): no request of its own. Draws only on Settings, once the words change.
+- **The circle** never went back, so a reset partway through a download left it near where it was until the new one
+  passed it (75 % stood at 78 % for half the download). `Busy::over` at the core's answer to the reset.
+- Asked and answered: a new backdrop size fetches the backdrops alone (each old one shown until its new one comes); the
+  reset ends the round under way between two requests, then starts from nothing.
+- Shot: `settings-cache-<MB held>-<MB given>[-adjust]`.
